@@ -1,0 +1,30 @@
+# Code viewing and diffs
+
+`@pierre/diffs` renders code and diffs. `@pierre/highlights` is its highlighter, selected explicitly (`PREFERRED_HIGHLIGHTER = 'highlights'` in `web/src/lib/diffs.ts`). `highlights` is a dependency of `@pierre/diffs`. It is not listed in `web/package.json`.
+
+## `web/src/lib/diffs.ts`
+
+- Config: `DIFFS_THEME` (`pierre-light` and `pierre-dark`), `DIFFS_CONTAINER_STYLE` (CSS custom properties for font and line height that reach into the library's shadow DOM), `DEFAULT_CODE_OPTIONS`, `DEFAULT_DIFF_OPTIONS`. Always build options with `buildFileOptions(theme, overrides)` or `buildDiffOptions(theme, overrides)`. They force the theme and highlighter.
+- Parsing: `parseUnifiedPatch(patch)` wraps `parsePatchFiles` and returns `[]` on bad input. `getFileDiffStats` counts additions and deletions. `getFileDiffAnchorId(path, index)` builds the element `id` used by "jump to file".
+- Side mapping: `sideToAnnotationSide` and `annotationSideToSide` convert between `left`/`right` and the library's `deletions`/`additions`.
+- SSR pre-highlighting: `preloadHighlightedFile`, `preloadHighlightedFileDiff`, `preloadHighlightedPatch`. They import `@pierre/diffs/ssr` lazily and return HTML. They skip input over `MAX_SSR_PRELOAD_BYTES` (400 KB). `preloadHighlightedPatch` highlights at most 25 files (`maxFiles`) and returns `prerenderedByFile`, keyed by file name. All of them swallow errors and return nothing, so SSR never fails because of highlighting.
+- Worker pool: `DiffWorkerProvider` wraps `WorkerPoolContextProvider` with a pool of 2 module workers (`@pierre/diffs/worker/worker.js`). Content under 20,000 characters is highlighted on the main thread. When the browser has no `Worker`, it renders only its children. `RepoFrame` mounts it for every repo page, and the PR page mounts it as well.
+
+## Components
+
+- `CodeFileViewer` (`components/code`): renders one file with `File` from `@pierre/diffs/react`. Optional line selection (`onLineSelected`) and wrap toggle.
+- `DiffViewer` (`components/code`): takes a unified `patch` string and parses it with `parseUnifiedPatch`. It has a unified and split toggle (`initialDiffStyle`, default `unified`), a wrap toggle, collapse for each file and for all files, an optional file tree with filter (`showFileTree`), `+/-` stats per file, change badges (a rename shows `old -> new`), and copy path. Inline comments are described below.
+
+## SSR flow
+
+Blob page: `getRepoBlobFn` fetches the file. If it is text, it runs `preloadHighlightedFile` and returns `prerenderedHTML`. The page passes that to `CodeFileViewer`. On the client the library takes over and highlights through the worker pool. Without pre-rendered HTML, the viewer shows a plain `<pre>` until after hydration.
+
+Diffs: `getRepoCommitDetailFn` and `loadPullDetailFn` pre-highlight in the unified style only and return `prerenderedByFile`. `DiffViewer` uses `prerenderedByFile` only while the current style equals `initialDiffStyle`. After the user switches to split, files render on the client. Each file card shows "Highlighting diff..." until pre-rendered HTML or hydration is available.
+
+The server picks the pre-highlight theme from the `gitly_theme` cookie. `dark` gives dark. Anything else, including `system` and no cookie, gives light ([known-issues.md](known-issues.md)).
+
+## Inline diff comments
+
+`DiffViewer` takes `inlineComments`, `canComment`, `currentUserId`, `onCreateInlineComment`, `onToggleResolve` and `onDeleteInlineComment`. Comments are turned into line annotations (one per side and line) and rendered by `renderAnnotation` as threads. A thread is a root comment and its replies (`reply_to_id`). Each thread can be resolved, replied to, or deleted. When `canComment` is true, the gutter utility button and a click on a line number open a composer for that line. The page-level wiring is in [issues-and-pulls.md](issues-and-pulls.md).
+
+`DiffViewer` exports its own `PRInlineComment` type, with a slim author (`id`, `username`, `display_name`). `lib/types.ts` has another `PRInlineComment` with a full `User` author. Both are structurally compatible for the fields the viewer reads.

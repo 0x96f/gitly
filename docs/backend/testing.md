@@ -1,0 +1,54 @@
+# Testing
+
+Run everything:
+
+```bash
+make test-backend            # runs: cd backend && go test ./...
+cd backend && go test ./...  # same thing
+```
+
+Run one test or package:
+
+```bash
+cd backend && go test ./internal/api -run TestAuthAdminCSRFAndInviteFlow
+cd backend && go test ./internal/store -run TestParseFilterQuery -v
+cd backend && go test ./internal/git
+```
+
+**Requirements.** Tests in `git`, `githttp`, `gitssh`, and `api` run the real `git` binary (clone, push, `merge-tree`, `archive`, `worktree`). No test calls `t.Skip` when it is missing. Use Git 2.38 or newer. `gitssh` and `api` tests also open local TCP listeners on `127.0.0.1`. No test needs network access, except the optional S3 integration test, which is skipped unless you point it at an S3 endpoint. Tests use `t.TempDir()` for files and `:memory:` SQLite in the `db` and `store` tests, so they leave nothing behind.
+
+| File | What it covers |
+| --- | --- |
+| `internal/auth/auth_test.go` | Argon2id hash and verify, token generation and hashing, SSH key parsing and fingerprints, username and repo-name validation, rate limiter windows, `CheckCSRF` cases |
+| `internal/config/config_test.go` | Default values, env overrides, email settings, `EnsureDirs` permissions |
+| `internal/storage/*_test.go` | `ValidateKey` (including hostile keys), the local store (Put, Open, Delete, List, file mode, atomic write), and an optional S3 integration test that runs only when an S3 endpoint is configured through environment variables (see the test file) |
+| `internal/mail/mail_test.go` | Cloudflare request shape against an `httptest` server, error and retry handling, capped hostile replies, header-injection and bad-address rejection, queue behavior (drain, full queue, close, disabled), HTML escaping in templates, and the auth email texts |
+| `internal/db/db_test.go` | `Open` and migrations (idempotent, recorded in `schema_migrations`, file modes), check constraints, `NOCASE` uniqueness, and cascades |
+| `internal/git/engine_test.go` | `ValidateRef` and `ValidateRelPath`. Init, browse, README, languages, and archive. Fork, `SyncPRHead`, `Compare`, mergeability, and the three merge strategies. The helper `commitFilesToRepo` builds commits in a bare repo through a temp clone. |
+| `internal/githttp/handler_test.go` | Smart HTTP with a `mockBackend`: anonymous and authenticated clone and push, private repo 401 and 404 behavior, read-only PAT, unknown service, bad credentials, gzip bodies, `info/refs` header, and `OnPush` calls |
+| `internal/gitssh/server_test.go` | Host key generation and reuse, `parseGitCommand` cases, and an end-to-end SSH server with a mock backend (clone, push, unauthorized push, unknown key, shell and invalid command rejection) |
+| `internal/store/notifications_test.go` | Creator auto-watch (repos and forks), watch toggles, and notification recipients: participants, watchers, the actor left out, inactive users, and lost access on private repos |
+| `internal/store/store_test.go` | External test package (`store_test`). Users, invite and reset link claims, sessions, SSH keys, PATs, repo isolation, stars and forks, shared numbering, labels and filter queries, PRs, reviews, inline comments, merge, attachments, and `ParseFilterQuery` |
+| `internal/api/api_test.go` | Full HTTP flows through `httptest`: auth, admin, CSRF, and invite flow; private repo isolation, collaborators, and attachments; issues, stars, forks, cross-fork PRs; merge and rebase strategies and SSH keys |
+| `internal/api/notify_test.go` | Every issue and PR email event and its recipients, edits that must not send email, unwatching, private repo access for watching and email, admin create with email off, and the forgot password flow (identical replies, cooldown, newest link wins, session sign-out, expired links, inactive users) |
+| `internal/api/security_test.go` | Path traversal, symlinks, and flag injection in Git endpoints and SSH exec. Private repo non-disclosure for guests, other users, and non-collaborator admins. CSRF variants. Invite single-use and expiry. Disabled-user lockout across session, PAT, Basic auth, and SSH. Read-only PAT rejection on all mutating routes. Upload and download hardening. File modes and default bind addresses. |
+
+**Shared helpers.** Test helpers are local to each package (there is no shared test package). In `internal/api` (package `api_test`):
+
+- `newTestEnv(t)` builds a temp data dir, config, a file DB in that dir (via `db.Open`), store, engine, `api.Server`, and an `httptest.Server`. Email goes to `env.mailbox`, an in-memory recorder. `newTestEnvWithMail(t, false)` builds the same with email off. Call `env.mailer.Wait()` before checking queued notifications.
+- `env.linkToken(addr)` pulls the setup token out of the newest invite or reset email. `client.claimLink(token)` opens it and returns the ticket, and `client.completeSetup(ticket, password)` sets the password.
+- `env.createAdmin(username, email, password)` creates an admin directly through the store.
+- `env.newClient()` returns an `apiClient` with a cookie jar. `client.do(method, path, body, headers)` sends JSON and adds `X-Gitly-CSRF: 1` on mutating methods (pass a header with an empty value to remove it). `client.login(id, pw)` signs in. Set `client.bearer` for PAT calls.
+- `runGitCmd(t, dir, args...)` runs git with a clean environment and fixed author.
+- In `security_test.go`: `createUserViaAdmin` (creates the user, then sets the password through the invite email), `generateSSHKeyPair`, `startTestSSHServer`, `validPNGBytes`, `uploadRawFile`.
+
+In `internal/store` tests, `newTestStore(t)` opens `:memory:` through `db.Open`, and `mustCreateUser` inserts a user with a dummy hash.
+
+## Writing new tests
+
+- Package style: `internal/api` and `internal/store` tests are external packages (`api_test`, `store_test`), so they only use exported APIs. The `auth`, `config`, `db`, `git`, `githttp`, and `gitssh` tests are in the same package as the code.
+- For new HTTP endpoints, add a case to the closest existing flow in `api_test.go`, or a new `Test...` that starts with `newTestEnv`. Cover success, anonymous, a user with no access to a private repo (expect 404), and a read-only PAT on mutating routes (expect 403).
+- For new store methods, use `newTestStore` (in-memory SQLite) and check error sentinels with `errors.Is`.
+- For Git engine changes, build real commits with `commitFilesToRepo` and add a hostile ref or path case.
+- Tests that need a transport backend use small mocks (`mockBackend` in `githttp`, `mockSSHBackend` in `gitssh`) instead of the real store.
+

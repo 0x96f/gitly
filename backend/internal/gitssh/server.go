@@ -1,0 +1,580 @@
+package gitssh
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"gitly/internal/git"
+)
+
+const (
+	cmdUploadPack  = "git-upload-pack"
+	cmdReceivePack = "git-receive-pack"
+
+	shellRejectMessage = "Gitly SSH only supports Git operations.\n"
+	handshakeTimeout   = 15 * time.Second
+	authTimeout        = 10 * time.Second
+)
+
+// RepoAccess describes the resolved repository and permissions for an SSH user.
+type RepoAccess struct {
+	RepoID    int64
+	IsPrivate bool
+	CanRead   bool
+	CanWrite  bool
+}
+
+// Backend decouples the Git SSH server from storage internals.
+type Backend interface {
+	AuthenticateSSHKey(ctx context.Context, fingerprint string) (userID int64, err error)
+	ResolveRepoAccess(ctx context.Context, owner, repo string, userID int64) (*RepoAccess, error)
+	// OnPush runs after a successful receive-pack. pusherID is the
+	// authenticated user who pushed.
+	OnPush(ctx context.Context, repoID, pusherID int64)
+}
+
+// Server is a built-in Go SSH server serving Git upload-pack and receive-pack.
+type Server struct {
+	addr      string
+	engine    *git.Engine
+	backend   Backend
+	sshConfig *ssh.ServerConfig
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu     sync.Mutex
+	ln     net.Listener
+	conns  map[net.Conn]struct{}
+	closed bool
+
+	wg sync.WaitGroup
+}
+
+// LoadOrGenerateHostKey loads an SSH host private key from path, or generates a new
+// Ed25519 key and persists it with mode 0600 (creating parent dirs with 0700).
+func LoadOrGenerateHostKey(path string) (ssh.Signer, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("host key path is required")
+	}
+
+	data, err := os.ReadFile(path)
+	if err == nil {
+		signer, parseErr := ssh.ParsePrivateKey(data)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse ssh host key %q: %w", path, parseErr)
+		}
+		return signer, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read ssh host key %q: %w", path, err)
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create host key directory: %w", err)
+	}
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate ed25519 host key: %w", err)
+	}
+
+	pemBlock, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		return nil, fmt.Errorf("marshal ed25519 host key: %w", err)
+	}
+	pemBytes := pem.EncodeToMemory(pemBlock)
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create ssh host key %q: %w", path, err)
+	}
+	if _, err := f.Write(pemBytes); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("write ssh host key %q: %w", path, err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("chmod ssh host key %q: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, fmt.Errorf("close ssh host key %q: %w", path, err)
+	}
+
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		return nil, fmt.Errorf("create ssh signer: %w", err)
+	}
+	return signer, nil
+}
+
+// NewServer constructs a Git SSH server bound to addr using the host key at hostKeyPath.
+func NewServer(addr, hostKeyPath string, engine *git.Engine, backend Backend) (*Server, error) {
+	if engine == nil {
+		return nil, errors.New("git engine is required")
+	}
+	if backend == nil {
+		return nil, errors.New("ssh backend is required")
+	}
+
+	signer, err := LoadOrGenerateHostKey(hostKeyPath)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	s := &Server{
+		addr:    addr,
+		engine:  engine,
+		backend: backend,
+		ctx:     ctx,
+		cancel:  cancel,
+		conns:   make(map[net.Conn]struct{}),
+	}
+
+	cfg := &ssh.ServerConfig{
+		ServerVersion: "SSH-2.0-Gitly",
+		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			fp := ssh.FingerprintSHA256(key)
+			authCtx, authCancel := context.WithTimeout(s.ctx, authTimeout)
+			defer authCancel()
+
+			userID, err := s.backend.AuthenticateSSHKey(authCtx, fp)
+			if err != nil || userID <= 0 {
+				return nil, errors.New("permission denied")
+			}
+			return &ssh.Permissions{
+				Extensions: map[string]string{
+					"user_id": strconv.FormatInt(userID, 10),
+				},
+			}, nil
+		},
+	}
+	cfg.AddHostKey(signer)
+	s.sshConfig = cfg
+
+	return s, nil
+}
+
+// Start listens on the server's configured address and serves SSH connections.
+func (s *Server) Start() error {
+	ln, err := net.Listen("tcp", s.addr)
+	if err != nil {
+		return fmt.Errorf("listen ssh %s: %w", s.addr, err)
+	}
+	return s.Serve(ln)
+}
+
+// Serve accepts and serves SSH connections on ln until Close is called or ln fails.
+func (s *Server) Serve(ln net.Listener) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return nil
+	}
+	s.ln = ln
+	s.mu.Unlock()
+
+	for {
+		rawConn, err := ln.Accept()
+		if err != nil {
+			if s.isClosed() {
+				return nil
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			return err
+		}
+
+		s.trackConn(rawConn, true)
+		s.wg.Add(1)
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			defer s.trackConn(c, false)
+			s.handleConn(c)
+		}(rawConn)
+	}
+}
+
+// Close shuts down the listener and active SSH connections and waits for handlers to finish.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	ln := s.ln
+	active := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		active = append(active, c)
+	}
+	s.mu.Unlock()
+
+	s.cancel()
+
+	var err error
+	if ln != nil {
+		err = ln.Close()
+	}
+	for _, c := range active {
+		_ = c.Close()
+	}
+	s.wg.Wait()
+	return err
+}
+
+// Addr returns the listener's bound network address, or the configured address if not yet listening.
+func (s *Server) Addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ln != nil {
+		return s.ln.Addr().String()
+	}
+	return s.addr
+}
+
+func (s *Server) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func (s *Server) trackConn(c net.Conn, add bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if add {
+		if s.closed {
+			_ = c.Close()
+			return
+		}
+		s.conns[c] = struct{}{}
+	} else {
+		delete(s.conns, c)
+	}
+}
+
+func (s *Server) handleConn(rawConn net.Conn) {
+	defer rawConn.Close()
+
+	_ = rawConn.SetDeadline(time.Now().Add(handshakeTimeout))
+	sshConn, chans, reqs, err := ssh.NewServerConn(rawConn, s.sshConfig)
+	if err != nil {
+		return
+	}
+	_ = rawConn.SetDeadline(time.Time{})
+	defer sshConn.Close()
+
+	if sshConn.Permissions == nil {
+		return
+	}
+	userID, err := strconv.ParseInt(sshConn.Permissions.Extensions["user_id"], 10, 64)
+	if err != nil || userID <= 0 {
+		return
+	}
+
+	go ssh.DiscardRequests(reqs)
+
+	var chWG sync.WaitGroup
+	for newChannel := range chans {
+		if newChannel.ChannelType() != "session" {
+			_ = newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
+			continue
+		}
+
+		ch, requests, err := newChannel.Accept()
+		if err != nil {
+			continue
+		}
+
+		chWG.Add(1)
+		go func(channel ssh.Channel, reqCh <-chan *ssh.Request) {
+			defer chWG.Done()
+			s.handleSession(channel, reqCh, userID)
+		}(ch, requests)
+	}
+	chWG.Wait()
+}
+
+func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, userID int64) {
+	defer ch.Close()
+
+	var gitProtocol string
+
+	for req := range requests {
+		switch req.Type {
+		case "env":
+			var envReq struct {
+				Name  string
+				Value string
+			}
+			if err := ssh.Unmarshal(req.Payload, &envReq); err == nil &&
+				envReq.Name == "GIT_PROTOCOL" &&
+				isSafeGitProtocol(envReq.Value) {
+				gitProtocol = envReq.Value
+				if req.WantReply {
+					_ = req.Reply(true, nil)
+				}
+			} else if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+
+		case "pty-req":
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+
+		case "shell":
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+			_, _ = io.WriteString(ch.Stderr(), shellRejectMessage)
+			sendExitStatus(ch, 1)
+			return
+
+		case "exec":
+			var execReq struct {
+				Command string
+			}
+			if err := ssh.Unmarshal(req.Payload, &execReq); err != nil {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				return
+			}
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+			exitCode := s.handleExec(ch, execReq.Command, userID, gitProtocol)
+			sendExitStatus(ch, exitCode)
+			return
+
+		default:
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+}
+
+func (s *Server) handleExec(ch ssh.Channel, rawCmd string, userID int64, gitProtocol string) uint32 {
+	cmdName, owner, repo, err := parseGitCommand(rawCmd)
+	if err != nil {
+		_, _ = io.WriteString(ch.Stderr(), "ERROR: invalid git command\n")
+		return 1
+	}
+
+	ctx := s.ctx
+	access, err := s.backend.ResolveRepoAccess(ctx, owner, repo, userID)
+	if err != nil || access == nil {
+		_, _ = io.WriteString(ch.Stderr(), "ERROR: repository not found\n")
+		return 1
+	}
+
+	switch cmdName {
+	case cmdUploadPack:
+		if !access.CanRead {
+			_, _ = io.WriteString(ch.Stderr(), "ERROR: repository not found\n")
+			return 1
+		}
+	case cmdReceivePack:
+		if !access.CanRead {
+			_, _ = io.WriteString(ch.Stderr(), "ERROR: repository not found\n")
+			return 1
+		}
+		if !access.CanWrite {
+			_, _ = io.WriteString(ch.Stderr(), "ERROR: permission denied: you do not have write access to this repository\n")
+			return 1
+		}
+	default:
+		_, _ = io.WriteString(ch.Stderr(), "ERROR: unsupported command\n")
+		return 1
+	}
+
+	repoPath := s.engine.RepoPath(access.RepoID)
+	if _, err := os.Stat(repoPath); err != nil {
+		_, _ = io.WriteString(ch.Stderr(), "ERROR: repository not found\n")
+		return 1
+	}
+
+	subcmd := strings.TrimPrefix(cmdName, "git-")
+	cmd := exec.CommandContext(ctx, "git", subcmd, repoPath)
+	cmd.Env = gitEnv(gitProtocol)
+	cmd.Stdout = ch
+	cmd.Stderr = ch.Stderr()
+
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		_, _ = io.WriteString(ch.Stderr(), "ERROR: internal server error\n")
+		return 1
+	}
+
+	if err := cmd.Start(); err != nil {
+		_ = stdinPipe.Close()
+		_, _ = io.WriteString(ch.Stderr(), "ERROR: failed to start git\n")
+		return 1
+	}
+
+	// Copy SSH channel stdin to git asynchronously so cmd.Wait() never deadlocks
+	// waiting for the client to close stdin after git has already exited.
+	go func() {
+		_, _ = io.Copy(stdinPipe, ch)
+		_ = stdinPipe.Close()
+	}()
+
+	err = cmd.Wait()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() > 0 {
+			return uint32(ee.ExitCode())
+		}
+		return 1
+	}
+
+	if cmdName == cmdReceivePack {
+		s.backend.OnPush(ctx, access.RepoID, userID)
+	}
+	return 0
+}
+
+// parseGitCommand strictly parses `git-upload-pack '<path>'` or `git-receive-pack '<path>'`
+// with optional matching single/double quotes, optional single leading '/', optional '.git'
+// suffix, and exact owner/repo segments with no traversal or extra arguments.
+func parseGitCommand(raw string) (cmdName, owner, repo string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	idx := strings.IndexByte(trimmed, ' ')
+	if idx <= 0 {
+		return "", "", "", errors.New("missing command or path")
+	}
+
+	cmdName = trimmed[:idx]
+	if cmdName != cmdUploadPack && cmdName != cmdReceivePack {
+		return "", "", "", fmt.Errorf("unsupported command %q", cmdName)
+	}
+
+	arg := strings.TrimSpace(trimmed[idx+1:])
+	if arg == "" {
+		return "", "", "", errors.New("missing repository path")
+	}
+
+	var repoPath string
+	switch arg[0] {
+	case '\'':
+		if len(arg) < 2 || arg[len(arg)-1] != '\'' {
+			return "", "", "", errors.New("unclosed single quote")
+		}
+		repoPath = arg[1 : len(arg)-1]
+		if strings.ContainsRune(repoPath, '\'') {
+			return "", "", "", errors.New("unexpected single quote in repository path")
+		}
+	case '"':
+		if len(arg) < 2 || arg[len(arg)-1] != '"' {
+			return "", "", "", errors.New("unclosed double quote")
+		}
+		repoPath = arg[1 : len(arg)-1]
+		if strings.ContainsRune(repoPath, '"') {
+			return "", "", "", errors.New("unexpected double quote in repository path")
+		}
+	default:
+		if strings.ContainsAny(arg, " \t\r\n'\"") {
+			return "", "", "", errors.New("unexpected whitespace or quote in repository path")
+		}
+		repoPath = arg
+	}
+
+	repoPath = strings.TrimPrefix(repoPath, "/")
+	if repoPath == "" || strings.HasPrefix(repoPath, "/") {
+		return "", "", "", errors.New("invalid repository path")
+	}
+
+	parts := strings.Split(repoPath, "/")
+	if len(parts) != 2 {
+		return "", "", "", errors.New("repository path must be owner/repo")
+	}
+
+	owner = parts[0]
+	repo = strings.TrimSuffix(parts[1], ".git")
+	if !isSafeRepoSegment(owner) || !isSafeRepoSegment(repo) {
+		return "", "", "", errors.New("invalid owner or repository name")
+	}
+	return cmdName, owner, repo, nil
+}
+
+func isSafeRepoSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." || len(seg) > 128 {
+		return false
+	}
+	if strings.HasPrefix(seg, "-") || strings.Contains(seg, "..") {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func sendExitStatus(ch ssh.Channel, code uint32) {
+	payload := ssh.Marshal(struct {
+		Status uint32
+	}{Status: code})
+	_, _ = ch.SendRequest("exit-status", false, payload)
+}
+
+func gitEnv(protocol string) []string {
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.TempDir(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"LC_ALL=C",
+	}
+	if isSafeGitProtocol(protocol) {
+		env = append(env, "GIT_PROTOCOL="+protocol)
+	}
+	return env
+}
+
+func isSafeGitProtocol(v string) bool {
+	if v == "" || len(v) > 128 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '=' || c == ':' || c == '.' || c == '-' || c == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}

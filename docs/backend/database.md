@@ -1,0 +1,118 @@
+# Database and store
+
+## Opening the database (`db/db.go`)
+
+- Driver: `modernc.org/sqlite` registered as `"sqlite"`.
+- `SetMaxOpenConns(1)`, `SetMaxIdleConns(1)`, connection lifetime unlimited. One connection means writes are serialized and the connection-scoped pragmas stay set.
+- Pragmas, run once at open: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=NORMAL`.
+- `":memory:"` and `file:` paths are accepted (tests use `:memory:`). File paths get their parent directory created (0700) and the DB file plus `-wal` and `-shm` chmodded to 0600.
+
+**Single-connection rule.** Because there is only one connection, you must not run a second query while a `*sql.Tx` or an open `*sql.Rows` is still in use on the same `Store`. It will wait for the connection forever. Existing code follows these patterns:
+
+- Inside a transaction, use `tx.ExecContext` and `tx.QueryRowContext` only. (`NextItemNumber` takes a `*sql.Tx` for this reason.)
+- Finish iterating (or close) one `Rows` before starting the next query. Hydration helpers such as `hydrateIssues` run their queries one after another.
+- Call `s.getIssueByID`-style reload helpers only after `tx.Commit()`.
+
+## Migrations
+
+- Files are `backend/internal/db/migrations/NNN_name.sql`, embedded with `//go:embed migrations/*.sql`.
+- `db.Migrate` creates `schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT)`, lists the embedded `.sql` files, sorts them by file name, and skips those already recorded.
+- Each file runs in its own transaction together with the insert into `schema_migrations`. A failure rolls back that file and stops startup.
+- The version string is the file name (for example `001_initial.sql`). Only `001_initial.sql` exists today.
+
+Rules for new migrations:
+
+1. Add a new file with the next number, for example `002_add_thing.sql`. Zero-pad so that string sorting matches numeric order.
+2. Never edit a migration that may have run on someone's database. Fix mistakes with a new migration.
+3. Write plain SQL that works in one `Exec` call. Foreign keys are on, so order table changes with that in mind.
+4. Add or update a test in `db/db_test.go` if you add constraints or cascades.
+
+## Schema overview
+
+Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. Timestamps are `TEXT` (see conventions below).
+
+**Accounts and credentials**
+
+| Table | Purpose | Notes |
+| --- | --- | --- |
+| `users` | Accounts | `username` and `email` are `UNIQUE COLLATE NOCASE`. `role` is `CHECK` in (`admin`, `user`). `password_hash` is nullable (invited users have none until setup). `is_active`, `must_change_password` are 0/1 ints. |
+| `invite_tokens` | One-time invite and password reset links | `kind` is `CHECK` in (`invite`, `reset`). Stores `token_hash` only. Opening a link sets `claimed_at`, `claim_hash` (hash of the setup ticket, unique when set), and `claim_expires_at`. `used_at` is set when the password is saved, or when a newer link revokes this one. Cascade on user delete. See [security.md](security.md#invite-setup-and-reset). |
+| `sessions` | Web sessions | Stores `token_hash` only. `expires_at`, `last_seen_at`. Cascade on user delete. |
+| `ssh_keys` | User SSH public keys | `fingerprint` is globally `UNIQUE` (the same key cannot be on two accounts). |
+| `personal_access_tokens` | PATs | `token_hash` unique, `token_prefix` (first 12 chars) for display, `scopes` is a comma-separated string, `expires_at` nullable. |
+
+**Repositories**
+
+| Table | Purpose | Notes |
+| --- | --- | --- |
+| `repositories` | Repos | `UNIQUE(owner_id, name)`, `name` is `NOCASE`. `owner_id` cascades on user delete. `forked_from_id` is `ON DELETE SET NULL`. `next_item_number` is the shared issue/PR counter. `require_approvals`, `required_approval_pct` (`CHECK` 1 to 100), `allow_author_review`, and `record_approval_bypass` hold the PR approval settings. `stars_count` and `forks_count` are denormalized counters kept in sync by the store. |
+| `repo_collaborators` | Per-repo access | Primary key `(repo_id, user_id)`. `permission` is `CHECK` in (`read`, `write`). |
+| `stars` | Stars | Primary key `(user_id, repo_id)`. |
+| `watches` | Who gets email about a repo | Primary key `(user_id, repo_id)`. Cascade on user and repo delete. A repo's creator watches it from the start (`CreateRepo`, including forks). The migration made every existing owner watch their repos. |
+| `labels` | Per-repo labels | `UNIQUE(repo_id, name)`, `NOCASE`. `color` is 6 hex digits without `#`. |
+| `attachments` | Uploaded files metadata | `id` is a TEXT UUID. Cascade on repo delete (the file on disk is not removed, see [known-issues.md](known-issues.md)). |
+
+**Issues and pull requests**
+
+| Table | Purpose | Notes |
+| --- | --- | --- |
+| `issues` | Issues | `UNIQUE(repo_id, number)`. `state` is `CHECK` in (`open`, `closed`). `author_id` has no cascade. |
+| `issue_comments`, `issue_labels`, `issue_assignees` | Children of issues | Cascade on issue delete. |
+| `pull_requests` | PRs | `UNIQUE(repo_id, number)`. `state` is `CHECK` in (`open`, `closed`, `merged`). `head_repo_id` is `NOT NULL` with no cascade. Stores `base_sha`, `head_sha`, `merge_commit_sha`, `merge_strategy`, and `approvals_bypassed_by_id` (set when an owner merged without the required approvals). |
+| `pr_reviewers` | Requested reviewers | Primary key (`pr_id`, `user_id`). Has `requested_by_id`, `auto_added`, `created_at`. Cascades on PR or user delete. |
+| `pr_comments`, `pr_reviews`, `pr_inline_comments`, `pr_labels`, `pr_assignees` | Children of PRs | Cascade on PR delete. `pr_reviews.state` is `CHECK` in (`approved`, `changes_requested`, `commented`). `pr_inline_comments.side` is `CHECK` in (`left`, `right`). `review_id` is `ON DELETE SET NULL`. `reply_to_id` self-references with `ON DELETE CASCADE`, so deleting a comment deletes its replies. |
+
+Delete behavior to remember:
+
+- Deleting a repository row cascades to collaborators, stars, labels, issues (and their children), PRs where `repo_id` is that repo, and attachments rows.
+- `Store.DeleteRepo` does extra work in one transaction. First it repoints PRs in other repos whose `head_repo_id` is the deleted repo to their own base repo (`head_repo_id = repo_id`), because `head_repo_id` is `NOT NULL` with no cascade. Then it deletes the repo's own PRs, then the repo row. Finally it decrements the upstream `forks_count` (never below 0).
+- Nothing in the code deletes users. The `ON DELETE CASCADE` on `users` exists in the schema and is exercised only by `db_test.go`.
+
+## Store conventions
+
+`store.Store` (`store/store.go`) holds only a `*sql.DB`. Every method takes `context.Context` first.
+
+**Sentinel errors.** `ErrNotFound`, `ErrConflict`, `ErrForbidden`, `ErrInvalidInput`. Store methods return either the bare sentinel or `fmt.Errorf("%w: human message", ErrX)`. Other errors are wrapped with context and are treated as server errors.
+
+`api/server.go` `writeStoreError` maps them:
+
+| Store error | HTTP status | Body message |
+| --- | --- | --- |
+| `ErrNotFound` | 404 | `not found` |
+| `ErrConflict` | 409 | text after the first `": "` of the error (via `cleanStoreErrMsg`), else `conflict` |
+| `ErrInvalidInput` | 400 | same rule, else `invalid input` |
+| `ErrForbidden` | 403 | `forbidden` (no store method returns this today) |
+| anything else | 500 | `internal server error` |
+
+So the text after `"%w: "` is shown to API clients. Keep it safe and readable, and do not put internal details there.
+
+**Constraint helpers.** `isUniqueConstraintErr`, `isForeignKeyErr`, `isCheckConstraintErr` match on the driver's error text. Typical use is mapping a unique violation to `ErrConflict` and a foreign-key violation to `ErrNotFound` or `ErrInvalidInput`.
+
+**Timestamps.** Stored as UTC strings in RFC 3339 format (`time.RFC3339`, for example `2026-01-02T15:04:05Z`) from `nowUTC()` or `formatTimeUTC()`. Comparisons such as `expires_at > ?` are plain string comparisons and work because the format is fixed-width UTC. Do not store other formats. The migration runner also writes `applied_at` in RFC 3339 UTC.
+
+**Public vs private user fields.** `store.User` has `Email`, `PasswordHash`, `MustChangePassword`. `PasswordHash` is `json:"-"`. `scanUser(sc, includePrivate)` fills the private fields only when `includePrivate` is true. Queries that embed users in other objects (issue authors, repo owners, collaborators, stargazers) select only public columns. `store_test.go` has `assertNoEmailInJSON` to guard against leaks. Follow this pattern when you add a model that embeds a user.
+
+**Pagination.** `normalizePagination(page, perPage)` clamps `page >= 1`, default `perPage` 30, max 100. The API layer's `parseQueryInt` falls back to the default for missing, non-numeric, or non-positive values.
+
+**LIKE search.** `escapeLike` lowercases and escapes `%`, `_`, and `\`. Queries use `LOWER(col) LIKE ? ESCAPE '\'`.
+
+**Per-repo issue and PR numbers.** Issues and PRs share one counter, `repositories.next_item_number`. `Store.NextItemNumber(ctx, tx, repoID)` runs inside the creating transaction:
+
+```sql
+UPDATE repositories SET next_item_number = next_item_number + 1
+WHERE id = ? RETURNING next_item_number - 1
+```
+
+So the first item in a repo is `#1`, and an issue and a PR never share a number. `CreateIssue` and `CreatePullRequest` allocate the number and insert the row in the same transaction. If that transaction rolls back, the counter update rolls back too, so numbers have no gaps from failed creates.
+
+## `store/query.go`: filter query parsing
+
+`ParseFilterQuery(q)` parses the `q` query parameter used by the issue and PR list endpoints. It is a small, GitHub-style search syntax.
+
+- Tokens split on whitespace. Quotes (`"` or `'`) keep text together, including `label:"good first issue"`. A backslash can escape the quote character or another backslash.
+- `is:open`, `is:closed`, `is:merged`, `is:all` set the state. Other `is:` values are ignored.
+- `label:<name>` (repeatable, all must match), `assignee:<username>` (repeatable, all must match), `author:<username>` (last one wins).
+- Anything else, including unknown `key:value` tokens and quoted phrases, becomes a free-text term. Each term must appear in the title or body (case-insensitive substring).
+- `IssueFilterFromQuery` and `PRFilterFromQuery` convert the result to `IssueFilter` and `PRFilter`.
+- With no `is:` token (or `is:all`) the list includes all states. Issues treat only `open` and `closed` as state filters; PRs also accept `merged`. A PR query with `is:merged` and an issue query with `is:merged` therefore behave differently: the issue query ignores the state.
+- The list endpoints also return per-state counts computed under all non-state filters, so tab counts stay correct while filtering.

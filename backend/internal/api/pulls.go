@@ -1,0 +1,1007 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+
+	"gitly/internal/git"
+	"gitly/internal/mail"
+	"gitly/internal/store"
+)
+
+func (s *Server) handleListPulls(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+
+	filter := store.PRFilterFromQuery(r.URL.Query().Get("q"))
+	page := parseQueryInt(r, "page", 1)
+	perPage := parseQueryInt(r, "per_page", 30)
+
+	pulls, openCount, mergedCount, closedCount, total, err := s.store.ListPullRequests(r.Context(), repo.ID, filter, page, perPage)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pulls": pulls,
+		"counts": map[string]int{
+			"open":   openCount,
+			"merged": mergedCount,
+			"closed": closedCount,
+		},
+		"total": total,
+	})
+}
+
+func (s *Server) handleCreatePull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Title       string  `json:"title"`
+		Body        string  `json:"body"`
+		BaseBranch  string  `json:"base_branch"`
+		HeadBranch  string  `json:"head_branch"`
+		HeadRepo    string  `json:"head_repo"`
+		LabelIDs    []int64 `json:"label_ids"`
+		AssigneeIDs []int64 `json:"assignee_ids"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	req.Title = strings.TrimSpace(req.Title)
+	req.BaseBranch = strings.TrimSpace(req.BaseBranch)
+	req.HeadBranch = strings.TrimSpace(req.HeadBranch)
+	req.HeadRepo = strings.TrimSpace(req.HeadRepo)
+
+	if req.Title == "" || req.BaseBranch == "" || req.HeadBranch == "" {
+		writeError(w, http.StatusBadRequest, "title, base_branch, and head_branch are required")
+		return
+	}
+	if err := git.ValidateRef(req.BaseBranch); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid base_branch")
+		return
+	}
+	if err := git.ValidateRef(req.HeadBranch); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid head_branch")
+		return
+	}
+
+	headRepoID := repo.ID
+	if req.HeadRepo != "" {
+		headRepo, ok := s.resolveHeadRepoParam(w, r, req.HeadRepo)
+		if !ok {
+			return
+		}
+		headRepoID = headRepo.ID
+	}
+
+	if headRepoID == repo.ID && req.BaseBranch == req.HeadBranch {
+		writeError(w, http.StatusBadRequest, "base_branch and head_branch must differ")
+		return
+	}
+
+	ctx := r.Context()
+	baseSHA, err := s.git.ResolveRef(ctx, repo.ID, "refs/heads/"+req.BaseBranch)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "base branch not found")
+		return
+	}
+	headSHA, err := s.git.ResolveRef(ctx, headRepoID, "refs/heads/"+req.HeadBranch)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "head branch not found")
+		return
+	}
+
+	pr, err := s.store.CreatePullRequest(
+		ctx,
+		repo.ID,
+		user.ID,
+		req.Title,
+		req.Body,
+		req.BaseBranch,
+		headRepoID,
+		req.HeadBranch,
+		baseSHA,
+		headSHA,
+		req.LabelIDs,
+		req.AssigneeIDs,
+	)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	if syncedSHA, err := s.git.SyncPRHead(ctx, repo.ID, headRepoID, pr.Number, req.HeadBranch); err == nil && syncedSHA != "" {
+		if syncedSHA != pr.HeadSHA {
+			_ = s.store.UpdatePRSHAs(ctx, pr.ID, baseSHA, syncedSHA)
+			pr.HeadSHA = syncedSHA
+		}
+	}
+
+	prRef := fmt.Sprintf("refs/pull/%d/head", pr.Number)
+	if mergeable, _, err := s.git.CheckMergeable(ctx, repo.ID, baseSHA, prRef); err == nil {
+		pr.Mergeable = mergeable
+	}
+
+	s.notifier.prEvent(ctx, repo, pr, user, mail.PROpened, pr.Body, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"pull": pr})
+}
+
+func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (*git.CompareResult, error) {
+	prRef := fmt.Sprintf("refs/pull/%d/head", pr.Number)
+
+	if pr.State == "open" {
+		// Ensure refs/pull/<n>/head is up to date when the head branch still exists.
+		if _, err := s.git.ResolveRef(ctx, pr.RepoID, prRef); err != nil {
+			if syncedSHA, sErr := s.git.SyncPRHead(ctx, pr.RepoID, pr.HeadRepoID, pr.Number, pr.HeadBranch); sErr == nil && syncedSHA != "" {
+				pr.HeadSHA = syncedSHA
+			}
+		}
+
+		baseRef := "refs/heads/" + pr.BaseBranch
+		if _, err := s.git.ResolveRef(ctx, pr.RepoID, baseRef); err != nil {
+			baseRef = pr.BaseSHA
+		}
+		headRef := prRef
+		if _, err := s.git.ResolveRef(ctx, pr.RepoID, headRef); err != nil {
+			headRef = pr.HeadSHA
+		}
+		return s.git.Compare(ctx, pr.RepoID, baseRef, pr.RepoID, headRef)
+	}
+
+	// Merged or closed PR: compare stored snapshot SHAs (prefer refs/pull/<n>/head if HeadSHA isn't found directly).
+	headRef := pr.HeadSHA
+	if _, err := s.git.ResolveRef(ctx, pr.RepoID, headRef); err != nil {
+		headRef = prRef
+	}
+	return s.git.Compare(ctx, pr.RepoID, pr.BaseSHA, pr.RepoID, headRef)
+}
+
+func (s *Server) handleGetPull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	pr, comments, reviews, inlineComments, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	commits := []git.CommitSummary{}
+	if cmp, err := s.computePRDiff(r.Context(), pr); err == nil && cmp != nil {
+		if cmp.Commits != nil {
+			commits = cmp.Commits
+		}
+		if pr.State == "open" {
+			pr.Mergeable = cmp.Mergeable
+		} else {
+			pr.Mergeable = false
+		}
+	}
+
+	// Inline comments are shown as plain text, so their mentions are not
+	// linked and not looked up.
+	bodies := []string{pr.Body}
+	for _, c := range comments {
+		bodies = append(bodies, c.Body)
+	}
+	for _, rv := range reviews {
+		bodies = append(bodies, rv.Body)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pull":            pr,
+		"comments":        comments,
+		"reviews":         reviews,
+		"inline_comments": inlineComments,
+		"commits":         commits,
+		"mentioned_users": s.mentionedUsers(r.Context(), bodies...),
+	})
+}
+
+func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	pr, _, _, inlineComments, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	cmp, err := s.computePRDiff(r.Context(), pr)
+	if err != nil {
+		writeGitError(w, err)
+		return
+	}
+
+	mergeable := false
+	conflictFiles := []string{}
+	if pr.State == "open" {
+		mergeable = cmp.Mergeable
+		if cmp.ConflictFiles != nil {
+			conflictFiles = cmp.ConflictFiles
+		}
+	}
+	files := cmp.Files
+	if files == nil {
+		files = []git.DiffFile{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"base_sha":        cmp.BaseSHA,
+		"head_sha":        cmp.HeadSHA,
+		"mergeable":       mergeable,
+		"conflict_files":  conflictFiles,
+		"patch":           cmp.Patch,
+		"files":           files,
+		"inline_comments": inlineComments,
+	})
+}
+
+func (s *Server) handleUpdatePull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if user.ID != pr.AuthorID && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	var req struct {
+		Title *string `json:"title"`
+		Body  *string `json:"body"`
+		State *string `json:"state"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	updated, err := s.store.UpdatePullRequest(r.Context(), repo.ID, number, req.Title, req.Body, req.State)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	// Closing sends email. Title and body edits do not; a PR counts as
+	// updated only when a push moves its head (see TransportAdapter.OnPush).
+	// The one exception: a body edit emails users it newly mentions.
+	if pr.State == "open" && updated.State == "closed" {
+		s.notifier.prEvent(r.Context(), repo, updated, user, mail.PRClosed, "", "")
+	}
+	if req.Body != nil {
+		s.notifier.prMentionsAdded(r.Context(), repo, updated, user, pr.Body, updated.Body)
+	}
+
+	if updated.State == "open" {
+		if cmp, err := s.computePRDiff(r.Context(), updated); err == nil && cmp != nil {
+			updated.Mergeable = cmp.Mergeable
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pull": updated, "mentioned_users": s.mentionedUsers(r.Context(), updated.Body)})
+}
+
+func (s *Server) handleCreatePRComment(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	var req struct {
+		Body string `json:"body"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	comment, err := s.store.CreatePRComment(r.Context(), pr.ID, user.ID, req.Body)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.notifier.prEvent(r.Context(), repo, pr, user, mail.PRCommented, comment.Body, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"comment": comment, "mentioned_users": s.mentionedUsers(r.Context(), comment.Body)})
+}
+
+func (s *Server) handleUpdatePRComment(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+	commentID, ok := parsePathInt64(r, "commentId")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid comment id")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	comment, err := s.store.GetPRComment(r.Context(), commentID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if comment.PRID != pr.ID {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if user.ID != comment.AuthorID && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	var req struct {
+		Body string `json:"body"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	updated, err := s.store.UpdatePRComment(r.Context(), commentID, req.Body)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.notifier.prMentionsAdded(r.Context(), repo, pr, user, comment.Body, updated.Body)
+	writeJSON(w, http.StatusOK, map[string]any{"comment": updated, "mentioned_users": s.mentionedUsers(r.Context(), updated.Body)})
+}
+
+func (s *Server) handleDeletePRComment(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+	commentID, ok := parsePathInt64(r, "commentId")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid comment id")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	comment, err := s.store.GetPRComment(r.Context(), commentID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if comment.PRID != pr.ID {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if user.ID != comment.AuthorID && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	if err := s.store.DeletePRComment(r.Context(), commentID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleCreatePRReview(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	var req struct {
+		State          string `json:"state"`
+		Body           string `json:"body"`
+		InlineComments []struct {
+			Path      string `json:"path"`
+			Side      string `json:"side"`
+			Line      int    `json:"line"`
+			StartLine *int   `json:"start_line"`
+			Body      string `json:"body"`
+			ReplyToID *int64 `json:"reply_to_id"`
+		} `json:"inline_comments"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	// With required approvals on, only eligible reviewers may approve or
+	// request changes, so the merge gate cannot be met by outsiders.
+	// Comment-only reviews stay open to every reader.
+	if repo.RequireApprovals {
+		verdict := strings.ToLower(strings.TrimSpace(req.State))
+		if verdict == "approved" || verdict == "changes_requested" {
+			eligible, err := s.store.IsEligibleReviewer(r.Context(), repo.ID, pr.AuthorID, user.ID)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			if !eligible {
+				writeError(w, http.StatusForbidden, "you are not an eligible reviewer for this pull request")
+				return
+			}
+		}
+	}
+
+	inlineInputs := make([]store.PRInlineCommentInput, 0, len(req.InlineComments))
+	for _, ic := range req.InlineComments {
+		inlineInputs = append(inlineInputs, store.PRInlineCommentInput{
+			Path:      ic.Path,
+			Side:      ic.Side,
+			Line:      ic.Line,
+			StartLine: ic.StartLine,
+			CommitSHA: pr.HeadSHA,
+			Body:      ic.Body,
+			ReplyToID: ic.ReplyToID,
+		})
+	}
+
+	review, inlineComments, err := s.store.CreatePRReview(r.Context(), pr.ID, user.ID, req.State, req.Body, pr.HeadSHA, inlineInputs)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	// One email per review, however many inline comments it carries.
+	// Mentions in the inline comments count as mentions in the review.
+	inlineBodies := make([]string, 0, len(inlineComments))
+	for _, ic := range inlineComments {
+		inlineBodies = append(inlineBodies, ic.Body)
+	}
+	s.notifier.prEvent(r.Context(), repo, pr, user, mail.PRReviewed, review.Body, review.State, inlineBodies...)
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"review":          review,
+		"inline_comments": inlineComments,
+		"mentioned_users": s.mentionedUsers(r.Context(), review.Body),
+	})
+}
+
+func (s *Server) handleCreatePRInlineComment(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	var req struct {
+		Path      string `json:"path"`
+		Side      string `json:"side"`
+		Line      int    `json:"line"`
+		StartLine *int   `json:"start_line"`
+		CommitSHA string `json:"commit_sha"`
+		Body      string `json:"body"`
+		ReplyToID *int64 `json:"reply_to_id"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	commitSHA := strings.TrimSpace(req.CommitSHA)
+	if commitSHA == "" {
+		commitSHA = pr.HeadSHA
+	}
+
+	ic, err := s.store.CreatePRInlineComment(r.Context(), pr.ID, user.ID, store.PRInlineCommentInput{
+		Path:      req.Path,
+		Side:      req.Side,
+		Line:      req.Line,
+		StartLine: req.StartLine,
+		CommitSHA: commitSHA,
+		Body:      req.Body,
+		ReplyToID: req.ReplyToID,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	s.notifier.prEvent(r.Context(), repo, pr, user, mail.PRCommented, ic.Body, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"inline_comment": ic})
+}
+
+func (s *Server) handleUpdatePRInlineComment(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+	commentID, ok := parsePathInt64(r, "commentId")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid comment id")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	ic, err := s.store.GetPRInlineComment(r.Context(), commentID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if ic.PRID != pr.ID {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+
+	var req struct {
+		Body     *string `json:"body"`
+		Resolved *bool   `json:"resolved"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	if req.Body != nil && user.ID != ic.AuthorID && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if req.Resolved != nil && user.ID != ic.AuthorID && user.ID != pr.AuthorID && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	updated, err := s.store.UpdatePRInlineComment(r.Context(), commentID, req.Body, req.Resolved)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if req.Body != nil {
+		s.notifier.prMentionsAdded(r.Context(), repo, pr, user, ic.Body, updated.Body)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"inline_comment": updated})
+}
+
+func (s *Server) handleDeletePRInlineComment(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+	commentID, ok := parsePathInt64(r, "commentId")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid comment id")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	ic, err := s.store.GetPRInlineComment(r.Context(), commentID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if ic.PRID != pr.ID {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if user.ID != ic.AuthorID && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	if err := s.store.DeletePRInlineComment(r.Context(), commentID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, true, false)
+	if !ok {
+		return
+	}
+	user := currentUser(r)
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	ctx := r.Context()
+	pr, _, _, _, err := s.store.GetPullRequest(ctx, repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if pr.State != "open" {
+		writeError(w, http.StatusConflict, "pull request is not open")
+		return
+	}
+
+	var req struct {
+		Strategy      string `json:"strategy"`
+		CommitTitle   string `json:"commit_title"`
+		CommitMessage string `json:"commit_message"`
+		DeleteBranch  bool   `json:"delete_branch"`
+		// BypassApprovals lets the repo owner merge without enough approvals.
+		// It is ignored when the approvals are already met.
+		BypassApprovals bool `json:"bypass_approvals"`
+	}
+	if !decodeOptionalJSON(w, r, &req) {
+		return
+	}
+
+	// Approval gate. It runs before any Git work. Only the repo owner may
+	// bypass it; site admins get no special treatment. When the gate is
+	// already met, the bypass flag is ignored for every user and nothing is
+	// recorded.
+	approval, err := s.store.PRApprovalStatus(ctx, repo.ID, pr.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	var bypassedByID *int64
+	if !approval.Satisfied {
+		if !req.BypassApprovals {
+			writeError(w, http.StatusConflict, approval.Reason)
+			return
+		}
+		if !repo.ViewerIsOwner {
+			writeError(w, http.StatusForbidden, "only the repository owner can bypass required approvals")
+			return
+		}
+		log.Printf("merge: %s/%s#%d merged by %s without required approvals (%s)",
+			repo.Owner.Username, repo.Name, pr.Number, user.Username, approval.Reason)
+		if repo.RecordApprovalBypass {
+			bypassedByID = &user.ID
+		}
+	}
+
+	strategy := strings.TrimSpace(strings.ToLower(req.Strategy))
+	if strategy == "" {
+		strategy = "merge"
+	}
+	if strategy != "merge" && strategy != "squash" && strategy != "rebase" {
+		writeError(w, http.StatusBadRequest, "strategy must be 'merge', 'squash', or 'rebase'")
+		return
+	}
+
+	// Best-effort sync of refs/pull/<n>/head to capture any latest commits on head branch.
+	prRef := fmt.Sprintf("refs/pull/%d/head", pr.Number)
+	if syncedSHA, sErr := s.git.SyncPRHead(ctx, repo.ID, pr.HeadRepoID, pr.Number, pr.HeadBranch); sErr == nil && syncedSHA != "" {
+		if baseSHA, bErr := s.git.ResolveRef(ctx, repo.ID, "refs/heads/"+pr.BaseBranch); bErr == nil && baseSHA != "" {
+			_ = s.store.UpdatePRSHAs(ctx, pr.ID, baseSHA, syncedSHA)
+			pr.BaseSHA = baseSHA
+			pr.HeadSHA = syncedSHA
+		}
+	}
+
+	headRef := prRef
+	if _, err := s.git.ResolveRef(ctx, repo.ID, headRef); err != nil {
+		headRef = pr.HeadSHA
+	}
+
+	// Only delete the head branch if the merger has write permission on the head repository.
+	allowDeleteBranch := false
+	if req.DeleteBranch {
+		if pr.HeadRepoID == repo.ID {
+			allowDeleteBranch = true
+		} else if canWriteHead, err := s.store.CanWriteRepo(ctx, pr.HeadRepoID, user.ID); err == nil && canWriteHead {
+			allowDeleteBranch = true
+		}
+	}
+
+	title := strings.TrimSpace(req.CommitTitle)
+	if title == "" {
+		title = fmt.Sprintf("Merge pull request #%d: %s", pr.Number, pr.Title)
+	}
+
+	mergeSHA, err := s.git.MergePR(
+		ctx,
+		repo.ID,
+		pr.BaseBranch,
+		headRef,
+		strategy,
+		title,
+		req.CommitMessage,
+		userDisplayOrUsername(user),
+		user.Email,
+		allowDeleteBranch,
+		pr.HeadRepoID,
+		pr.HeadBranch,
+	)
+	if err != nil {
+		writeGitError(w, err)
+		return
+	}
+
+	mergedPR, err := s.store.MarkPullRequestMerged(ctx, pr.ID, user.ID, mergeSHA, strategy, bypassedByID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	_ = s.store.TouchRepoUpdatedAt(ctx, repo.ID)
+	s.notifier.prEvent(ctx, repo, mergedPR, user, mail.PRMerged, "", "")
+	s.transport.OnPush(ctx, repo.ID, user.ID)
+
+	writeJSON(w, http.StatusOK, map[string]any{"pull": mergedPR})
+}
+
+func (s *Server) handleSetPRLabels(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if user.ID != pr.AuthorID && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	var req struct {
+		LabelIDs []int64 `json:"label_ids"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	labels, err := s.store.SetPRLabels(r.Context(), repo.ID, pr.ID, req.LabelIDs)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"labels": labels})
+}
+
+func (s *Server) handleSetPRAssignees(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if user.ID != pr.AuthorID && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	var req struct {
+		UserIDs []int64 `json:"user_ids"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	assignees, err := s.store.SetPRAssignees(r.Context(), pr.ID, req.UserIDs)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"assignees": assignees})
+}
+
+func (s *Server) handleSetPRReviewers(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	number, ok := parsePathInt(r, "number")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid pull request number")
+		return
+	}
+
+	pr, _, _, _, err := s.store.GetPullRequest(r.Context(), repo.ID, number)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if user.ID != pr.AuthorID && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	var req struct {
+		UserIDs []int64 `json:"user_ids"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	// A reviewer who has already approved or requested changes counts toward
+	// the approval gate. Only users with write access may remove them, so a PR
+	// author without write access cannot drop a reviewer who blocks the merge.
+	if !repo.ViewerCanWrite {
+		requested := make(map[int64]bool, len(req.UserIDs))
+		for _, id := range req.UserIDs {
+			requested[id] = true
+		}
+		for _, rv := range pr.Reviewers {
+			if !requested[rv.User.ID] && rv.State != "pending" {
+				writeError(w, http.StatusForbidden, "only users with write access can remove a reviewer who has already reviewed")
+				return
+			}
+		}
+	}
+
+	reviewers, added, err := s.store.SetPRReviewers(r.Context(), repo.ID, pr.ID, req.UserIDs, user.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	// Only users newly requested here get an email. Reviewers who stay on the
+	// list, and reviewers the store adds on its own, are not emailed again.
+	s.notifier.reviewRequested(repo, pr, user, added)
+
+	writeJSON(w, http.StatusOK, map[string]any{"reviewers": reviewers})
+}

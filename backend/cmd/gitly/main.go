@@ -1,0 +1,363 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"gitly/internal/api"
+	"gitly/internal/auth"
+	"gitly/internal/config"
+	"gitly/internal/db"
+	"gitly/internal/git"
+	"gitly/internal/gitssh"
+	"gitly/internal/mail"
+	"gitly/internal/storage"
+	"gitly/internal/store"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "gitly: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return cmdServe()
+	}
+
+	switch args[0] {
+	case "serve":
+		return cmdServe()
+	case "migrate":
+		return cmdMigrate()
+	case "admin":
+		return cmdAdmin(args[1:])
+	case "storage":
+		return cmdStorage(args[1:])
+	case "-h", "--help", "help":
+		printUsage()
+		return nil
+	default:
+		printUsage()
+		return fmt.Errorf("unknown subcommand %q", args[0])
+	}
+}
+
+func printUsage() {
+	fmt.Println(`Usage:
+  gitly [serve]
+  gitly migrate
+  gitly storage migrate --from <local|s3> --to <local|s3>
+  gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]`)
+}
+
+func cmdMigrate() error {
+	cfg := config.Load()
+	if err := cfg.EnsureDirs(); err != nil {
+		return fmt.Errorf("ensure dirs: %w", err)
+	}
+	conn, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer conn.Close()
+	log.Printf("migrations applied successfully (%s)", cfg.DBPath())
+	return nil
+}
+
+// maxMigrateObjectSize is the largest object `storage migrate` will copy.
+// Uploads are capped at 10 MiB, so anything bigger is not an attachment.
+const maxMigrateObjectSize = 64 << 20
+
+// newAttachmentStorage builds the attachment storage of the given kind
+// ("local" or "s3") from cfg.
+func newAttachmentStorage(ctx context.Context, cfg config.Config, kind string) (storage.Storage, error) {
+	switch kind {
+	case "local":
+		return storage.NewLocal(cfg.AttachmentsDir())
+	case "s3":
+		return storage.NewS3(ctx, storage.S3Config{
+			Endpoint:  cfg.S3Endpoint,
+			Region:    cfg.S3Region,
+			Bucket:    cfg.S3Bucket,
+			AccessKey: cfg.S3AccessKey,
+			SecretKey: cfg.S3SecretKey,
+			BasePath:  cfg.S3BasePath,
+		})
+	default:
+		return nil, fmt.Errorf("unknown storage type %q: valid values are \"local\" and \"s3\"", kind)
+	}
+}
+
+func cmdStorage(args []string) error {
+	const usage = "usage: gitly storage migrate --from <local|s3> --to <local|s3>"
+	if len(args) == 0 || args[0] != "migrate" {
+		return errors.New(usage)
+	}
+	fs := flag.NewFlagSet("storage migrate", flag.ContinueOnError)
+	from := fs.String("from", "", "Source storage type (local or s3)")
+	to := fs.String("to", "", "Destination storage type (local or s3)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if *from == "" || *to == "" {
+		return errors.New("--from and --to are required; " + usage)
+	}
+	if *from == *to {
+		return errors.New("--from and --to must differ")
+	}
+
+	cfg := config.Load()
+	ctx := context.Background()
+	src, err := newAttachmentStorage(ctx, cfg, *from)
+	if err != nil {
+		return fmt.Errorf("source storage: %w", err)
+	}
+	dst, err := newAttachmentStorage(ctx, cfg, *to)
+	if err != nil {
+		return fmt.Errorf("destination storage: %w", err)
+	}
+	n, err := copyAllObjects(ctx, src, dst, log.Printf)
+	if err != nil {
+		return fmt.Errorf("copied %d objects before failing: %w", n, err)
+	}
+	log.Printf("storage migrate done: copied %d objects from %s to %s; the source was not changed", n, *from, *to)
+	return nil
+}
+
+// copyAllObjects copies every object from src to dst and returns how many it
+// copied. It never changes src. It refuses objects over maxMigrateObjectSize.
+func copyAllObjects(ctx context.Context, src, dst storage.Storage, logf func(string, ...any)) (int, error) {
+	count := 0
+	err := src.List(ctx, func(key string) error {
+		rc, err := src.Open(ctx, key)
+		if err != nil {
+			return fmt.Errorf("open %q: %w", key, err)
+		}
+		defer rc.Close()
+		data, err := io.ReadAll(io.LimitReader(rc, maxMigrateObjectSize+1))
+		if err != nil {
+			return fmt.Errorf("read %q: %w", key, err)
+		}
+		if len(data) > maxMigrateObjectSize {
+			return fmt.Errorf("object %q is larger than %d bytes", key, maxMigrateObjectSize)
+		}
+		if err := dst.Put(ctx, key, data, "application/octet-stream"); err != nil {
+			return fmt.Errorf("put %q: %w", key, err)
+		}
+		count++
+		logf("copied %s (%d bytes)", key, len(data))
+		return nil
+	})
+	return count, err
+}
+
+func cmdAdmin(args []string) error {
+	if len(args) == 0 || args[0] != "create" {
+		return errors.New("usage: gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]")
+	}
+
+	fs := flag.NewFlagSet("admin create", flag.ContinueOnError)
+	username := fs.String("username", "", "Admin username")
+	email := fs.String("email", "", "Admin email address")
+	password := fs.String("password", "", "Admin password (min 8 characters)")
+	displayName := fs.String("display-name", "", "Admin display name")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(*username) == "" || strings.TrimSpace(*email) == "" || *password == "" {
+		return errors.New("--username, --email, and --password are required")
+	}
+	if len(*password) < 8 {
+		return errors.New("password must be at least 8 characters")
+	}
+
+	cfg := config.Load()
+	if err := cfg.EnsureDirs(); err != nil {
+		return fmt.Errorf("ensure dirs: %w", err)
+	}
+	conn, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer conn.Close()
+
+	st := store.New(conn)
+	pwHash, err := auth.HashPassword(*password)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+
+	dn := strings.TrimSpace(*displayName)
+	if dn == "" {
+		dn = strings.TrimSpace(*username)
+	}
+
+	user, err := st.CreateUser(context.Background(), *username, *email, dn, &pwHash, "admin", false)
+	if err != nil {
+		return fmt.Errorf("create admin user: %w", err)
+	}
+	fmt.Printf("Created admin user %q (id=%d, email=%s)\n", user.Username, user.ID, user.Email)
+	return nil
+}
+
+func cmdServe() error {
+	cfg := config.Load()
+	if err := cfg.EnsureDirs(); err != nil {
+		return fmt.Errorf("ensure dirs: %w", err)
+	}
+	if err := cfg.CheckLegacyDB(); err != nil {
+		return err
+	}
+
+	conn, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer conn.Close()
+
+	st := store.New(conn)
+
+	if err := bootstrapAdmin(context.Background(), cfg, st); err != nil {
+		return fmt.Errorf("bootstrap admin: %w", err)
+	}
+
+	engine := git.NewEngine(cfg.ReposDir())
+	mailer, err := newMailer(cfg)
+	if err != nil {
+		return err
+	}
+	attachments, err := newAttachmentStorage(context.Background(), cfg, cfg.StorageType)
+	if err != nil {
+		return fmt.Errorf("attachment storage: %w", err)
+	}
+	apiServer := api.NewServer(cfg, st, engine, api.WithMailer(mailer), api.WithStorage(attachments))
+
+	sshServer, err := gitssh.NewServer(cfg.SSHAddr, cfg.SSHHostKeyPath(), engine, apiServer.Transport().SSHBackend())
+	if err != nil {
+		return fmt.Errorf("init ssh server: %w", err)
+	}
+
+	httpServer := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           apiServer.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errCh := make(chan error, 2)
+
+	go func() {
+		log.Printf("Gitly SSH server listening on %s", cfg.SSHAddr)
+		if err := sshServer.Start(); err != nil {
+			errCh <- fmt.Errorf("ssh server: %w", err)
+		}
+	}()
+
+	go func() {
+		log.Printf("Gitly HTTP server listening on %s", cfg.HTTPAddr)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("http server: %w", err)
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		log.Printf("received signal %s, shutting down...", sig)
+	case err := <-errCh:
+		log.Printf("server error: %v, shutting down...", err)
+		_ = sshServer.Close()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+		_ = mailer.Close(shutdownCtx)
+		return err
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("http shutdown error: %v", err)
+	}
+	if err := sshServer.Close(); err != nil {
+		log.Printf("ssh shutdown error: %v", err)
+	}
+	// Send what is still queued, within the shutdown deadline.
+	if err := mailer.Close(shutdownCtx); err != nil {
+		log.Printf("mail shutdown: unsent email dropped: %v", err)
+	}
+	return nil
+}
+
+// newMailer builds the Cloudflare mailer from cfg. Email is off when no
+// settings are given, and startup fails when only some are.
+func newMailer(cfg config.Config) (*mail.Mailer, error) {
+	if cfg.MailPartiallyConfigured() {
+		return nil, errors.New("email needs GITLY_CF_ACCOUNT_ID, GITLY_CF_API_TOKEN, and GITLY_MAIL_FROM together; set all three or none")
+	}
+	if !cfg.MailConfigured() {
+		log.Printf("email is off: set GITLY_CF_ACCOUNT_ID, GITLY_CF_API_TOKEN, and GITLY_MAIL_FROM to send notifications and invites")
+		return mail.Disabled(), nil
+	}
+	sender, err := mail.NewCloudflareSender(mail.CloudflareConfig{
+		AccountID: cfg.CloudflareAccountID,
+		APIToken:  cfg.CloudflareAPIToken,
+		From:      cfg.MailFrom,
+		FromName:  cfg.MailFromName,
+	})
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("email is on: sending from %s through Cloudflare Email Service", cfg.MailFrom)
+	return mail.New(sender, mail.Options{}), nil
+}
+
+func bootstrapAdmin(ctx context.Context, cfg config.Config, st *store.Store) error {
+	if cfg.AdminUsername == "" || cfg.AdminPassword == "" {
+		return nil
+	}
+	hasAdmin, err := st.HasAnyAdmin(ctx)
+	if err != nil {
+		return err
+	}
+	if hasAdmin {
+		return nil
+	}
+	if len(cfg.AdminPassword) < 8 {
+		return errors.New("GITLY_ADMIN_PASSWORD must be at least 8 characters")
+	}
+
+	email := cfg.AdminEmail
+	if email == "" {
+		email = cfg.AdminUsername + "@gitly.local"
+	}
+
+	pwHash, err := auth.HashPassword(cfg.AdminPassword)
+	if err != nil {
+		return err
+	}
+
+	user, err := st.CreateUser(ctx, cfg.AdminUsername, email, cfg.AdminUsername, &pwHash, "admin", false)
+	if err != nil {
+		return err
+	}
+	log.Printf("bootstrapped initial admin account %q", user.Username)
+	return nil
+}

@@ -1,0 +1,208 @@
+# Gitly
+
+A self-hosted Git forge with a single Go backend (REST API, Git Smart HTTP, built-in Git SSH server, and SQLite) paired with a TanStack Start web UI.
+
+## Features
+
+- **Git Hosting & Transports**: Bare Git repositories served over Git Smart HTTP and a built-in Go SSH server (Git operations only; persistent Ed25519 host key auto-generated on first start).
+- **Code Browsing & Diffs**: Repository overview with sanitized GFM Markdown README rendering, language breakdown, file tree and blob viewers, raw file access, commit history, commit diffs, branches, tags, branch/fork compare, and source archive downloads. Syntax highlighting and unified/split diffs are powered by `@pierre/diffs` with `@pierre/highlights` (SSR pre-highlighting + Web Worker pool).
+- **Repositories & Collaboration**: Public and private repositories, collaborator access control (`read` / `write`), watching, starring, and forking.
+- **Issues & Pull Requests**: Issues and same-repo or cross-fork pull requests with Markdown descriptions, comments, labels, assignees, file attachments (up to 10 MiB), PR reviews, requested reviewers with optional required approvals (percentage threshold and owner bypass), inline diff comments, merge conflict checks (`git merge-tree --write-tree`), automatic PR head sync on push, and `merge`, `squash`, or `rebase` merges with optional head branch deletion.
+- **Email Notifications**: Watchers and participants get email when issues and pull requests are opened, commented on, closed, reopened, merged, or pushed to. Email goes through Cloudflare Email Service and is optional.
+- **Auth & Administration**: Admin-provisioned accounts with emailed one-time setup links (`/setup/:token`), forgot password (`/forgot-password`), HTTP-only session cookies with CSRF protection, user-managed SSH public keys, scoped Personal Access Tokens (`repo:read`, `repo:write`), and an admin user management console (`/admin/users`).
+
+## Stack
+
+- **Backend**: Go 1.24, SQLite in WAL mode (`modernc.org/sqlite`, zero CGO), `golang.org/x/crypto` (SSH + password hashing), native `git` CLI
+- **Frontend**: TanStack Start, TanStack Router, TanStack Query, React 19, Tailwind CSS v4, `@pierre/diffs` + `@pierre/highlights`, Tangled-inspired light/dark UI
+
+## Prerequisites
+
+- **Local development**: Go 1.24+, Git 2.38+ (for `git merge-tree --write-tree`), Bun, and Node.js 22+ (for running the production web server `web/server.mjs`)
+- **Container deployment**: Docker with Compose v2
+
+## Quick Start
+
+### Local Development
+
+1. **Create an initial admin user** (stored in `./data/gitly.db` by default):
+
+   ```bash
+   make admin USERNAME=alice EMAIL=alice@test.com PASSWORD=changeme123 DISPLAY_NAME="Alice"
+   ```
+
+   _(Password must be at least 8 characters. Alternatively, set `GITLY_ADMIN_USERNAME`, `GITLY_ADMIN_EMAIL`, and `GITLY_ADMIN_PASSWORD` when starting the backend to bootstrap an admin automatically if none exists yet.)_
+
+2. **Start the backend** (HTTP API + Git Smart HTTP on `127.0.0.1:8080`, Git SSH on `127.0.0.1:2222`):
+
+   ```bash
+   make dev-backend
+   ```
+
+3. **Start the web UI** in a second terminal (Vite dev server on `http://127.0.0.1:3000`, proxying `/api` to `GITLY_API_URL`):
+
+   ```bash
+   make dev-web
+   ```
+
+Open `http://localhost:3000` and sign in with your admin account.
+
+### CLI Subcommands
+
+The backend binary (`backend/bin/gitly` after `make build-backend`) supports:
+
+```bash
+gitly [serve]                                                                       # Run HTTP + SSH servers (default)
+gitly migrate                                                                       # Apply embedded SQLite migrations and exit
+gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]
+```
+
+You can also run migrations via `make migrate`.
+
+### Production Build (Local)
+
+```bash
+make build
+```
+
+This builds `backend/bin/gitly` and `web/dist`. Run both processes:
+
+```bash
+./backend/bin/gitly serve
+```
+
+```bash
+cd web && node server.mjs
+```
+
+`web/server.mjs` serves the SSR app and static assets on `http://127.0.0.1:3000` by default (`HOST=0.0.0.0` in Docker) and proxies `/api/*` and Git Smart HTTP requests (`/:owner/:repo.git/...`) to `GITLY_API_URL`.
+
+### Docker Compose
+
+Compose runs the web UI, the backend, and the services that keep your data safe:
+
+- `seaweedfs`: an S3-compatible object store. Attachments and database backups live here. It sits on a separate internal `storage` network that only the backend and the Litestream jobs join, because its filer and master HTTP ports have no authentication. The `web` container cannot reach it, and no port is published to the host.
+- `seaweedfs-init`: a one-shot job that creates the buckets `gitly-attachments` and `gitly-db`.
+- `db-restore`: a one-shot job that restores the database from SeaweedFS if the `gitly-db` volume is empty and a backup exists.
+- `backend`: the Gitly server. The database is on the named volume `gitly-db`. Git repos and the SSH host key stay in `./data`.
+- `litestream`: a sidecar that copies every database change to SeaweedFS.
+- `web`: the web UI.
+
+Services start in this order: `seaweedfs`, `seaweedfs-init` (with `volume-init`, which makes the `gitly-db` volume writable by uid 10001), `db-restore`, `backend`, then `litestream` and `web`.
+
+Put the object store secrets in a `.env` file first (see `.env.example`). Compose refuses to start if any of them is missing:
+
+- `GITLY_S3_ACCESS_KEY` and `GITLY_S3_SECRET_KEY`: used by the backend only. Scoped to `gitly-attachments`.
+- `LITESTREAM_S3_ACCESS_KEY` and `LITESTREAM_S3_SECRET_KEY`: used by Litestream only. Scoped to `gitly-db`.
+
+Then start the stack:
+
+```bash
+GITLY_ADMIN_USERNAME=alice \
+GITLY_ADMIN_EMAIL=alice@test.com \
+GITLY_ADMIN_PASSWORD=changeme123 \
+docker compose up --build -d
+```
+
+- Web UI: `http://localhost:3000`
+- Backend API & Git Smart HTTP: `http://localhost:8080` (healthcheck at `/healthz`)
+- Git SSH: `localhost:2222`
+
+To create an admin user later in a running Compose stack (run `docker compose up --build -d` first):
+
+```bash
+docker compose exec backend gitly admin create \
+  --username alice \
+  --email alice@test.com \
+  --password changeme123
+```
+
+_(Or, if the stack is not running yet, use `docker compose run --rm backend admin create ...`.)_
+
+#### Backups
+
+- **Database:** Litestream replicates it to SeaweedFS continuously. To restore, stop the backend, remove the `gitly-db` volume, and start the stack again. `db-restore` pulls the replica. See [docs/backend/setup.md](docs/backend/setup.md#backup-and-restore) for details and point-in-time restore.
+- **Attachments:** they live in the SeaweedFS `seaweedfs-data` volume. Back up that volume.
+- **Git repos:** they live in `./data/repos`. Back that up too. Litestream does not cover repos.
+
+## Git over HTTPS and SSH
+
+### HTTPS (Personal Access Tokens)
+
+Create a Personal Access Token (`glp_...`) under **Settings -> Personal Access Tokens** with `repo:read` (clone/fetch) or `repo:write` (push).
+
+```bash
+git clone http://localhost:8080/alice/my-repo.git
+```
+
+When prompted for credentials (or for private repos / pushes), enter your Gitly username (or a placeholder such as `x-access-token`, `token`, or `git`) and paste the `glp_...` token as the password. Account username + password authentication is also accepted over HTTP Basic Auth.
+
+### SSH
+
+Add your SSH public key under **Settings -> SSH Keys**, then clone or push over the built-in SSH server:
+
+```bash
+git clone ssh://git@localhost:2222/alice/my-repo.git
+```
+
+_(When `GITLY_SSH_PORT=22`, Gitly formats clone URLs in SCP-style as `git@<host>:owner/repo.git`.)_
+
+The SSH server stores its auto-generated Ed25519 host key at `$GITLY_DATA_DIR/ssh_host_ed25519_key` and rejects interactive shell sessions.
+
+## Environment Variables
+
+### Backend (`backend/internal/config/config.go`)
+
+| Variable               | Default (Binary)        | Docker Compose          | Description                                                                             |
+| ---------------------- | ----------------------- | ----------------------- | --------------------------------------------------------------------------------------- |
+| `GITLY_HTTP_ADDR`      | `127.0.0.1:8080`        | `0.0.0.0:8080`          | Bind address for HTTP API, `/healthz`, and Git Smart HTTP                               |
+| `GITLY_SSH_ADDR`       | `127.0.0.1:2222`        | `0.0.0.0:2222`          | Bind address for the built-in Git SSH server                                            |
+| `GITLY_PUBLIC_URL`     | `http://localhost:3000` | `http://localhost:3000` | Public web origin used for CSRF validation and user setup links                         |
+| `GITLY_GIT_HTTP_URL`   | `http://localhost:8080` | `http://localhost:8080` | Base URL shown for HTTP(S) repository clone URLs                                        |
+| `GITLY_SSH_HOST`       | `localhost`             | `localhost`             | Hostname shown for SSH repository clone URLs                                            |
+| `GITLY_SSH_PORT`       | `2222`                  | `2222`                  | Port shown for SSH clone URLs (`22` uses `git@host:owner/repo.git`)                     |
+| `GITLY_DATA_DIR`       | `./data`                | `/var/lib/gitly/data`   | Directory storing `gitly.db`, bare `repos/`, `attachments/`, and SSH host key           |
+| `GITLY_DB_PATH`        | `<data>/gitly.db`       | `/var/lib/gitly/db/gitly.db` | SQLite database file                                                               |
+| `GITLY_REPOS_DIR`      | `<data>/repos`          | `<data>/repos`          | Directory storing bare Git repositories                                                 |
+| `GITLY_STORAGE_TYPE`   | `local`                 | `s3`                    | Attachment storage: `local` (files in `<data>/attachments/`) or `s3`                    |
+| `GITLY_S3_ENDPOINT`    | _(empty)_               | `http://seaweedfs:8333` | Full URL of the S3-compatible API (used with `s3`)                                      |
+| `GITLY_S3_REGION`      | `us-east-1`             | `us-east-1`             | S3 region                                                                               |
+| `GITLY_S3_BUCKET`      | _(empty)_               | `gitly-attachments`     | Bucket for attachments. It must already exist                                           |
+| `GITLY_S3_ACCESS_KEY`  | _(empty)_               | from `.env`             | S3 access key                                                                           |
+| `GITLY_S3_SECRET_KEY`  | _(empty)_               | from `.env`             | S3 secret key                                                                           |
+| `GITLY_S3_BASE_PATH`   | `attachments/`          | `attachments/`          | Key prefix inside the bucket                                                            |
+| `GITLY_SECURE_COOKIES` | `false`                 | `false`                 | Set `Secure` attribute on session cookies (enable behind HTTPS)                         |
+| `GITLY_ADMIN_USERNAME` | _(empty)_               | _(empty)_               | Optional initial admin username bootstrapped on startup if no admin exists              |
+| `GITLY_ADMIN_EMAIL`    | _(empty)_               | _(empty)_               | Optional initial admin email (defaults to `<GITLY_ADMIN_USERNAME>@gitly.local`)         |
+| `GITLY_ADMIN_PASSWORD` | _(empty)_               | _(empty)_               | Optional initial admin password (min 8 characters; required with username to bootstrap) |
+| `GITLY_CF_ACCOUNT_ID`  | _(empty)_               | _(empty)_               | Cloudflare account ID for sending email                                                 |
+| `GITLY_CF_API_TOKEN`   | _(empty)_               | _(empty)_               | Cloudflare API token with the **Email Sending: Edit** permission                        |
+| `GITLY_MAIL_FROM`      | _(empty)_               | _(empty)_               | Sender address, on a domain set up for Cloudflare Email Sending                         |
+| `GITLY_MAIL_FROM_NAME` | `Gitly`                 | `Gitly`                 | Sender display name                                                                     |
+
+Attachment bytes go through the storage layer. Git repos always stay on the local filesystem, because git needs one. With `GITLY_STORAGE_TYPE=s3`, the backend checks at startup that the bucket exists and fails to start if it does not. It never creates buckets.
+
+Email is off unless `GITLY_CF_ACCOUNT_ID`, `GITLY_CF_API_TOKEN`, and `GITLY_MAIL_FROM` are all set. Setting only some of them stops the backend at startup. Cloudflare Email Sending needs the Workers Paid plan. With email off, Gitly sends no notifications, forgot password sends nothing, and admins get the invite link to share by hand. `GITLY_PUBLIC_URL` must be the address users open, because email links are built from it.
+
+### Web (`web/server.mjs` & `web/vite.config.ts`)
+
+| Variable        | Default                 | Docker Compose        | Description                                                                  |
+| --------------- | ----------------------- | --------------------- | ---------------------------------------------------------------------------- |
+| `HOST`          | `127.0.0.1`             | `0.0.0.0`             | Bind host for `web/server.mjs`                                               |
+| `PORT`          | `3000`                  | `3000`                | Listen port for `web/server.mjs`                                             |
+| `GITLY_API_URL` | `http://127.0.0.1:8080` | `http://backend:8080` | Upstream backend URL used for SSR API fetches and `/api` + Git HTTP proxying |
+
+## Running Tests
+
+Run the full test and typecheck suite:
+
+```bash
+make test
+```
+
+Or run each individually:
+
+```bash
+make test-backend     # Go unit & integration tests (backend: go test ./...)
+make typecheck-web    # TypeScript typecheck (web: bun run typecheck)
+```

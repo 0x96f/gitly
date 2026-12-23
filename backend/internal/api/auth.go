@@ -1,0 +1,281 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"gitly/internal/auth"
+	"gitly/internal/store"
+)
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.cfg.SecureCookies,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(sessionDuration.Seconds()),
+	})
+}
+
+func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.cfg.SecureCookies,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}
+
+func (s *Server) createAndSetSession(w http.ResponseWriter, r *http.Request, userID int64) error {
+	plaintext, hash, err := auth.GenerateToken("gls_")
+	if err != nil {
+		return err
+	}
+	if _, err := s.store.CreateSession(r.Context(), userID, hash, time.Now().UTC().Add(sessionDuration)); err != nil {
+		return err
+	}
+	s.setSessionCookie(w, plaintext)
+	return nil
+}
+
+func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Identifier string `json:"identifier"`
+		Password   string `json:"password"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	req.Identifier = strings.TrimSpace(req.Identifier)
+	if req.Identifier == "" || req.Password == "" {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+
+	user, err := s.store.GetUserByIdentifier(r.Context(), req.Identifier)
+	if err != nil || user == nil || !user.IsActive || user.PasswordHash == "" {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	if !auth.VerifyPassword(req.Password, user.PasswordHash) {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+
+	if err := s.createAndSetSession(w, r, user.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+		_ = s.store.DeleteSession(r.Context(), auth.HashToken(strings.TrimSpace(c.Value)))
+	}
+	s.clearSessionCookie(w)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+const invalidLinkMessage = "this link was already used or has expired"
+
+// handleAuthSetupClaim spends an invite or reset link the first time its page
+// opens. It returns the account details and a short-lived setup ticket. The
+// web page keeps the ticket in memory only, so closing or reloading the page
+// leaves the link unusable. The page calls this from the browser, never
+// during server rendering, so link previews and most mail scanners (which do
+// not run scripts) do not spend the link.
+func (s *Server) handleAuthSetupClaim(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" {
+		writeError(w, http.StatusNotFound, invalidLinkMessage)
+		return
+	}
+
+	ticket, ticketHash, err := auth.GenerateToken("glt_")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create setup ticket")
+		return
+	}
+	expiresAt := time.Now().UTC().Add(setupTicketTTL)
+	inv, err := s.store.ClaimAuthToken(r.Context(), auth.HashToken(token), ticketHash, expiresAt)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, invalidLinkMessage)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"kind":         inv.Kind,
+		"username":     inv.User.Username,
+		"email":        inv.User.Email,
+		"display_name": inv.User.DisplayName,
+		"ticket":       ticket,
+		"expires_at":   expiresAt.Format(time.RFC3339),
+	})
+}
+
+// handleAuthSetupComplete sets the password with a ticket from
+// handleAuthSetupClaim, signs the user out of every other session, and signs
+// them in here.
+func (s *Server) handleAuthSetupComplete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Ticket      string  `json:"ticket"`
+		Password    string  `json:"password"`
+		DisplayName *string `json:"display_name"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	req.Ticket = strings.TrimSpace(req.Ticket)
+	if req.Ticket == "" {
+		writeError(w, http.StatusNotFound, invalidLinkMessage)
+		return
+	}
+	if len(req.Password) < 8 {
+		writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
+		return
+	}
+
+	pwHash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to hash password")
+		return
+	}
+
+	user, _, err := s.store.CompleteAuthClaim(r.Context(), auth.HashToken(req.Ticket), pwHash, req.DisplayName)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, invalidLinkMessage)
+			return
+		}
+		writeStoreError(w, err)
+		return
+	}
+
+	if err := s.createAndSetSession(w, r, user.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+// handleAuthForgotPassword emails a password reset link. The reply is the
+// same whether or not the account exists, so it cannot be used to find
+// accounts. One account gets at most one reset email per resetCooldown.
+func (s *Server) handleAuthForgotPassword(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Login string `json:"login"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	login := strings.TrimSpace(req.Login)
+	if login == "" {
+		writeError(w, http.StatusBadRequest, "enter your username or email")
+		return
+	}
+
+	s.queuePasswordReset(r.Context(), login)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "If an account matches, we sent it an email with a link to reset the password.",
+	})
+}
+
+// queuePasswordReset creates a reset link for login and queues the email.
+// Errors are logged, never returned, so the caller's reply does not depend on
+// whether the account exists.
+func (s *Server) queuePasswordReset(ctx context.Context, login string) {
+	if !s.mailer.Enabled() {
+		return
+	}
+	user, err := s.store.GetUserByIdentifier(ctx, login)
+	if err != nil || user == nil || !user.IsActive || !deliverable(user.Email) {
+		return
+	}
+	recent, err := s.store.HasRecentAuthToken(ctx, user.ID, store.AuthTokenReset, time.Now().UTC().Add(-resetCooldown))
+	if err != nil || recent {
+		return
+	}
+	plaintext, hash, err := auth.GenerateToken("glr_")
+	if err != nil {
+		return
+	}
+	if _, err := s.store.CreateAuthToken(ctx, user.ID, store.AuthTokenReset, hash, time.Now().UTC().Add(resetDuration)); err != nil {
+		log.Printf("forgot password: create reset token for user %d: %v", user.ID, err)
+		return
+	}
+	// Queue instead of sending inline, so the reply takes about as long for
+	// unknown accounts as for real ones.
+	s.mailer.Enqueue(s.authLinkEmail(user, store.AuthTokenReset, plaintext, resetDuration, false))
+}
+
+func (s *Server) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.NewPassword) < 8 {
+		writeError(w, http.StatusBadRequest, "new password must be at least 8 characters")
+		return
+	}
+
+	// Re-fetch user with password hash to verify current_password.
+	fullUser, err := s.store.GetUserByID(r.Context(), user.ID, true)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if fullUser.PasswordHash == "" || !auth.VerifyPassword(req.CurrentPassword, fullUser.PasswordHash) {
+		writeError(w, http.StatusBadRequest, "current password is incorrect")
+		return
+	}
+
+	newHash, err := auth.HashPassword(req.NewPassword)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to hash password")
+		return
+	}
+
+	if err := s.store.UpdateUserPassword(r.Context(), user.ID, newHash, false); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	// Invalidate all existing sessions and re-issue a fresh session cookie if using session auth.
+	_ = s.store.DeleteUserSessions(r.Context(), user.ID)
+	if _, err := r.Cookie(sessionCookieName); err == nil {
+		_ = s.createAndSetSession(w, r, user.ID)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

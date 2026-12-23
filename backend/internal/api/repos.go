@@ -1,0 +1,410 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"gitly/internal/auth"
+	"gitly/internal/git"
+	"gitly/internal/store"
+)
+
+func (s *Server) handleCreateRepo(w http.ResponseWriter, r *http.Request) {
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Website     string `json:"website"`
+		IsPrivate   bool   `json:"is_private"`
+		InitReadme  bool   `json:"init_readme"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	repo, err := s.store.CreateRepo(r.Context(), user.ID, req.Name, req.Description, req.Website, req.IsPrivate, "main", nil)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	var initErr error
+	if req.InitReadme {
+		initErr = s.git.InitWithReadme(
+			r.Context(),
+			repo.ID,
+			repo.DefaultBranch,
+			repo.Name,
+			repo.Description,
+			userDisplayOrUsername(user),
+			user.Email,
+		)
+	} else {
+		initErr = s.git.InitBare(r.Context(), repo.ID, repo.DefaultBranch)
+	}
+	if initErr != nil {
+		_ = s.store.DeleteRepo(r.Context(), repo.ID)
+		_ = s.git.DeleteRepo(repo.ID)
+		writeError(w, http.StatusInternalServerError, "failed to initialize git repository")
+		return
+	}
+
+	s.populateRepoCloneURLs(repo)
+	writeJSON(w, http.StatusCreated, map[string]any{"repo": repo})
+}
+
+func (s *Server) handleGetRepo(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repo": repo})
+}
+
+func (s *Server) handleUpdateRepo(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, true)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Name          *string `json:"name"`
+		Description   *string `json:"description"`
+		Website       *string `json:"website"`
+		IsPrivate     *bool   `json:"is_private"`
+		DefaultBranch *string `json:"default_branch"`
+
+		RequireApprovals     *bool `json:"require_approvals"`
+		RequiredApprovalPct  *int  `json:"required_approval_pct"`
+		AllowAuthorReview    *bool `json:"allow_author_review"`
+		RecordApprovalBypass *bool `json:"record_approval_bypass"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	if req.RequiredApprovalPct != nil && (*req.RequiredApprovalPct < 1 || *req.RequiredApprovalPct > 100) {
+		writeError(w, http.StatusBadRequest, "required approval percentage must be between 1 and 100")
+		return
+	}
+
+	if req.Name != nil {
+		n := strings.TrimSpace(strings.ToLower(*req.Name))
+		if err := auth.ValidateRepoName(n); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.Name = &n
+	}
+
+	if req.DefaultBranch != nil {
+		b := strings.TrimSpace(*req.DefaultBranch)
+		if err := git.ValidateRef(b); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid default branch name")
+			return
+		}
+		empty, err := s.git.IsEmpty(r.Context(), repo.ID)
+		if err == nil && !empty {
+			if _, err := s.git.ResolveRef(r.Context(), repo.ID, "refs/heads/"+b); err != nil {
+				writeError(w, http.StatusBadRequest, "default branch does not exist in repository")
+				return
+			}
+		}
+		req.DefaultBranch = &b
+	}
+
+	updated, err := s.store.UpdateRepo(r.Context(), repo.ID, req.Name, req.Description, req.Website, req.IsPrivate, req.DefaultBranch, store.ApprovalSettingsUpdate{
+		RequireApprovals:     req.RequireApprovals,
+		RequiredApprovalPct:  req.RequiredApprovalPct,
+		AllowAuthorReview:    req.AllowAuthorReview,
+		RecordApprovalBypass: req.RecordApprovalBypass,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	if req.DefaultBranch != nil && *req.DefaultBranch != repo.DefaultBranch {
+		if err := s.git.SetDefaultBranch(r.Context(), repo.ID, *req.DefaultBranch); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to update git HEAD")
+			return
+		}
+	}
+
+	s.populateRepoCloneURLs(updated)
+	writeJSON(w, http.StatusOK, map[string]any{"repo": updated})
+}
+
+func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, true)
+	if !ok {
+		return
+	}
+
+	if err := s.store.DeleteRepo(r.Context(), repo.ID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	_ = s.git.DeleteRepo(repo.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListCollaborators(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	if _, ok := requireUser(w, r); !ok {
+		return
+	}
+
+	collabs, err := s.store.ListCollaborators(r.Context(), repo.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"collaborators": collabs})
+}
+
+func (s *Server) handleAddCollaborator(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, true)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Username   string `json:"username"`
+		Permission string `json:"permission"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" {
+		writeError(w, http.StatusBadRequest, "username is required")
+		return
+	}
+	if req.Permission == "" {
+		req.Permission = "read"
+	}
+
+	target, err := s.store.GetUserByUsername(r.Context(), req.Username, false)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	collab, err := s.store.UpsertCollaborator(r.Context(), repo.ID, target.ID, req.Permission)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"collaborator": collab})
+}
+
+func (s *Server) handleRemoveCollaborator(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, true)
+	if !ok {
+		return
+	}
+
+	username := strings.TrimSpace(r.PathValue("username"))
+	target, err := s.store.GetUserByUsername(r.Context(), username, false)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	if err := s.store.RemoveCollaborator(r.Context(), repo.ID, target.ID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleWatchRepo makes the viewer watch the repo, so they get email about
+// its issues and pull requests. resolveRepo returns 404 for a private repo
+// the viewer cannot read.
+func (s *Server) handleWatchRepo(w http.ResponseWriter, r *http.Request) {
+	s.setWatch(w, r, true)
+}
+
+// handleUnwatchRepo stops the viewer watching the repo.
+func (s *Server) handleUnwatchRepo(w http.ResponseWriter, r *http.Request) {
+	s.setWatch(w, r, false)
+}
+
+func (s *Server) setWatch(w http.ResponseWriter, r *http.Request, watch bool) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	var err error
+	if watch {
+		err = s.store.WatchRepo(r.Context(), user.ID, repo.ID)
+	} else {
+		err = s.store.UnwatchRepo(r.Context(), user.ID, repo.ID)
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"watching": watch})
+}
+
+func (s *Server) handleStarRepo(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	count, err := s.store.StarRepo(r.Context(), user.ID, repo.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"starred":     true,
+		"stars_count": count,
+	})
+}
+
+func (s *Server) handleUnstarRepo(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	count, err := s.store.UnstarRepo(r.Context(), user.ID, repo.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"starred":     false,
+		"stars_count": count,
+	})
+}
+
+func (s *Server) handleListStargazers(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+
+	users, err := s.store.ListStargazers(r.Context(), repo.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+func (s *Server) handleForkRepo(w http.ResponseWriter, r *http.Request) {
+	srcRepo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !decodeOptionalJSON(w, r, &req) {
+		return
+	}
+
+	explicitName := strings.TrimSpace(strings.ToLower(req.Name))
+	forkedFromID := srcRepo.ID
+
+	var (
+		forked *store.Repo
+		err    error
+	)
+
+	if explicitName != "" {
+		forked, err = s.store.CreateRepo(
+			r.Context(),
+			user.ID,
+			explicitName,
+			srcRepo.Description,
+			srcRepo.Website,
+			srcRepo.IsPrivate,
+			srcRepo.DefaultBranch,
+			&forkedFromID,
+		)
+	} else {
+		candidates := []string{srcRepo.Name, srcRepo.Name + "-fork"}
+		for i := 2; i <= 20; i++ {
+			candidates = append(candidates, fmt.Sprintf("%s-fork-%d", srcRepo.Name, i))
+		}
+		for _, cand := range candidates {
+			forked, err = s.store.CreateRepo(
+				r.Context(),
+				user.ID,
+				cand,
+				srcRepo.Description,
+				srcRepo.Website,
+				srcRepo.IsPrivate,
+				srcRepo.DefaultBranch,
+				&forkedFromID,
+			)
+			if err == nil || !errors.Is(err, store.ErrConflict) {
+				break
+			}
+		}
+	}
+
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	if err := s.git.CloneBare(r.Context(), srcRepo.ID, forked.ID); err != nil {
+		_ = s.store.DeleteRepo(r.Context(), forked.ID)
+		_ = s.git.DeleteRepo(forked.ID)
+		writeError(w, http.StatusInternalServerError, "failed to fork git repository")
+		return
+	}
+
+	s.populateRepoCloneURLs(forked)
+	writeJSON(w, http.StatusCreated, map[string]any{"repo": forked})
+}
+
+func (s *Server) handleListForks(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.resolveRepo(w, r, false, false)
+	if !ok {
+		return
+	}
+	viewer := currentUser(r)
+
+	forks, err := s.store.ListForks(r.Context(), repo.ID, viewerIDPtr(viewer))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.populateReposCloneURLs(forks)
+	writeJSON(w, http.StatusOK, map[string]any{"forks": forks})
+}

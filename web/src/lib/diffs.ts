@@ -1,0 +1,343 @@
+import { createElement, type CSSProperties, type ReactNode } from 'react'
+import {
+  parsePatchFiles,
+  type AnnotationSide,
+  type BaseCodeOptions,
+  type BaseDiffOptions,
+  type FileDiffMetadata,
+  type HighlighterTypes,
+  type HunkSeparators,
+  type ParsePatchOptions,
+  type SupportedLanguages,
+  type ThemesType,
+} from '@pierre/diffs'
+import {
+  WorkerPoolContextProvider,
+  type FileDiffOptions,
+  type FileOptions,
+  type WorkerInitializationRenderOptions,
+  type WorkerPoolOptions,
+} from '@pierre/diffs/react'
+
+export type ResolvedTheme = 'light' | 'dark'
+export type DiffCommentSide = 'left' | 'right'
+
+/**
+ * Explicitly use `@pierre/highlights` (diffs.com/highlights) as the primary
+ * syntax highlighter across all file viewers, diff viewers, workers, and SSR.
+ */
+export const PREFERRED_HIGHLIGHTER: HighlighterTypes = 'highlights'
+
+/**
+ * Dual-theme configuration synced with Gitly's light/dark theme mode.
+ */
+export const DIFFS_THEME: ThemesType = {
+  light: 'pierre-light',
+  dark: 'pierre-dark',
+}
+
+/**
+ * Maximum byte length eligible for SSR pre-highlighting. Larger files/patches
+ * fall back to client-side worker highlighting so SSR stays fast and safe.
+ */
+export const MAX_SSR_PRELOAD_BYTES = 400 * 1024
+
+/**
+ * Default container CSS custom properties that cascade into `@pierre/diffs`
+ * shadow DOM for crisp Tangled-style code typography.
+ */
+export const DIFFS_CONTAINER_STYLE: CSSProperties = {
+  '--diffs-font-family':
+    "'IBM Plex Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+  '--diffs-font-size': '13px',
+  '--diffs-line-height': '21px',
+  '--diffs-header-font-family':
+    "'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+} as CSSProperties
+
+export const DEFAULT_CODE_OPTIONS: BaseCodeOptions = {
+  theme: DIFFS_THEME,
+  preferredHighlighter: PREFERRED_HIGHLIGHTER,
+  overflow: 'scroll',
+}
+
+export const DEFAULT_DIFF_OPTIONS: Omit<BaseDiffOptions, 'hunkSeparators'> & {
+  hunkSeparators?: Exclude<HunkSeparators, 'custom'>
+} = {
+  ...DEFAULT_CODE_OPTIONS,
+  diffStyle: 'unified',
+  diffIndicators: 'classic',
+  hunkSeparators: 'line-info',
+  lineDiffType: 'word-alt',
+}
+
+export function buildFileOptions<LAnnotation = undefined>(
+  theme: ResolvedTheme,
+  overrides?: Partial<FileOptions<LAnnotation, undefined>>,
+): FileOptions<LAnnotation, undefined> {
+  return {
+    ...DEFAULT_CODE_OPTIONS,
+    ...overrides,
+    theme: DIFFS_THEME,
+    themeType: theme,
+    preferredHighlighter: PREFERRED_HIGHLIGHTER,
+  }
+}
+
+export function buildDiffOptions<LAnnotation = undefined>(
+  theme: ResolvedTheme,
+  overrides?: Partial<FileDiffOptions<LAnnotation, undefined>>,
+): FileDiffOptions<LAnnotation, undefined> {
+  return {
+    ...DEFAULT_DIFF_OPTIONS,
+    ...overrides,
+    theme: DIFFS_THEME,
+    themeType: theme,
+    preferredHighlighter: PREFERRED_HIGHLIGHTER,
+  }
+}
+
+export function sideToAnnotationSide(side: DiffCommentSide): AnnotationSide {
+  return side === 'left' ? 'deletions' : 'additions'
+}
+
+export function annotationSideToSide(side: AnnotationSide): DiffCommentSide {
+  return side === 'deletions' ? 'left' : 'right'
+}
+
+/**
+ * Safely parse a unified git patch string into `FileDiffMetadata[]`.
+ * Returns an empty array for empty or malformed patches instead of throwing.
+ */
+export function parseUnifiedPatch(
+  patch: string,
+  options?: ParsePatchOptions,
+): FileDiffMetadata[] {
+  if (!patch || !patch.trim()) {
+    return []
+  }
+  try {
+    const parsedPatches = parsePatchFiles(patch, options)
+    return parsedPatches
+      .flatMap((entry) => entry.files)
+      .filter((fileDiff) => Boolean(fileDiff.name || fileDiff.prevName))
+  } catch {
+    return []
+  }
+}
+
+export function getFileDiffStats(fileDiff: FileDiffMetadata): {
+  additions: number
+  deletions: number
+} {
+  let additions = 0
+  let deletions = 0
+  for (const hunk of fileDiff.hunks) {
+    additions += hunk.additionLines
+    deletions += hunk.deletionLines
+  }
+  return { additions, deletions }
+}
+
+export function getFileDiffAnchorId(path: string, index: number): string {
+  const normalized = path.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+  return `diff-file-${index}-${normalized || 'file'}`
+}
+
+function getUtf8ByteLength(text: string): number {
+  if (text.length === 0) return 0
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).byteLength
+  }
+  return text.length * 2
+}
+
+export interface PreloadHighlightedFileInput {
+  name: string
+  contents: string
+  theme?: ResolvedTheme
+  disableFileHeader?: boolean
+  lang?: SupportedLanguages
+  maxBytes?: number
+}
+
+/**
+ * Server-side pre-highlighter for a single file using `@pierre/diffs/ssr` and
+ * `@pierre/highlights`. Gracefully skips oversized files and catches errors so
+ * SSR never fails.
+ */
+export async function preloadHighlightedFile({
+  name,
+  contents,
+  theme = 'light',
+  disableFileHeader = false,
+  lang,
+  maxBytes = MAX_SSR_PRELOAD_BYTES,
+}: PreloadHighlightedFileInput): Promise<string | undefined> {
+  if (!contents || getUtf8ByteLength(contents) > maxBytes) {
+    return undefined
+  }
+  try {
+    const { preloadFile } = await import('@pierre/diffs/ssr')
+    const result = await preloadFile({
+      file: { name, contents, lang },
+      options: buildFileOptions(theme, { disableFileHeader }),
+    })
+    return result.prerenderedHTML
+  } catch {
+    return undefined
+  }
+}
+
+export interface PreloadHighlightedFileDiffInput {
+  fileDiff: FileDiffMetadata
+  theme?: ResolvedTheme
+  diffStyle?: 'unified' | 'split'
+  disableFileHeader?: boolean
+  maxBytes?: number
+}
+
+/**
+ * Server-side pre-highlighter for a single parsed `FileDiffMetadata`.
+ */
+export async function preloadHighlightedFileDiff({
+  fileDiff,
+  theme = 'light',
+  diffStyle = 'unified',
+  disableFileHeader = true,
+  maxBytes = MAX_SSR_PRELOAD_BYTES,
+}: PreloadHighlightedFileDiffInput): Promise<string | undefined> {
+  const approxChars =
+    fileDiff.additionCharacterCount + fileDiff.deletionCharacterCount
+  if (approxChars === 0 || approxChars > maxBytes) {
+    return undefined
+  }
+  try {
+    const { preloadFileDiff } = await import('@pierre/diffs/ssr')
+    const result = await preloadFileDiff({
+      fileDiff,
+      options: buildDiffOptions(theme, { diffStyle, disableFileHeader }),
+    })
+    return result.prerenderedHTML
+  } catch {
+    return undefined
+  }
+}
+
+export interface PreloadHighlightedPatchInput {
+  patch: string
+  theme?: ResolvedTheme
+  diffStyle?: 'unified' | 'split'
+  disableFileHeader?: boolean
+  maxBytes?: number
+  maxFiles?: number
+}
+
+export interface PreloadedPatchResult {
+  files: FileDiffMetadata[]
+  prerenderedByFile: Record<string, string>
+}
+
+/**
+ * Server-side pre-highlighter for a multi-file unified git patch using
+ * `@pierre/diffs/ssr` (`preloadFileDiff`) with `@pierre/highlights`.
+ * Skips SSR highlighting for patches exceeding `maxBytes` (default 400KB)
+ * and catches errors cleanly so SSR never crashes.
+ */
+export async function preloadHighlightedPatch({
+  patch,
+  theme = 'light',
+  diffStyle = 'unified',
+  disableFileHeader = true,
+  maxBytes = MAX_SSR_PRELOAD_BYTES,
+  maxFiles = 25,
+}: PreloadHighlightedPatchInput): Promise<PreloadedPatchResult> {
+  const files = parseUnifiedPatch(patch)
+  if (files.length === 0 || getUtf8ByteLength(patch) > maxBytes) {
+    return { files, prerenderedByFile: {} }
+  }
+
+  try {
+    const { preloadFileDiff } = await import('@pierre/diffs/ssr')
+    const options = buildDiffOptions(theme, { diffStyle, disableFileHeader })
+    const targets = files.slice(0, maxFiles)
+    const entries = await Promise.all(
+      targets.map(async (fileDiff): Promise<[string, string] | null> => {
+        if (fileDiff.hunks.length === 0) return null
+        try {
+          const result = await preloadFileDiff({ fileDiff, options })
+          return [fileDiff.name, result.prerenderedHTML]
+        } catch {
+          return null
+        }
+      }),
+    )
+
+    const prerenderedByFile: Record<string, string> = {}
+    for (const entry of entries) {
+      if (entry != null) {
+        prerenderedByFile[entry[0]] = entry[1]
+      }
+    }
+    return { files, prerenderedByFile }
+  } catch {
+    return { files, prerenderedByFile: {} }
+  }
+}
+
+function createDiffWorker(): Worker {
+  return new Worker(
+    new URL('@pierre/diffs/worker/worker.js', import.meta.url),
+    { type: 'module' },
+  )
+}
+
+const WORKER_POOL_OPTIONS: WorkerPoolOptions = {
+  workerFactory: createDiffWorker,
+  poolSize: 2,
+  mainThreadMaxCharacters: 20_000,
+  onWorkerError(event) {
+    if ('preventDefault' in event && typeof event.preventDefault === 'function') {
+      event.preventDefault()
+    }
+  },
+}
+
+const WORKER_HIGHLIGHTER_OPTIONS: WorkerInitializationRenderOptions = {
+  theme: DIFFS_THEME,
+  preferredHighlighter: PREFERRED_HIGHLIGHTER,
+}
+
+export interface DiffWorkerProviderProps {
+  children: ReactNode
+  enabled?: boolean
+}
+
+/**
+ * Provides a shared `@pierre/diffs` Web Worker pool configured for
+ * `@pierre/highlights`. Safe for SSR: `WorkerPoolContextProvider` skips worker
+ * initialization when `window` is undefined, and non-worker environments
+ * gracefully fall back to main-thread highlighting.
+ */
+export function DiffWorkerProvider({
+  children,
+  enabled = true,
+}: DiffWorkerProviderProps): ReactNode {
+  if (!enabled) {
+    return children
+  }
+
+  // On SSR (`typeof window === 'undefined'`), `WorkerPoolContextProvider`
+  // renders the Provider with `value={undefined}` without touching `Worker`,
+  // keeping SSR and client hydration trees identical. Only bypass if running
+  // inside a browser-like DOM environment that lacks `Worker` (e.g. jsdom).
+  if (typeof window !== 'undefined' && typeof Worker === 'undefined') {
+    return children
+  }
+
+  return createElement(WorkerPoolContextProvider, {
+    poolOptions: WORKER_POOL_OPTIONS,
+    highlighterOptions: WORKER_HIGHLIGHTER_OPTIONS,
+    children,
+  })
+}

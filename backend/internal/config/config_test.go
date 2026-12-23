@@ -1,0 +1,258 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadDefaults(t *testing.T) {
+	cfg := LoadFromEnv(func(string) string { return "" })
+
+	if cfg.HTTPAddr != "127.0.0.1:8080" {
+		t.Fatalf("HTTPAddr = %q, want 127.0.0.1:8080", cfg.HTTPAddr)
+	}
+	if cfg.SSHAddr != "127.0.0.1:2222" {
+		t.Fatalf("SSHAddr = %q, want 127.0.0.1:2222", cfg.SSHAddr)
+	}
+	if cfg.PublicBaseURL != "http://localhost:3000" {
+		t.Fatalf("PublicBaseURL = %q, want http://localhost:3000", cfg.PublicBaseURL)
+	}
+	if cfg.GitHTTPBaseURL != "http://localhost:8080" {
+		t.Fatalf("GitHTTPBaseURL = %q, want http://localhost:8080", cfg.GitHTTPBaseURL)
+	}
+	if cfg.SSHHost != "localhost" {
+		t.Fatalf("SSHHost = %q, want localhost", cfg.SSHHost)
+	}
+	if cfg.SSHPort != 2222 {
+		t.Fatalf("SSHPort = %d, want 2222", cfg.SSHPort)
+	}
+	if cfg.DataDir != "./data" {
+		t.Fatalf("DataDir = %q, want ./data", cfg.DataDir)
+	}
+	if cfg.SecureCookies {
+		t.Fatalf("SecureCookies = true, want false")
+	}
+}
+
+func TestLoadFromEnvOverrides(t *testing.T) {
+	env := map[string]string{
+		"GITLY_HTTP_ADDR":      "0.0.0.0:9090",
+		"GITLY_SSH_ADDR":       "0.0.0.0:2200",
+		"GITLY_PUBLIC_URL":     "https://git.example.com/",
+		"GITLY_GIT_HTTP_URL":   "https://git.example.com/git/",
+		"GITLY_SSH_HOST":       "git.example.com",
+		"GITLY_SSH_PORT":       "2200",
+		"GITLY_DATA_DIR":       "/var/lib/gitly",
+		"GITLY_SECURE_COOKIES": "true",
+		"GITLY_ADMIN_USERNAME": "root",
+		"GITLY_ADMIN_EMAIL":    "root@example.com",
+		"GITLY_ADMIN_PASSWORD": "  secret  ",
+	}
+
+	cfg := LoadFromEnv(func(k string) string { return env[k] })
+
+	if cfg.HTTPAddr != "0.0.0.0:9090" {
+		t.Fatalf("HTTPAddr = %q", cfg.HTTPAddr)
+	}
+	if cfg.SSHAddr != "0.0.0.0:2200" {
+		t.Fatalf("SSHAddr = %q", cfg.SSHAddr)
+	}
+	if cfg.PublicBaseURL != "https://git.example.com" {
+		t.Fatalf("PublicBaseURL = %q", cfg.PublicBaseURL)
+	}
+	if cfg.GitHTTPBaseURL != "https://git.example.com/git" {
+		t.Fatalf("GitHTTPBaseURL = %q", cfg.GitHTTPBaseURL)
+	}
+	if cfg.SSHHost != "git.example.com" || cfg.SSHPort != 2200 {
+		t.Fatalf("SSH = %s:%d", cfg.SSHHost, cfg.SSHPort)
+	}
+	if !cfg.SecureCookies {
+		t.Fatalf("SecureCookies = false, want true")
+	}
+	if cfg.AdminUsername != "root" || cfg.AdminEmail != "root@example.com" || cfg.AdminPassword != "  secret  " {
+		t.Fatalf("Admin creds mismatch: %+v", cfg)
+	}
+	if cfg.DBPath() != filepath.Join("/var/lib/gitly", "gitly.db") {
+		t.Fatalf("DBPath = %q", cfg.DBPath())
+	}
+	if cfg.ReposDir() != filepath.Join("/var/lib/gitly", "repos") {
+		t.Fatalf("ReposDir = %q", cfg.ReposDir())
+	}
+	if cfg.AttachmentsDir() != filepath.Join("/var/lib/gitly", "attachments") {
+		t.Fatalf("AttachmentsDir = %q", cfg.AttachmentsDir())
+	}
+	if cfg.SSHHostKeyPath() != filepath.Join("/var/lib/gitly", "ssh_host_ed25519_key") {
+		t.Fatalf("SSHHostKeyPath = %q", cfg.SSHHostKeyPath())
+	}
+}
+
+func TestEnsureDirs(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := Config{DataDir: filepath.Join(tmp, "gitly-data")}
+
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs() error = %v", err)
+	}
+
+	for _, dir := range []string{cfg.DataDir, cfg.ReposDir(), cfg.AttachmentsDir()} {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("Stat(%q) error = %v", dir, err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("%q is not a directory", dir)
+		}
+		if perm := info.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("dir %q perm = %o, want 0700", dir, perm)
+		}
+	}
+}
+
+func TestLoadMailSettings(t *testing.T) {
+	cfg := LoadFromEnv(func(string) string { return "" })
+	if cfg.MailConfigured() || cfg.MailPartiallyConfigured() {
+		t.Fatal("mail should be off with no settings")
+	}
+	if cfg.MailFromName != "Gitly" {
+		t.Fatalf("MailFromName = %q, want Gitly", cfg.MailFromName)
+	}
+
+	env := map[string]string{
+		"GITLY_CF_ACCOUNT_ID":  " acct ",
+		"GITLY_CF_API_TOKEN":   " token ",
+		"GITLY_MAIL_FROM":      "gitly@example.com",
+		"GITLY_MAIL_FROM_NAME": "Example Git",
+	}
+	cfg = LoadFromEnv(func(k string) string { return env[k] })
+	if !cfg.MailConfigured() || cfg.CloudflareAccountID != "acct" || cfg.CloudflareAPIToken != "token" || cfg.MailFromName != "Example Git" {
+		t.Fatalf("unexpected mail config: %+v", cfg)
+	}
+
+	delete(env, "GITLY_CF_API_TOKEN")
+	cfg = LoadFromEnv(func(k string) string { return env[k] })
+	if cfg.MailConfigured() || !cfg.MailPartiallyConfigured() {
+		t.Fatal("missing token should leave mail partially configured")
+	}
+}
+
+func TestStorageDefaults(t *testing.T) {
+	cfg := LoadFromEnv(func(string) string { return "" })
+	if cfg.StorageType != "local" || !cfg.LocalStorage() {
+		t.Fatalf("StorageType = %q, want local", cfg.StorageType)
+	}
+	if cfg.S3Region != "us-east-1" {
+		t.Fatalf("S3Region = %q, want us-east-1", cfg.S3Region)
+	}
+	if cfg.S3BasePath != "attachments/" {
+		t.Fatalf("S3BasePath = %q, want attachments/", cfg.S3BasePath)
+	}
+}
+
+func TestStorageEnvOverrides(t *testing.T) {
+	env := map[string]string{
+		"GITLY_STORAGE_TYPE":  "S3",
+		"GITLY_S3_ENDPOINT":   "http://seaweed:8333/",
+		"GITLY_S3_REGION":     "eu-west-1",
+		"GITLY_S3_BUCKET":     "gitly",
+		"GITLY_S3_ACCESS_KEY": "ak",
+		"GITLY_S3_SECRET_KEY": "sk",
+		"GITLY_S3_BASE_PATH":  "files/",
+	}
+	cfg := LoadFromEnv(func(k string) string { return env[k] })
+	if cfg.StorageType != "s3" || cfg.LocalStorage() {
+		t.Fatalf("StorageType = %q, want s3", cfg.StorageType)
+	}
+	if cfg.S3Endpoint != "http://seaweed:8333" {
+		t.Fatalf("S3Endpoint = %q, want trailing slash trimmed", cfg.S3Endpoint)
+	}
+	if cfg.S3Region != "eu-west-1" || cfg.S3Bucket != "gitly" || cfg.S3AccessKey != "ak" ||
+		cfg.S3SecretKey != "sk" || cfg.S3BasePath != "files/" {
+		t.Fatalf("S3 settings mismatch: %+v", cfg)
+	}
+}
+
+func TestDBPathAndReposDirOverrides(t *testing.T) {
+	env := map[string]string{
+		"GITLY_DATA_DIR":  "/data",
+		"GITLY_DB_PATH":   "/db/custom.db",
+		"GITLY_REPOS_DIR": "/mnt/repos",
+	}
+	cfg := LoadFromEnv(func(k string) string { return env[k] })
+	if cfg.DBPath() != "/db/custom.db" {
+		t.Fatalf("DBPath = %q", cfg.DBPath())
+	}
+	if cfg.ReposDir() != "/mnt/repos" {
+		t.Fatalf("ReposDir = %q", cfg.ReposDir())
+	}
+
+	plain := Config{DataDir: "/data"}
+	if plain.DBPath() != filepath.Join("/data", "gitly.db") || plain.ReposDir() != filepath.Join("/data", "repos") {
+		t.Fatalf("fallback paths wrong: %q %q", plain.DBPath(), plain.ReposDir())
+	}
+}
+
+func TestEnsureDirsSkipsAttachmentsForS3(t *testing.T) {
+	cfg := Config{DataDir: filepath.Join(t.TempDir(), "d"), StorageType: "s3"}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs() error = %v", err)
+	}
+	if _, err := os.Stat(cfg.ReposDir()); err != nil {
+		t.Fatalf("repos dir missing: %v", err)
+	}
+	if _, err := os.Stat(cfg.AttachmentsDir()); !os.IsNotExist(err) {
+		t.Fatalf("attachments dir exists with s3 storage (err=%v)", err)
+	}
+}
+
+func TestCheckLegacyDB(t *testing.T) {
+	writeFile := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("old db exists and new path is missing", func(t *testing.T) {
+		data := t.TempDir()
+		writeFile(t, filepath.Join(data, "gitly.db"))
+		cfg := Config{DataDir: data, DBFile: filepath.Join(t.TempDir(), "db", "gitly.db")}
+		if err := cfg.CheckLegacyDB(); err == nil {
+			t.Fatal("CheckLegacyDB() = nil, want error so the old database is not hidden")
+		}
+	})
+	t.Run("new db already exists", func(t *testing.T) {
+		data := t.TempDir()
+		writeFile(t, filepath.Join(data, "gitly.db"))
+		newPath := filepath.Join(t.TempDir(), "gitly.db")
+		writeFile(t, newPath)
+		cfg := Config{DataDir: data, DBFile: newPath}
+		if err := cfg.CheckLegacyDB(); err != nil {
+			t.Fatalf("CheckLegacyDB() = %v, want nil", err)
+		}
+	})
+	t.Run("fresh install", func(t *testing.T) {
+		cfg := Config{DataDir: t.TempDir(), DBFile: filepath.Join(t.TempDir(), "gitly.db")}
+		if err := cfg.CheckLegacyDB(); err != nil {
+			t.Fatalf("CheckLegacyDB() = %v, want nil", err)
+		}
+	})
+	t.Run("no override", func(t *testing.T) {
+		data := t.TempDir()
+		writeFile(t, filepath.Join(data, "gitly.db"))
+		cfg := Config{DataDir: data}
+		if err := cfg.CheckLegacyDB(); err != nil {
+			t.Fatalf("CheckLegacyDB() = %v, want nil", err)
+		}
+	})
+	t.Run("override equals default path", func(t *testing.T) {
+		data := t.TempDir()
+		cfg := Config{DataDir: data, DBFile: filepath.Join(data, ".", "gitly.db")}
+		if err := cfg.CheckLegacyDB(); err != nil {
+			t.Fatalf("CheckLegacyDB() = %v, want nil", err)
+		}
+	})
+}

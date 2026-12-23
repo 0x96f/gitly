@@ -1,0 +1,13 @@
+# Litestream v0.5 config. Replicates the Gitly SQLite database to SeaweedFS (S3).
+# Litestream expands ${VAR} from the container environment.
+dbs:
+  - path: /var/lib/gitly/db/gitly.db
+    replica:
+      type: s3
+      bucket: gitly-db
+      path: gitly.db
+      endpoint: http://seaweedfs:8333
+      region: us-east-1
+      force-path-style: true
+      access-key-id: ${LITESTREAM_S3_ACCESS_KEY}
+      secret-access-key: ${LITESTREAM_S3_SECRET_KEY}

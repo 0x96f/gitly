@@ -1,0 +1,72 @@
+# Components
+
+Each folder under `web/src/components` has an `index.ts` barrel. Import from the barrel (`~/components/ui`), not from the file. Add new exports, with their props types, to the barrel.
+
+## `components/ui`
+
+| Component | What it does |
+| --- | --- |
+| `Avatar` | Initials avatar with a color picked by hashing `username`. Sizes `xs` to `xl`. No image support. |
+| `Badge`, `LabelChip` | `Badge` variants: `default`, `open`, `closed`, `merged`, `info`, `warning`, `danger`. `LabelChip` takes `name`, `color`, optional `onClick` and `onRemove`. |
+| `Button`, `buttonVariants` | Variants `default`, `primary`, `emphasis`, `ghost`, `danger`, `success`. Sizes `xs`, `sm`, `md`. `asChild` copies the classes onto a child element. Use `buttonVariants(...)` to style a `Link`. |
+| `Dropdown`, `DropdownItem`, `DropdownLabel`, `DropdownSeparator` | Click-to-open menu. `trigger` can be a node or `(open) => node`. Closes on outside click and Escape. |
+| `Input`, `Textarea` | Styled fields with an `error` flag. |
+| `Modal` | Portal dialog with `open`, `onClose`, `title`, `description`, `size` (`sm`, `md`, `lg`), `footer`. Locks body scroll and closes on Escape. |
+| `RelativeTime`, `formatRelativeTime` | `<time>` that shows a UTC date on first render and switches to relative text after mount, updating each minute. This avoids a hydration mismatch. |
+
+## `components/shell`
+
+| Component | What it does |
+| --- | --- |
+| `Topbar` | Logo, nav (Repositories, Admin for admins), a "New" button, and a user menu with profile, settings and sign out. Props: `user`, `currentPath`, `onLogout`. |
+| `PageContainer` | Centered max-width wrapper. Props: `wide`, `flush`. |
+| `ThemeToggle` | Cycles system, light, dark through `useTheme` ([styling.md](styling.md)). |
+
+## `components/repo`
+
+| Component | What it does |
+| --- | --- |
+| `RepoFrame`, `RepoContext`, `useRepo`, `useRepoContext` | Repo header, tabs and context. The header has Watch, Star, and Fork buttons. Watch calls `api.repos.watch` or `unwatch` and updates `viewer_watching` right away, rolling back on error. See [routing.md](routing.md). |
+| `RepoNotFound` | Not-found card. Props: `owner`, `repo`, `signedIn`. |
+| `RefSelector` | Branch and tag picker with tabs and a filter. Calls `onSelectRef(ref)`. The page decides where to navigate. |
+| `PathBreadcrumb` | Clickable path segments. Props: `owner`, `repo`, `activeRef`, `defaultBranch`, `path`, `isFile`. |
+| `FileTreeTable` | Directory entries. Props: `entries`, `filter`, `parentPath`, `compact`, `emptyMessage`. |
+| `ReadmeCard` | Renders a README with `MarkdownView`. |
+| `CodeCloneDropdown` | HTTPS and SSH clone URLs and archive links (`tar.gz` and `zip`). |
+| `EmptyRepoCard` | Push instructions for an empty repo, using the repo's clone URLs. |
+| helpers (`utils.ts`) | `formatCount`, `formatBytes`, `encodePathSegments`, `encodeRefSplat`, `isMarkdownPath`, `normalizeWebsiteUrl`, `displayWebsiteUrl`. |
+
+## `components/code`
+
+| Component | What it does |
+| --- | --- |
+| `CodeFileViewer` | One file with highlighting. Props include `name`, `contents`, `theme`, `prerenderedHTML`, `selectedLines`, `onLineSelected`, `wrapLines`, `disableHeader`. |
+| `DiffViewer` | Multi-file diff with file list, collapse, unified or split view, wrapping, and inline review comments. |
+
+Details: [code-and-diffs.md](code-and-diffs.md).
+
+## `components/issues-prs`
+
+| Component | What it does |
+| --- | --- |
+| `AppLink` | Plain `<a href>` that does client-side navigation on a normal left click. Use it for string hrefs that do not fit the typed `Link`. |
+| `NotFoundCard` | Not-found card with a back link. |
+| `PaginationBar` | Previous and next buttons. Props: `page`, `itemCount`, `total`, `pageSize` (default 25), `onPageChange`. |
+| `QueryFilterBar` | Search box, status tabs with counts, label filter, "New" button. |
+| `MetadataSidebar` | Labels and assignees. |
+| `CommentCard` | One comment or description, with edit and delete. |
+| `PRMergeBox` | Merge state and merge form. |
+| `PRReviewPopover` | Review submit popover. |
+| `query.ts` helpers | `tokenizeQuery`, `getActiveStatusFromQuery`, `setStatusInQuery`, `toggleLabelInQuery`, `toggleAssigneeInQuery`, `hasLabelInQuery`. |
+| `server.ts` | The six `load*Fn` server functions. The barrel re-exports them. |
+
+Details: [issues-and-pulls.md](issues-and-pulls.md).
+
+## `components/markdown`
+
+| Component | What it does |
+| --- | --- |
+| `MarkdownView` | Renders sanitized Markdown. |
+| `MarkdownEditor` | Textarea with Write and Preview tabs and attachment upload. |
+
+Details: [markdown.md](markdown.md).

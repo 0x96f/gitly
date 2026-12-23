@@ -1,0 +1,123 @@
+# Architecture
+
+## Process model
+
+One binary (`backend/cmd/gitly/main.go`) runs two servers in one process:
+
+- An HTTP server. It serves the REST API under `/api/v1/`, Git Smart HTTP, and `/healthz`.
+- A built-in SSH server for `git-upload-pack` and `git-receive-pack`.
+
+Both share one `store.Store`, one `git.Engine`, and one `api.TransportAdapter`.
+
+### Subcommands
+
+`run` in `main.go` picks the subcommand: `serve` (the default), `migrate`, `admin create`, and `storage migrate`. The first three call `config.Load`, `Config.EnsureDirs`, and `db.Open`. `db.Open` applies migrations, so `migrate` is just "open the database and exit". `storage migrate --from <local|s3> --to <local|s3>` copies every attachment object from one storage backend to the other. It does not open the database, never deletes the source, and refuses objects over 64 MiB.
+
+### Startup sequence (`cmdServe`)
+
+1. `config.Load()` reads the environment.
+2. `EnsureDirs()` creates the data and repos directories, and `attachments/` only when storage is local, with mode 0700 (and chmods them to 0700 if they already exist).
+3. `db.Open()` opens SQLite at `GITLY_DB_PATH`, sets pragmas, runs pending migrations, and chmods the DB files to 0600.
+4. `store.New()` wraps the connection.
+5. `bootstrapAdmin()` creates the first admin. It only runs if `GITLY_ADMIN_USERNAME` and `GITLY_ADMIN_PASSWORD` are both set and no admin exists. The password must be at least 8 characters. The email defaults to `<username>@gitly.local`.
+6. `git.NewEngine(cfg.ReposDir())`.
+7. `newMailer(cfg)` builds the email sender. With no `GITLY_CF_*` and `GITLY_MAIL_FROM` settings, email is off and startup logs that. With only some of them, startup fails.
+8. `api.NewServer(cfg, store, engine, api.WithMailer(mailer))`. This builds the `TransportAdapter`, the Git HTTP handler, the rate limiters, and the notifier, and registers routes.
+9. `gitssh.NewServer(...)` loads or generates the host key. It gets `apiServer.Transport().SSHBackend()` as its backend.
+10. The HTTP server starts with `ReadHeaderTimeout` 10s and `IdleTimeout` 120s. There is no read, write, or request timeout, so long Git transfers are not cut off.
+11. The SSH server starts in its own goroutine.
+
+### Shutdown
+
+- On SIGINT or SIGTERM, the HTTP server gets `Shutdown` with a 15 second context. Then the SSH server is closed (`Close` closes the listener and all live connections, and waits for handlers). Then the mailer stops taking email and sends what is queued, within the same 15 seconds. Whatever is still queued after that is dropped.
+- If either server returns an error, `cmdServe` closes SSH, shuts down HTTP with a 10 second context, and returns the error. So one failing server takes down the other.
+
+---
+
+## Package map
+
+All packages are under `backend/internal/` unless noted.
+
+| Package | Responsibility | Key files |
+| --- | --- | --- |
+| `cmd/gitly` (`backend/cmd/gitly`) | CLI entry point, wiring, signal handling, admin bootstrap | `main.go` |
+| `config` | Reads env vars, computes data paths, creates directories | `config.go` |
+| `db` | Opens SQLite, pragmas, embedded migrations | `db.go`, `migrations/001_initial.sql` |
+| `auth` | Password hashing, token generation and hashing, SSH key parsing, CSRF check, name validation, rate limiter | `auth.go`, `validate.go`, `ratelimit.go` |
+| `store` | All SQL. Models, queries, filter-query parsing | `store.go`, `users.go`, `repos.go`, `issues.go`, `pulls.go`, `attachments.go`, `query.go` |
+| `git` | Wraps the `git` CLI for bare repos: init, browse, diff, merge, archive | `engine.go`, `browse.go`, `merge.go`, `languages.go`, `types.go` |
+| `githttp` | Git Smart HTTP handler (`info/refs`, `git-upload-pack`, `git-receive-pack`) | `handler.go` |
+| `gitssh` | Built-in SSH server for Git commands | `server.go` |
+| `storage` | `Storage` interface (Put, Open, Delete, List) for attachment bytes. A local-disk version and an S3 version | `storage.go`, `local.go`, `s3.go` |
+| `mail` | Cloudflare Email Service client, background send queue, email templates | `mail.go`, `cloudflare.go`, `templates.go` |
+| `api` | REST handlers, middleware, route table, transport adapter, email notifications | `server.go`, `middleware.go`, `auth.go`, `admin.go`, `users.go`, `repos.go`, `git.go`, `issues.go`, `pulls.go`, `attachments.go`, `transport_adapter.go`, `notify.go` |
+
+### Dependency direction
+
+Verified from the Go imports:
+
+```
+cmd/gitly -> api, auth, config, db, git, gitssh, mail, store
+
+api      -> auth, config, git, githttp, gitssh, mail, store
+store    -> auth        (name validation only)
+githttp  -> git
+gitssh   -> git
+git, auth, config, db, mail -> (no internal imports)
+```
+
+Two design points to keep:
+
+- `githttp` and `gitssh` do not know about the store. They define a small `Backend` interface each. `api/transport_adapter.go` implements both. This is the only place where the transports touch the database. If you need a new transport check (for example, a new permission rule), add it to the interface and the adapter.
+- `store` does not import `git`. Anything that needs both database state and repository state is orchestrated in `api` handlers (for example create repo, fork, merge).
+
+---
+
+## Data directory layout
+
+By default everything lives under `GITLY_DATA_DIR` (default `./data`). `GITLY_DB_PATH` and `GITLY_REPOS_DIR` can move the database and the repos elsewhere. With `GITLY_STORAGE_TYPE=s3`, attachments are in the bucket and there is no `attachments/` directory. Paths come from `config.Config` methods.
+
+```
+<data>/                          0700   created by EnsureDirs
+  gitly.db                       0600   SQLite database
+  gitly.db-wal, gitly.db-shm     0600   chmodded at open if they exist
+  repos/                         0700
+    <repo_id>.git/                      bare repository, one per repositories.id
+  attachments/                   0700
+    <uuid>                       0600   one file per attachment, no extension
+  ssh_host_ed25519_key           0600   created on first start by gitssh
+```
+
+Details:
+
+- **Repos are named by numeric ID, not by owner or name.** `Engine.RepoPath(id)` returns `<repos>/<id>.git`. User-supplied names never reach the filesystem. This means renaming a repo (`PATCH /repos/{owner}/{repo}` with `name`) does not touch disk. It also means that to find a repo on disk you must look up its ID in the `repositories` table.
+- **Bare repo permissions** come from `git init --bare` inside the 0700 `repos/` directory. The code does not chmod them.
+- **Attachments.** `handleUploadAttachment` generates a UUID v4, puts the bytes in the configured `storage.Storage` under that key, and stores the same UUID in `attachments.storage_path`. The local version writes one file per key to `attachments/<key>` with mode 0600, through a temp file and an atomic rename. The S3 version stores the object under `GITLY_S3_BASE_PATH` in the bucket. Every key must pass `storage.ValidateKey`: ASCII letters, digits, `-`, `_`, and `.`, not starting with `.`, at most 128 bytes. On read, a `storage_path` that fails this check is treated as not found.
+- **Git repos are not in object storage.** Git needs a filesystem, so repos always stay under `GITLY_REPOS_DIR`.
+- **One writer, one replicator.** The backend is the only writer of the SQLite file. In Docker Compose, Litestream must be the only process that replicates it. Do not run a second replicator or copy tool against the live file.
+- **SSH host key.** `gitssh.LoadOrGenerateHostKey` reads the file if it exists. Otherwise it creates an Ed25519 key, writes it with mode 0600, and creates the parent directory with 0700. A file that exists but cannot be parsed is a startup error. The key is never regenerated automatically.
+
+## Request flow
+
+### REST API
+
+1. `api.Server.ServeHTTP` (`backend/internal/api/server.go`) sets the security headers, then dispatches by path: `/healthz`, `/api/v1/*`, or a Git Smart HTTP path. Anything else gets a JSON 404.
+2. `serveAPI` runs the CSRF check on mutating methods, then `withAuth` (session cookie, then Bearer PAT), then rejects mutating requests made with a PAT that lacks `repo:write`. Details: [security.md](security.md).
+3. `http.ServeMux` matches the route registered in `registerRoutes` and calls the handler.
+4. The handler calls `resolveRepo` (for repo routes), decodes input, and calls `store` and/or `git.Engine`.
+5. It answers with `writeJSON` or, on error, `writeStoreError` / `writeGitError` ([database.md](database.md), [git.md](git.md)).
+
+### Git over HTTP
+
+1. `ServeHTTP` sees a Git path (`isGitSmartHTTPPath`) and hands the request to `githttp.Handler`.
+2. The handler parses owner, repo, and service, authenticates with HTTP Basic through `Backend.AuthenticateBasic`, and loads access with `Backend.ResolveRepoAccess`. Both are implemented by `api.TransportAdapter`.
+3. `authorize` applies the rules per service.
+4. The handler runs `git upload-pack` or `git receive-pack` (`--stateless-rpc`) on `repos/<id>.git` and streams the output. After a successful push it calls `OnPush`.
+
+### Git over SSH
+
+1. `gitssh.Server` accepts a TCP connection and does the SSH handshake. Public key auth runs `Backend.AuthenticateSSHKey` with the key fingerprint.
+2. A session `exec` request goes through `parseGitCommand`, then `Backend.ResolveRepoAccess`.
+3. The server runs `git upload-pack` or `git receive-pack` directly (no shell) and wires it to the channel. After a successful push it calls `OnPush`.
+
+Rules for each transport are in [git.md](git.md).

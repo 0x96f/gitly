@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+
+FROM golang:1.24-alpine AS builder
+
+WORKDIR /src
+
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
+
+COPY backend/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/gitly ./cmd/gitly
+
+FROM alpine:3.21
+
+RUN apk add --no-cache git ca-certificates tzdata \
+  && adduser -D -h /var/lib/gitly -u 10001 gitly \
+  && mkdir -p /var/lib/gitly/data /var/lib/gitly/db \
+  && chown -R gitly:gitly /var/lib/gitly \
+  && chmod 0700 /var/lib/gitly/db
+
+COPY --from=builder /out/gitly /usr/local/bin/gitly
+
+USER gitly
+WORKDIR /var/lib/gitly
+
+ENV GITLY_HTTP_ADDR=0.0.0.0:8080 \
+    GITLY_SSH_ADDR=0.0.0.0:2222 \
+    GITLY_DATA_DIR=/var/lib/gitly/data
+
+EXPOSE 8080 2222
+VOLUME ["/var/lib/gitly/data", "/var/lib/gitly/db"]
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
+  CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
+
+ENTRYPOINT ["/usr/local/bin/gitly"]
+CMD ["serve"]

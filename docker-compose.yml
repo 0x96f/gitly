@@ -1,0 +1,202 @@
+services:
+  # Object storage (S3 API on 8333, internal network only). Holds attachments and
+  # the Litestream replica. Identities are mandatory: with none, SeaweedFS allows
+  # anonymous S3 access.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.59
+    command: ["server", "-dir=/data", "-s3", "-s3.config=/etc/seaweedfs/s3.json"]
+    volumes:
+      - seaweedfs-data:/data
+    networks:
+      - storage
+    configs:
+      - source: seaweedfs_s3
+        target: /etc/seaweedfs/s3.json
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8333"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  # One-shot: create both buckets. Safe to re-run (existing buckets are skipped).
+  seaweedfs-init:
+    image: chrislusf/seaweedfs:4.59
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for b in gitly-attachments gitly-db; do
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            out=$$(echo "s3.bucket.create -name $$b" | weed shell -master=seaweedfs:9333 2>&1)
+            if echo "$$out" | grep -qiE "error|fail" && ! echo "$$out" | grep -qi "exist"; then
+              echo "retry $$i for $$b: $$out"; sleep 2
+            else
+              echo "bucket $$b ok"; break
+            fi
+          done
+        done
+    networks:
+      - storage
+    restart: "no"
+
+  # One-shot: make the DB volume writable by the backend user (10001).
+  # Docker only copies image contents into a named volume for the first container
+  # that mounts it, so Litestream or db-restore could create it root-owned.
+  # Running this first, and ordering everyone after it, removes that race.
+  volume-init:
+    image: alpine:3.21
+    user: "0:0"
+    command: ["sh", "-c", "chown 10001:10001 /var/lib/gitly/db && chmod 0700 /var/lib/gitly/db"]
+    network_mode: none
+    volumes:
+      - gitly-db:/var/lib/gitly/db
+    restart: "no"
+
+  # One-shot: restore the DB from the replica if there is no local DB and a replica exists.
+  db-restore:
+    image: litestream/litestream:0.5.21
+    user: "10001:10001"
+    command: ["restore", "-if-db-not-exists", "-if-replica-exists", "-config", "/etc/litestream.yml", "/var/lib/gitly/db/gitly.db"]
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
+      seaweedfs-init:
+        condition: service_completed_successfully
+    volumes:
+      - gitly-db:/var/lib/gitly/db
+      - ./deploy/litestream.yml:/etc/litestream.yml:ro
+    networks:
+      - storage
+    environment:
+      LITESTREAM_S3_ACCESS_KEY: ${LITESTREAM_S3_ACCESS_KEY:?set LITESTREAM_S3_ACCESS_KEY in .env (see .env.example)}
+      LITESTREAM_S3_SECRET_KEY: ${LITESTREAM_S3_SECRET_KEY:?set LITESTREAM_S3_SECRET_KEY in .env (see .env.example)}
+    restart: "no"
+
+  # Continuously replicates the DB to the gitly-db bucket.
+  litestream:
+    image: litestream/litestream:0.5.21
+    user: "10001:10001"
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - gitly-db:/var/lib/gitly/db
+      - ./deploy/litestream.yml:/etc/litestream.yml:ro
+    networks:
+      - storage
+    environment:
+      LITESTREAM_S3_ACCESS_KEY: ${LITESTREAM_S3_ACCESS_KEY:?set LITESTREAM_S3_ACCESS_KEY in .env (see .env.example)}
+      LITESTREAM_S3_SECRET_KEY: ${LITESTREAM_S3_SECRET_KEY:?set LITESTREAM_S3_SECRET_KEY in .env (see .env.example)}
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    depends_on:
+      db-restore:
+        condition: service_completed_successfully
+    ports:
+      - "8080:8080"
+      - "2222:2222"
+    volumes:
+      - ./data:/var/lib/gitly/data
+      - gitly-db:/var/lib/gitly/db
+    networks:
+      - default
+      - storage
+    environment:
+      GITLY_HTTP_ADDR: 0.0.0.0:8080
+      GITLY_SSH_ADDR: 0.0.0.0:2222
+      GITLY_DATA_DIR: /var/lib/gitly/data
+      GITLY_DB_PATH: /var/lib/gitly/db/gitly.db
+      GITLY_STORAGE_TYPE: s3
+      GITLY_S3_ENDPOINT: http://seaweedfs:8333
+      GITLY_S3_REGION: us-east-1
+      GITLY_S3_BUCKET: gitly-attachments
+      GITLY_S3_BASE_PATH: attachments/
+      GITLY_S3_ACCESS_KEY: ${GITLY_S3_ACCESS_KEY:?set GITLY_S3_ACCESS_KEY in .env (see .env.example)}
+      GITLY_S3_SECRET_KEY: ${GITLY_S3_SECRET_KEY:?set GITLY_S3_SECRET_KEY in .env (see .env.example)}
+      GITLY_PUBLIC_URL: ${GITLY_PUBLIC_URL:-http://localhost:3000}
+      GITLY_GIT_HTTP_URL: ${GITLY_GIT_HTTP_URL:-http://localhost:8080}
+      GITLY_SSH_HOST: ${GITLY_SSH_HOST:-localhost}
+      GITLY_SSH_PORT: ${GITLY_SSH_PORT:-2222}
+      GITLY_SECURE_COOKIES: ${GITLY_SECURE_COOKIES:-false}
+      # Optional: bootstrap the initial admin user on startup when no admin exists yet
+      GITLY_ADMIN_USERNAME: ${GITLY_ADMIN_USERNAME:-}
+      GITLY_ADMIN_EMAIL: ${GITLY_ADMIN_EMAIL:-}
+      GITLY_ADMIN_PASSWORD: ${GITLY_ADMIN_PASSWORD:-}
+      # Optional: send email through Cloudflare Email Service. Set all three of the
+      # first three, or none (email stays off).
+      GITLY_CF_ACCOUNT_ID: ${GITLY_CF_ACCOUNT_ID:-}
+      GITLY_CF_API_TOKEN: ${GITLY_CF_API_TOKEN:-}
+      GITLY_MAIL_FROM: ${GITLY_MAIL_FROM:-}
+      GITLY_MAIL_FROM_NAME: ${GITLY_MAIL_FROM_NAME:-Gitly}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      GITLY_API_URL: http://backend:8080
+    restart: unless-stopped
+
+volumes:
+  gitly-db:
+  seaweedfs-data:
+
+# SeaweedFS also runs its master, volume and filer HTTP APIs, and those have no
+# authentication; only the S3 API checks keys. So SeaweedFS sits on its own
+# internal network that only the backend and the Litestream containers join.
+# The web container stays on the default network and cannot reach it.
+networks:
+  default:
+  storage:
+    internal: true
+
+configs:
+  seaweedfs_s3:
+    content: |
+      {
+        "identities": [
+          {
+            "name": "gitly",
+            "credentials": [
+              {
+                "accessKey": "${GITLY_S3_ACCESS_KEY:?set GITLY_S3_ACCESS_KEY in .env (see .env.example)}",
+                "secretKey": "${GITLY_S3_SECRET_KEY:?set GITLY_S3_SECRET_KEY in .env (see .env.example)}"
+              }
+            ],
+            "actions": ["Read:gitly-attachments", "Write:gitly-attachments", "List:gitly-attachments"]
+          },
+          {
+            "name": "litestream",
+            "credentials": [
+              {
+                "accessKey": "${LITESTREAM_S3_ACCESS_KEY:?set LITESTREAM_S3_ACCESS_KEY in .env (see .env.example)}",
+                "secretKey": "${LITESTREAM_S3_SECRET_KEY:?set LITESTREAM_S3_SECRET_KEY in .env (see .env.example)}"
+              }
+            ],
+            "actions": ["Read:gitly-db", "Write:gitly-db", "List:gitly-db"]
+          }
+        ]
+      }

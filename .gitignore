@@ -1,0 +1,29 @@
+# Runtime data
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Go
+backend/bin/
+backend/gitly
+
+# Web / Node / Bun
+web/node_modules/
+web/.output/
+web/.vinxi/
+web/.tanstack/
+web/dist/
+web/src/routeTree.gen.ts
+
+# OS / Editor
+.DS_Store
+.env
+.env.local
+
+# AI
+.agents
+.claude
+.gemini
+.opencode
+.pi

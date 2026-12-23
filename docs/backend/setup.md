@@ -1,0 +1,152 @@
+# Backend setup
+
+How to build, run, and reset the backend on its own. For the full stack (web UI, Docker Compose, quick start) and the environment variable table, see the [root README](../../README.md). For the web side see [../frontend/](../frontend/).
+
+## Prerequisites
+
+- Go 1.24 or newer (`backend/go.mod` says `go 1.24`).
+- Git 2.38 or newer on `PATH`. The backend runs the `git` CLI for everything, and needs `git merge-tree --write-tree` (added in 2.38).
+- No C compiler. The SQLite driver (`modernc.org/sqlite`) is pure Go, and release builds use `CGO_ENABLED=0`.
+
+## Run in development
+
+From the repository root:
+
+```bash
+make dev-backend
+```
+
+This runs `cd backend && GITLY_DATA_DIR="$(DATA_DIR)" go run ./cmd/gitly serve`. `DATA_DIR` defaults to `<repo root>/data` (override with `make dev-backend DATA_DIR=/tmp/gitly`). The directory is created if needed and is ignored by Git (`.gitignore` lists `data/`, `*.db`, `*.db-wal`, `*.db-shm`).
+
+Defaults bind to `127.0.0.1:8080` (HTTP) and `127.0.0.1:2222` (SSH). Check it is up:
+
+```bash
+curl http://127.0.0.1:8080/healthz    # {"ok":true}
+```
+
+You can also run it by hand: `cd backend && GITLY_DATA_DIR=./data go run ./cmd/gitly serve`. With no subcommand, `serve` is the default.
+
+The web UI is not needed to work on the backend. Any HTTP client works. Note that mutating requests that use a session cookie need the `X-Gitly-CSRF: 1` header, and the `Origin` (if sent) must match `GITLY_PUBLIC_URL`. A Bearer token avoids both (see [security.md](security.md)).
+
+## Build
+
+```bash
+make build-backend
+```
+
+This runs `cd backend && mkdir -p bin && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/gitly ./cmd/gitly`. The output is `backend/bin/gitly` (ignored by Git). It is a single static binary. Migrations are embedded in it.
+
+## Migrations
+
+Migrations run automatically every time the server (or any subcommand) opens the database. To apply them and exit:
+
+```bash
+make migrate            # or: gitly migrate
+```
+
+To add one, see [recipes.md](recipes.md#add-a-migration). How the runner works is in [database.md](database.md).
+
+## Create an admin
+
+There is no sign-up. Create the first admin with the CLI or the bootstrap variables.
+
+```bash
+make admin USERNAME=alice EMAIL=alice@test.com PASSWORD=changeme123 DISPLAY_NAME="Alice"
+# or: gitly admin create --username alice --email alice@test.com --password changeme123 [--display-name Alice]
+```
+
+- `--username`, `--email`, and `--password` are required. The password must be at least 8 characters.
+- If `--display-name` is empty, the username is used.
+- The command fails with a conflict error if the username or email already exists. It does not check whether another admin exists.
+- Bootstrap alternative: start the server with `GITLY_ADMIN_USERNAME` and `GITLY_ADMIN_PASSWORD` (and optionally `GITLY_ADMIN_EMAIL`). The account is created only if no admin exists yet. Details are in [architecture.md](architecture.md#startup-sequence-cmdserve).
+
+Other users are created by an admin through the API (`POST /api/v1/admin/users`), see [api.md](api.md).
+
+## Reset local data
+
+Everything is under the data directory ([layout](architecture.md#data-directory-layout)). Stop the server, then:
+
+```bash
+rm -rf data        # the default DATA_DIR from make targets
+```
+
+The next start recreates the directories, the database, and a new SSH host key. If you want to keep the host key (so SSH clients do not warn about a changed key), delete only `data/gitly.db*`, `data/repos`, and `data/attachments`.
+
+Do not delete only the database or only `repos/`. Bare repos are named by numeric repo ID, and a fresh database reuses IDs from 1, so old repo directories would be attached to new repos.
+
+## Backup and restore
+
+This section covers the Docker Compose setup. What is stored where:
+
+| Data | Where | How it is protected |
+| --- | --- | --- |
+| SQLite database | Named volume `gitly-db`, at `/var/lib/gitly/db/gitly.db` | Litestream replicates the WAL to `s3://gitly-db/gitly.db` in SeaweedFS |
+| Attachments | SeaweedFS, bucket `gitly-attachments`, in the `seaweedfs-data` volume | Back up the `seaweedfs-data` volume |
+| Git repos and SSH host key | `./data` bind mount (`./data/repos`) | Back up `./data`. Litestream does not cover repos |
+
+Keep the database backup and the repos backup close in time. Repos are named by numeric repo ID, so a restored database must match the repos on disk.
+
+**Restore the database.** Stop the backend, remove the `gitly-db` volume, and start the stack again:
+
+```bash
+docker compose stop backend litestream
+docker compose rm -f backend litestream db-restore volume-init
+docker volume rm gitly_gitly-db   # "<compose project>_gitly-db"; check with: docker volume ls
+docker compose up -d
+```
+
+`db-restore` runs `litestream restore -if-db-not-exists -if-replica-exists`. On an empty volume with a replica in SeaweedFS, it restores the database before the backend starts. This also recovers the database on a fresh host, once `seaweedfs-data` is back.
+
+For point-in-time restore, run `litestream restore -timestamp <time>` against the replica. See the Litestream docs.
+
+**Upgrade an existing Compose install.** Older installs kept everything in `./data`. Do these steps before the first start of the new stack:
+
+1. Stop the old stack so the database has no leftover `-wal` file. Then copy the database into the `gitly-db` volume, owned by uid 10001. Compose creates the volume and runs this through the `volume-init` service:
+
+   ```bash
+   docker compose down
+   docker compose run --rm --no-deps --user 0 -v ./data:/old:ro --entrypoint sh volume-init \
+     -c 'cp /old/gitly.db /var/lib/gitly/db/ && chown 10001:10001 /var/lib/gitly/db/gitly.db'
+   ```
+
+   If you skip this step, the backend refuses to start. It sees `./data/gitly.db` but no database at `GITLY_DB_PATH`, and it stops rather than create an empty database.
+
+2. Start the new stack with `./data/attachments` still mounted.
+3. Copy the attachments into SeaweedFS from inside the backend container:
+
+   ```bash
+   docker compose exec backend gitly storage migrate --from local --to s3
+   ```
+
+   The command never deletes the source files. Check the attachments in the UI, then remove `./data/attachments` yourself.
+
+## Configuration behavior
+
+The variable names, defaults, and meanings are in the [root README](../../README.md#environment-variables). These details come from `backend/internal/config/config.go` and are not in the README:
+
+- Values are read once at startup (`config.Load`). Changing the environment needs a restart.
+- Leading and trailing whitespace is trimmed. An empty or whitespace-only value counts as unset and the default is used.
+- `GITLY_PUBLIC_URL` and `GITLY_GIT_HTTP_URL` have all trailing slashes removed. `GITLY_PUBLIC_URL` is compared to the `Origin` header for CSRF and is used to build setup links.
+- Invalid values fall back silently, with no error or log line:
+  - `GITLY_SSH_PORT` that is not an integer from 1 to 65535 becomes `2222`.
+  - `GITLY_SECURE_COOKIES` that `strconv.ParseBool` cannot parse becomes `false`. Accepted values are `1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False`.
+- `GITLY_SSH_HOST` and `GITLY_SSH_PORT` only change the clone URLs shown to users. The SSH listener uses `GITLY_SSH_ADDR`. Keep them consistent yourself.
+- The admin password is not trimmed. The admin username and email are.
+- When `GITLY_DB_PATH` is set, `<data>/gitly.db` exists, and no file exists at `GITLY_DB_PATH`, `serve` exits with an error (`Config.CheckLegacyDB`). This stops an upgraded install from starting on a new, empty database.
+- `GITLY_STORAGE_TYPE` is lowercased. `local` (or empty) keeps attachments on disk. With `s3`, startup checks that the bucket exists (HeadBucket) and fails if it does not. Gitly does not create buckets. `attachments/` is created only for local storage.
+- `GITLY_DB_PATH` and `GITLY_REPOS_DIR` override the default `<data>/gitly.db` and `<data>/repos`.
+- A bad bootstrap password (under 8 characters) makes `serve` fail at startup. A bad listen address fails when that server starts, and the process exits.
+
+## Docker image
+
+`Dockerfile.backend` has two stages.
+
+- **Build stage:** `golang:1.24-alpine`. Downloads modules, then builds `./cmd/gitly` with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` into `/out/gitly`.
+- **Run stage:** `alpine:3.21` with `git`, `ca-certificates`, and `tzdata` installed. The binary is at `/usr/local/bin/gitly`.
+- **User:** a non-root user `gitly` (uid 10001, home `/var/lib/gitly`). The data directory `/var/lib/gitly/data` is created and owned by it.
+- **Environment defaults:** `GITLY_HTTP_ADDR=0.0.0.0:8080`, `GITLY_SSH_ADDR=0.0.0.0:2222`, `GITLY_DATA_DIR=/var/lib/gitly/data`.
+- **Ports and volume:** `EXPOSE 8080 2222`, `VOLUME /var/lib/gitly/data`. Mount persistent storage there. In `docker-compose.yml` it is `./data:/var/lib/gitly/data`, and the database is on the separate named volume `gitly-db` (see [Backup and restore](#backup-and-restore)). The process runs as uid 10001 and runs `EnsureDirs` at startup, so a bind-mounted host directory must be writable by that user.
+- **Healthcheck:** `wget -q -O /dev/null http://127.0.0.1:8080/healthz` every 10 seconds (3 second timeout, 5 second start period, 5 retries). It checks only HTTP, not SSH. `/healthz` does not touch the database.
+- **Entrypoint:** `gitly`, default command `serve`. So extra commands go after the image name, for example `docker compose run --rm backend admin create --username alice ...`.
+
+Build it alone with `docker build -f Dockerfile.backend -t gitly-backend .` from the repository root (the build context must be the root, because the Dockerfile copies `backend/`).
