@@ -27,48 +27,8 @@ import {
   DropdownLabel,
   DropdownSeparator,
 } from "~/components/ui/Dropdown";
+import { GitlyLogo } from "./GitlyLogo";
 import { ThemeToggle } from "./ThemeToggle";
-
-function GitlyMark() {
-  return (
-    <svg
-      width="20"
-      height="20"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className="shrink-0 text-foreground-default"
-    >
-      <circle
-        cx="7"
-        cy="6.5"
-        r="2.25"
-        stroke="currentColor"
-        strokeWidth="1.9"
-      />
-      <circle
-        cx="7"
-        cy="17.5"
-        r="2.25"
-        stroke="currentColor"
-        strokeWidth="1.9"
-      />
-      <circle
-        cx="17"
-        cy="10.5"
-        r="2.25"
-        stroke="currentColor"
-        strokeWidth="1.9"
-      />
-      <path
-        d="M7 8.75V15.25M17 12.75C17 15.6 14.7 17.5 11.75 17.5H9.25"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
 
 interface NavLinkProps {
   href: string;
@@ -186,10 +146,7 @@ function MobileNav({
             onNavigate={onClose}
             className="inline-flex items-center gap-2 text-foreground-default"
           >
-            <GitlyMark />
-            <span className="text-[15px] font-semibold tracking-tight">
-              gitly
-            </span>
+            <GitlyLogo />
           </NavLink>
           <button
             ref={closeRef}
@@ -338,10 +295,7 @@ export function Topbar({ user, currentPath, onLogout }: TopbarProps) {
               href="/"
               className="inline-flex items-center gap-2 text-foreground-default hover:opacity-85 transition-opacity"
             >
-              <GitlyMark />
-              <span className="text-[15px] font-semibold tracking-tight">
-                gitly
-              </span>
+              <GitlyLogo />
             </NavLink>
 
             {user ? (

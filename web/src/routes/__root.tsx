@@ -50,6 +50,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
       { title: "Gitly" },
     ],
     links: [
+      { rel: "icon", type: "image/svg+xml", href: "/logo.svg" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       {
         rel: "preconnect",

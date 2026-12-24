@@ -19,6 +19,7 @@ Each folder under `web/src/components` has an `index.ts` barrel. Import from the
 
 | Component | What it does |
 | --- | --- |
+| `GitlyLogo` | Modular anvil SVG mark. Uses `currentColor` for the neutral tiles so it follows the active light or dark theme, with fixed corner accent tiles. Props: `className`, `aria-hidden` (default `true`). |
 | `Topbar` | Logo, nav (Repositories, Admin for admins), a "New" button, and a user menu with profile, settings and sign out. Below the `md` breakpoint the nav and "New" button are hidden. A menu button opens a drawer that slides in from the left with those links plus Profile and Settings. The drawer closes on Escape, a backdrop click, a link click, or a route change. Props: `user`, `currentPath`, `onLogout`. |
 | `PageContainer` | Centered max-width wrapper. Props: `wide`, `flush`. |
 | `ThemeToggle` | Cycles system, light, dark through `useTheme` ([styling.md](styling.md)). |

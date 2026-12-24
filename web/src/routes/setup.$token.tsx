@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { AlertCircle, Loader2, ShieldAlert } from "lucide-react";
 import { TwoFactorStep } from "~/components/auth";
-import { ThemeToggle } from "~/components/shell";
+import { GitlyLogo, ThemeToggle } from "~/components/shell";
 import { Button, buttonVariants, Input } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
 import type { AuthSetupClaim, TwoFactorChallengeReply } from "~/lib/types";
@@ -39,47 +39,6 @@ type ClaimState =
   | { status: "loading" }
   | { status: "ready"; claim: AuthSetupClaim }
   | { status: "invalid"; message: string };
-
-function GitlyLogoMark() {
-  return (
-    <svg
-      width="28"
-      height="28"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className="text-foreground-default"
-    >
-      <circle
-        cx="7"
-        cy="6.5"
-        r="2.25"
-        stroke="currentColor"
-        strokeWidth="1.9"
-      />
-      <circle
-        cx="7"
-        cy="17.5"
-        r="2.25"
-        stroke="currentColor"
-        strokeWidth="1.9"
-      />
-      <circle
-        cx="17"
-        cy="10.5"
-        r="2.25"
-        stroke="currentColor"
-        strokeWidth="1.9"
-      />
-      <path
-        d="M7 8.75V15.25M17 12.75C17 15.6 14.7 17.5 11.75 17.5H9.25"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
 
 function SetupAccountPage() {
   const { token } = Route.useParams();
@@ -138,7 +97,7 @@ function SetupAccountPage() {
         <div className="w-full max-w-[26rem]">
           <div className="mb-6 flex flex-col items-center text-center">
             <div className="inline-flex size-11 items-center justify-center rounded-lg border border-border-default bg-background-default shadow-xs">
-              <GitlyLogoMark />
+              <GitlyLogo className="h-auto w-7" />
             </div>
           </div>
 
@@ -233,7 +192,7 @@ function SetupAccountPage() {
         <div className="w-full max-w-[26rem]">
           <div className="mb-6 flex flex-col items-center text-center">
             <div className="inline-flex size-11 items-center justify-center rounded-lg border border-border-default bg-background-default shadow-xs">
-              <GitlyLogoMark />
+              <GitlyLogo className="h-auto w-7" />
             </div>
             <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-foreground-default">
               Two-factor authentication
@@ -318,7 +277,7 @@ function SetupAccountPage() {
       <div className="w-full max-w-[26rem]">
         <div className="mb-6 flex flex-col items-center text-center">
           <div className="inline-flex size-11 items-center justify-center rounded-lg border border-border-default bg-background-default shadow-xs">
-            <GitlyLogoMark />
+            <GitlyLogo className="h-auto w-7" />
           </div>
           <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-foreground-default">
             {isReset ? "Reset your password" : "Welcome"},{" "}
