@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react'
-import { createFileRoute, redirect, useRouter } from '@tanstack/react-router'
+import { useState, type FormEvent } from "react";
+import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import {
   AlertCircle,
   Check,
@@ -12,374 +12,399 @@ import {
   Trash2,
   User as UserIcon,
   X,
-} from 'lucide-react'
-import { PageContainer } from '~/components/shell'
-import { TwoFactorSection } from '~/components/settings'
+} from "lucide-react";
+import { PageContainer } from "~/components/shell";
+import { TwoFactorSection } from "~/components/settings";
 import {
   Avatar,
   Badge,
   Button,
+  FolderTab,
+  FolderTabs,
   Input,
   RelativeTime,
   Textarea,
-} from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
-import { getSettingsDataFn } from '~/lib/auth-server'
-import type { PersonalAccessToken, SSHKey } from '~/lib/types'
+} from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
+import { getSettingsDataFn } from "~/lib/auth-server";
+import type { PersonalAccessToken, SSHKey } from "~/lib/types";
 
-type SettingsTab = 'profile' | 'security' | 'ssh-keys' | 'tokens'
+type SettingsTab = "profile" | "security" | "ssh-keys" | "tokens";
 
 interface SettingsSearch {
-  tab?: SettingsTab
+  tab?: SettingsTab;
 }
 
-export const Route = createFileRoute('/settings')({
+export const Route = createFileRoute("/settings")({
   validateSearch: (search: Record<string, unknown>): SettingsSearch => {
-    const raw = search.tab
-    if (raw === 'profile' || raw === 'security' || raw === 'ssh-keys' || raw === 'tokens') {
-      return { tab: raw }
+    const raw = search.tab;
+    if (
+      raw === "profile" ||
+      raw === "security" ||
+      raw === "ssh-keys" ||
+      raw === "tokens"
+    ) {
+      return { tab: raw };
     }
-    return {}
+    return {};
   },
   beforeLoad: ({ context }) => {
     if (!context.currentUser) {
-      throw redirect({ to: '/login', search: { return_url: '/settings' } })
+      throw redirect({ to: "/login", search: { return_url: "/settings" } });
     }
   },
   loader: async () => {
-    return getSettingsDataFn()
+    return getSettingsDataFn();
   },
   head: () => ({
-    meta: [{ title: 'Settings — Gitly' }],
+    meta: [{ title: "Settings — Gitly" }],
   }),
   component: SettingsPage,
-})
+});
 
 function SettingsPage() {
-  const { currentUser } = Route.useRouteContext()
-  const { tab: initialTab } = Route.useSearch()
-  const initialData = Route.useLoaderData()
-  const router = useRouter()
+  const { currentUser } = Route.useRouteContext();
+  const { tab: initialTab } = Route.useSearch();
+  const initialData = Route.useLoaderData();
+  const router = useRouter();
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? 'profile')
+  const [activeTab, setActiveTab] = useState<SettingsTab>(
+    initialTab ?? "profile",
+  );
 
   // Profile state
-  const [displayName, setDisplayName] = useState(currentUser?.display_name ?? '')
-  const [profileSaving, setProfileSaving] = useState(false)
-  const [profileStatus, setProfileStatus] = useState<{ type: 'ok' | 'error'; message: string } | null>(null)
+  const [displayName, setDisplayName] = useState(
+    currentUser?.display_name ?? "",
+  );
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileStatus, setProfileStatus] = useState<{
+    type: "ok" | "error";
+    message: string;
+  } | null>(null);
 
   // Password state
-  const [currentPassword, setCurrentPassword] = useState('')
-  const [newPassword, setNewPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
-  const [passwordSaving, setPasswordSaving] = useState(false)
-  const [passwordStatus, setPasswordStatus] = useState<{ type: 'ok' | 'error'; message: string } | null>(null)
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordStatus, setPasswordStatus] = useState<{
+    type: "ok" | "error";
+    message: string;
+  } | null>(null);
 
   // SSH keys state
-  const [sshKeys, setSshKeys] = useState<SSHKey[]>(initialData.keys)
-  const [keyTitle, setKeyTitle] = useState('')
-  const [keyBody, setKeyBody] = useState('')
-  const [keySubmitting, setKeySubmitting] = useState(false)
-  const [keyError, setKeyError] = useState<string | null>(null)
-  const [deletingKeyId, setDeletingKeyId] = useState<number | null>(null)
+  const [sshKeys, setSshKeys] = useState<SSHKey[]>(initialData.keys);
+  const [keyTitle, setKeyTitle] = useState("");
+  const [keyBody, setKeyBody] = useState("");
+  const [keySubmitting, setKeySubmitting] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [deletingKeyId, setDeletingKeyId] = useState<number | null>(null);
 
   // Access tokens state
-  const [tokens, setTokens] = useState<PersonalAccessToken[]>(initialData.tokens)
-  const [tokenName, setTokenName] = useState('')
-  const [scopeRead, setScopeRead] = useState(true)
-  const [scopeWrite, setScopeWrite] = useState(false)
-  const [expiryDays, setExpiryDays] = useState<string>('90')
-  const [tokenSubmitting, setTokenSubmitting] = useState(false)
-  const [tokenError, setTokenError] = useState<string | null>(null)
-  const [revokingTokenId, setRevokingTokenId] = useState<number | null>(null)
+  const [tokens, setTokens] = useState<PersonalAccessToken[]>(
+    initialData.tokens,
+  );
+  const [tokenName, setTokenName] = useState("");
+  const [scopeRead, setScopeRead] = useState(true);
+  const [scopeWrite, setScopeWrite] = useState(false);
+  const [expiryDays, setExpiryDays] = useState<string>("90");
+  const [tokenSubmitting, setTokenSubmitting] = useState(false);
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const [revokingTokenId, setRevokingTokenId] = useState<number | null>(null);
   const [createdPlaintextToken, setCreatedPlaintextToken] = useState<{
-    name: string
-    value: string
-  } | null>(null)
-  const [copiedToken, setCopiedToken] = useState(false)
+    name: string;
+    value: string;
+  } | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
 
   if (!currentUser) {
-    return null
+    return null;
   }
 
   const handleSaveProfile = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (profileSaving) return
+    event.preventDefault();
+    if (profileSaving) return;
 
-    const trimmed = displayName.trim()
+    const trimmed = displayName.trim();
     if (!trimmed) {
-      setProfileStatus({ type: 'error', message: 'Display name cannot be empty.' })
-      return
+      setProfileStatus({
+        type: "error",
+        message: "Display name cannot be empty.",
+      });
+      return;
     }
 
-    setProfileSaving(true)
-    setProfileStatus(null)
+    setProfileSaving(true);
+    setProfileStatus(null);
 
     try {
-      await api.user.updateProfile({ display_name: trimmed })
-      await router.invalidate()
-      setProfileStatus({ type: 'ok', message: 'Profile updated.' })
+      await api.user.updateProfile({ display_name: trimmed });
+      await router.invalidate();
+      setProfileStatus({ type: "ok", message: "Profile updated." });
     } catch (err) {
       setProfileStatus({
-        type: 'error',
-        message: err instanceof ApiError ? err.message : 'Failed to update profile.',
-      })
+        type: "error",
+        message:
+          err instanceof ApiError ? err.message : "Failed to update profile.",
+      });
     } finally {
-      setProfileSaving(false)
+      setProfileSaving(false);
     }
-  }
+  };
 
   const handleChangePassword = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (passwordSaving) return
+    event.preventDefault();
+    if (passwordSaving) return;
 
     if (newPassword.length < 8) {
-      setPasswordStatus({ type: 'error', message: 'New password must be at least 8 characters long.' })
-      return
+      setPasswordStatus({
+        type: "error",
+        message: "New password must be at least 8 characters long.",
+      });
+      return;
     }
     if (newPassword !== confirmPassword) {
-      setPasswordStatus({ type: 'error', message: 'New passwords do not match.' })
-      return
+      setPasswordStatus({
+        type: "error",
+        message: "New passwords do not match.",
+      });
+      return;
     }
 
-    setPasswordSaving(true)
-    setPasswordStatus(null)
+    setPasswordSaving(true);
+    setPasswordStatus(null);
 
     try {
       await api.auth.changePassword({
         current_password: currentPassword,
         new_password: newPassword,
-      })
-      setCurrentPassword('')
-      setNewPassword('')
-      setConfirmPassword('')
-      setPasswordStatus({ type: 'ok', message: 'Password updated successfully.' })
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordStatus({
+        type: "ok",
+        message: "Password updated successfully.",
+      });
     } catch (err) {
       setPasswordStatus({
-        type: 'error',
-        message: err instanceof ApiError ? err.message : 'Failed to update password.',
-      })
+        type: "error",
+        message:
+          err instanceof ApiError ? err.message : "Failed to update password.",
+      });
     } finally {
-      setPasswordSaving(false)
+      setPasswordSaving(false);
     }
-  }
+  };
 
   const handleAddSSHKey = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (keySubmitting) return
+    event.preventDefault();
+    if (keySubmitting) return;
 
-    const title = keyTitle.trim()
-    const publicKey = keyBody.trim()
+    const title = keyTitle.trim();
+    const publicKey = keyBody.trim();
     if (!title || !publicKey) {
-      setKeyError('Title and SSH public key are required.')
-      return
+      setKeyError("Title and SSH public key are required.");
+      return;
     }
 
-    setKeySubmitting(true)
-    setKeyError(null)
+    setKeySubmitting(true);
+    setKeyError(null);
 
     try {
-      const res = await api.user.addSSHKey({ title, public_key: publicKey })
-      setSshKeys((prev) => [res.key, ...prev])
-      setKeyTitle('')
-      setKeyBody('')
+      const res = await api.user.addSSHKey({ title, public_key: publicKey });
+      setSshKeys((prev) => [res.key, ...prev]);
+      setKeyTitle("");
+      setKeyBody("");
     } catch (err) {
-      setKeyError(err instanceof ApiError ? err.message : 'Failed to add SSH key.')
+      setKeyError(
+        err instanceof ApiError ? err.message : "Failed to add SSH key.",
+      );
     } finally {
-      setKeySubmitting(false)
+      setKeySubmitting(false);
     }
-  }
+  };
 
   const handleDeleteSSHKey = async (id: number) => {
-    if (deletingKeyId !== null) return
-    setDeletingKeyId(id)
-    setKeyError(null)
+    if (deletingKeyId !== null) return;
+    setDeletingKeyId(id);
+    setKeyError(null);
     try {
-      await api.user.deleteSSHKey(id)
-      setSshKeys((prev) => prev.filter((k) => k.id !== id))
+      await api.user.deleteSSHKey(id);
+      setSshKeys((prev) => prev.filter((k) => k.id !== id));
     } catch (err) {
-      setKeyError(err instanceof ApiError ? err.message : 'Failed to delete SSH key.')
+      setKeyError(
+        err instanceof ApiError ? err.message : "Failed to delete SSH key.",
+      );
     } finally {
-      setDeletingKeyId(null)
+      setDeletingKeyId(null);
     }
-  }
+  };
 
   const handleCreateToken = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (tokenSubmitting) return
+    event.preventDefault();
+    if (tokenSubmitting) return;
 
-    const name = tokenName.trim()
-    const scopes: string[] = []
-    if (scopeRead) scopes.push('repo:read')
-    if (scopeWrite) scopes.push('repo:write')
+    const name = tokenName.trim();
+    const scopes: string[] = [];
+    if (scopeRead) scopes.push("repo:read");
+    if (scopeWrite) scopes.push("repo:write");
 
     if (!name) {
-      setTokenError('Token name is required.')
-      return
+      setTokenError("Token name is required.");
+      return;
     }
     if (scopes.length === 0) {
-      setTokenError('Select at least one scope.')
-      return
+      setTokenError("Select at least one scope.");
+      return;
     }
 
-    const parsedExpiry = expiryDays === 'never' ? undefined : Number(expiryDays)
-    if (parsedExpiry !== undefined && (!Number.isFinite(parsedExpiry) || parsedExpiry <= 0)) {
-      setTokenError('Expiration must be a positive number of days.')
-      return
+    const parsedExpiry =
+      expiryDays === "never" ? undefined : Number(expiryDays);
+    if (
+      parsedExpiry !== undefined &&
+      (!Number.isFinite(parsedExpiry) || parsedExpiry <= 0)
+    ) {
+      setTokenError("Expiration must be a positive number of days.");
+      return;
     }
 
-    setTokenSubmitting(true)
-    setTokenError(null)
+    setTokenSubmitting(true);
+    setTokenError(null);
 
     try {
       const res = await api.user.createToken({
         name,
         scopes,
-        ...(parsedExpiry !== undefined ? { expires_in_days: parsedExpiry } : {}),
-      })
-      setTokens((prev) => [res.token, ...prev])
-      setCreatedPlaintextToken({ name: res.token.name, value: res.plaintext_token })
-      setCopiedToken(false)
-      setTokenName('')
+        ...(parsedExpiry !== undefined
+          ? { expires_in_days: parsedExpiry }
+          : {}),
+      });
+      setTokens((prev) => [res.token, ...prev]);
+      setCreatedPlaintextToken({
+        name: res.token.name,
+        value: res.plaintext_token,
+      });
+      setCopiedToken(false);
+      setTokenName("");
     } catch (err) {
-      setTokenError(err instanceof ApiError ? err.message : 'Failed to create access token.')
+      setTokenError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to create access token.",
+      );
     } finally {
-      setTokenSubmitting(false)
+      setTokenSubmitting(false);
     }
-  }
+  };
 
   const handleRevokeToken = async (id: number) => {
-    if (revokingTokenId !== null) return
-    setRevokingTokenId(id)
-    setTokenError(null)
+    if (revokingTokenId !== null) return;
+    setRevokingTokenId(id);
+    setTokenError(null);
     try {
-      await api.user.deleteToken(id)
-      setTokens((prev) => prev.filter((t) => t.id !== id))
+      await api.user.deleteToken(id);
+      setTokens((prev) => prev.filter((t) => t.id !== id));
     } catch (err) {
-      setTokenError(err instanceof ApiError ? err.message : 'Failed to revoke access token.')
+      setTokenError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to revoke access token.",
+      );
     } finally {
-      setRevokingTokenId(null)
+      setRevokingTokenId(null);
     }
-  }
+  };
 
   const handleCopyPlaintextToken = async (value: string) => {
     try {
-      await navigator.clipboard.writeText(value)
-      setCopiedToken(true)
-      window.setTimeout(() => setCopiedToken(false), 2000)
+      await navigator.clipboard.writeText(value);
+      setCopiedToken(true);
+      window.setTimeout(() => setCopiedToken(false), 2000);
     } catch {
       // Ignore clipboard failures
     }
-  }
+  };
 
   return (
     <PageContainer>
       <div className="mb-5 flex items-center gap-3">
-        <Avatar username={currentUser.username} name={currentUser.display_name} size="lg" />
+        <Avatar
+          username={currentUser.username}
+          name={currentUser.display_name}
+          size="lg"
+        />
         <div className="min-w-0">
           <h1 className="text-lg font-semibold tracking-tight text-foreground-default">
             Account settings
           </h1>
           <p className="text-xs text-foreground-muted">
             <span className="font-mono">@{currentUser.username}</span>
-            {currentUser.email ? ` · ${currentUser.email}` : ''}
+            {currentUser.email ? ` · ${currentUser.email}` : ""}
           </p>
         </div>
       </div>
 
-      <div className="tngl-folder-tabs" role="tablist" aria-label="Settings sections">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'profile'}
-          onClick={() => setActiveTab('profile')}
-          className={[
-            'tngl-folder-tab',
-            activeTab === 'profile' ? 'tngl-folder-tab-active' : '',
-          ]
-            .filter(Boolean)
-            .join(' ')}
+      <FolderTabs label="Settings sections">
+        <FolderTab
+          active={activeTab === "profile"}
+          onClick={() => setActiveTab("profile")}
+          icon={UserIcon}
         >
-          <UserIcon className="size-3.5" />
-          <span>Profile &amp; Password</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'security'}
-          onClick={() => setActiveTab('security')}
-          className={[
-            'tngl-folder-tab',
-            activeTab === 'security' ? 'tngl-folder-tab-active' : '',
-          ]
-            .filter(Boolean)
-            .join(' ')}
+          Profile &amp; Password
+        </FolderTab>
+        <FolderTab
+          active={activeTab === "security"}
+          onClick={() => setActiveTab("security")}
+          icon={ShieldCheck}
         >
-          <ShieldCheck className="size-3.5" />
-          <span>Two-factor</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'ssh-keys'}
-          onClick={() => setActiveTab('ssh-keys')}
-          className={[
-            'tngl-folder-tab',
-            activeTab === 'ssh-keys' ? 'tngl-folder-tab-active' : '',
-          ]
-            .filter(Boolean)
-            .join(' ')}
+          Two-factor
+        </FolderTab>
+        <FolderTab
+          active={activeTab === "ssh-keys"}
+          onClick={() => setActiveTab("ssh-keys")}
+          icon={Key}
+          count={sshKeys.length}
         >
-          <Key className="size-3.5" />
-          <span>SSH Keys</span>
-          <span className="rounded-full bg-background-inset px-1.5 text-[11px] font-mono text-foreground-muted">
-            {sshKeys.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'tokens'}
-          onClick={() => setActiveTab('tokens')}
-          className={[
-            'tngl-folder-tab',
-            activeTab === 'tokens' ? 'tngl-folder-tab-active' : '',
-          ]
-            .filter(Boolean)
-            .join(' ')}
+          SSH Keys
+        </FolderTab>
+        <FolderTab
+          active={activeTab === "tokens"}
+          onClick={() => setActiveTab("tokens")}
+          icon={KeyRound}
+          count={tokens.length}
         >
-          <KeyRound className="size-3.5" />
-          <span>Access Tokens</span>
-          <span className="rounded-full bg-background-inset px-1.5 text-[11px] font-mono text-foreground-muted">
-            {tokens.length}
-          </span>
-        </button>
-      </div>
+          Access Tokens
+        </FolderTab>
+      </FolderTabs>
 
       <div className="tngl-card">
-        {activeTab === 'profile' ? (
+        {activeTab === "profile" ? (
           <div className="divide-y divide-border-default">
             <section className="p-5 sm:p-6">
-              <h2 className="text-sm font-semibold text-foreground-default">Profile</h2>
+              <h2 className="text-sm font-semibold text-foreground-default">
+                Profile
+              </h2>
               <p className="mt-0.5 text-xs text-foreground-muted">
-                Update how your name appears across repositories, commits, and discussions.
+                Update how your name appears across repositories, commits, and
+                discussions.
               </p>
 
-              <form onSubmit={handleSaveProfile} className="mt-4 max-w-md space-y-3.5">
+              <form
+                onSubmit={handleSaveProfile}
+                className="mt-4 max-w-md space-y-3.5"
+              >
                 {profileStatus ? (
                   <div
                     role="status"
                     className={[
-                      'flex items-center gap-2 rounded-md border px-3 py-2 text-xs',
-                      profileStatus.type === 'ok'
-                        ? 'border-foreground-success/25 bg-background-success-subtle text-foreground-success'
-                        : 'border-foreground-danger/25 bg-background-danger-subtle text-foreground-danger',
-                    ].join(' ')}
+                      "flex items-center gap-2 rounded-md border px-3 py-2 text-xs",
+                      profileStatus.type === "ok"
+                        ? "border-foreground-success/25 bg-background-success-subtle text-foreground-success"
+                        : "border-foreground-danger/25 bg-background-danger-subtle text-foreground-danger",
+                    ].join(" ")}
                   >
-                    {profileStatus.type === 'ok' ? (
+                    {profileStatus.type === "ok" ? (
                       <CheckCircle2 className="size-3.5 shrink-0" />
                     ) : (
                       <AlertCircle className="size-3.5 shrink-0" />
@@ -420,31 +445,41 @@ function SettingsPage() {
                 </div>
 
                 <div>
-                  <Button type="submit" variant="primary" size="md" disabled={profileSaving}>
-                    {profileSaving ? 'Saving…' : 'Save profile'}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    disabled={profileSaving}
+                  >
+                    {profileSaving ? "Saving…" : "Save profile"}
                   </Button>
                 </div>
               </form>
             </section>
 
             <section className="p-5 sm:p-6">
-              <h2 className="text-sm font-semibold text-foreground-default">Change password</h2>
+              <h2 className="text-sm font-semibold text-foreground-default">
+                Change password
+              </h2>
               <p className="mt-0.5 text-xs text-foreground-muted">
                 Use a strong password of at least 8 characters.
               </p>
 
-              <form onSubmit={handleChangePassword} className="mt-4 max-w-md space-y-3.5">
+              <form
+                onSubmit={handleChangePassword}
+                className="mt-4 max-w-md space-y-3.5"
+              >
                 {passwordStatus ? (
                   <div
                     role="status"
                     className={[
-                      'flex items-center gap-2 rounded-md border px-3 py-2 text-xs',
-                      passwordStatus.type === 'ok'
-                        ? 'border-foreground-success/25 bg-background-success-subtle text-foreground-success'
-                        : 'border-foreground-danger/25 bg-background-danger-subtle text-foreground-danger',
-                    ].join(' ')}
+                      "flex items-center gap-2 rounded-md border px-3 py-2 text-xs",
+                      passwordStatus.type === "ok"
+                        ? "border-foreground-success/25 bg-background-success-subtle text-foreground-success"
+                        : "border-foreground-danger/25 bg-background-danger-subtle text-foreground-danger",
+                    ].join(" ")}
                   >
-                    {passwordStatus.type === 'ok' ? (
+                    {passwordStatus.type === "ok" ? (
                       <CheckCircle2 className="size-3.5 shrink-0" />
                     ) : (
                       <AlertCircle className="size-3.5 shrink-0" />
@@ -511,8 +546,13 @@ function SettingsPage() {
                 </div>
 
                 <div>
-                  <Button type="submit" variant="default" size="md" disabled={passwordSaving}>
-                    {passwordSaving ? 'Updating…' : 'Update password'}
+                  <Button
+                    type="submit"
+                    variant="default"
+                    size="md"
+                    disabled={passwordSaving}
+                  >
+                    {passwordSaving ? "Updating…" : "Update password"}
                   </Button>
                 </div>
               </form>
@@ -520,14 +560,16 @@ function SettingsPage() {
           </div>
         ) : null}
 
-        {activeTab === 'security' ? <TwoFactorSection /> : null}
+        {activeTab === "security" ? <TwoFactorSection /> : null}
 
-        {activeTab === 'ssh-keys' ? (
+        {activeTab === "ssh-keys" ? (
           <div className="divide-y divide-border-default">
             <section className="p-5 sm:p-6">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-semibold text-foreground-default">SSH keys</h2>
+                  <h2 className="text-sm font-semibold text-foreground-default">
+                    SSH keys
+                  </h2>
                   <p className="mt-0.5 text-xs text-foreground-muted">
                     Authenticate Git operations over SSH using your public keys.
                   </p>
@@ -546,7 +588,8 @@ function SettingsPage() {
 
               {sshKeys.length === 0 ? (
                 <div className="mt-4 rounded-md border border-dashed border-border-default bg-background-subtle/50 px-4 py-7 text-center text-xs text-foreground-muted">
-                  No SSH keys added yet. Add a key below to push and pull over SSH.
+                  No SSH keys added yet. Add a key below to push and pull over
+                  SSH.
                 </div>
               ) : (
                 <ul className="mt-4 divide-y divide-border-subtle rounded-md border border-border-default">
@@ -570,8 +613,11 @@ function SettingsPage() {
                             Added <RelativeTime date={key.created_at} />
                           </span>
                           <span>
-                            Last used{' '}
-                            <RelativeTime date={key.last_used_at} fallback="never" />
+                            Last used{" "}
+                            <RelativeTime
+                              date={key.last_used_at}
+                              fallback="never"
+                            />
                           </span>
                         </div>
                       </div>
@@ -584,7 +630,9 @@ function SettingsPage() {
                         className="text-foreground-danger hover:bg-background-danger-subtle hover:text-foreground-danger"
                       >
                         <Trash2 className="size-3.5" />
-                        <span>{deletingKeyId === key.id ? 'Removing…' : 'Delete'}</span>
+                        <span>
+                          {deletingKeyId === key.id ? "Removing…" : "Delete"}
+                        </span>
                       </Button>
                     </li>
                   ))}
@@ -593,8 +641,13 @@ function SettingsPage() {
             </section>
 
             <section className="p-5 sm:p-6">
-              <h3 className="text-sm font-semibold text-foreground-default">Add SSH key</h3>
-              <form onSubmit={handleAddSSHKey} className="mt-3.5 max-w-xl space-y-3.5">
+              <h3 className="text-sm font-semibold text-foreground-default">
+                Add SSH key
+              </h3>
+              <form
+                onSubmit={handleAddSSHKey}
+                className="mt-3.5 max-w-xl space-y-3.5"
+              >
                 <div>
                   <label
                     htmlFor="ssh-key-title"
@@ -632,9 +685,14 @@ function SettingsPage() {
                 </div>
 
                 <div>
-                  <Button type="submit" variant="primary" size="md" disabled={keySubmitting}>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    disabled={keySubmitting}
+                  >
                     <Plus className="size-3.5" />
-                    <span>{keySubmitting ? 'Adding key…' : 'Add SSH key'}</span>
+                    <span>{keySubmitting ? "Adding key…" : "Add SSH key"}</span>
                   </Button>
                 </div>
               </form>
@@ -642,14 +700,15 @@ function SettingsPage() {
           </div>
         ) : null}
 
-        {activeTab === 'tokens' ? (
+        {activeTab === "tokens" ? (
           <div className="divide-y divide-border-default">
             <section className="p-5 sm:p-6">
               <h2 className="text-sm font-semibold text-foreground-default">
                 Personal access tokens
               </h2>
               <p className="mt-0.5 text-xs text-foreground-muted">
-                Use personal access tokens instead of your password for HTTPS Git operations and API requests.
+                Use personal access tokens instead of your password for HTTPS
+                Git operations and API requests.
               </p>
 
               {createdPlaintextToken ? (
@@ -660,7 +719,8 @@ function SettingsPage() {
                         New token created: {createdPlaintextToken.name}
                       </div>
                       <p className="mt-0.5 text-xs text-foreground-muted">
-                        Copy this token now — for security, it will not be displayed again.
+                        Copy this token now — for security, it will not be
+                        displayed again.
                       </p>
                       <div className="mt-2.5 flex flex-wrap items-center gap-2">
                         <code className="block max-w-full overflow-x-auto rounded border border-border-default bg-background-default px-2.5 py-1.5 font-mono text-xs text-foreground-default select-all">
@@ -669,7 +729,11 @@ function SettingsPage() {
                         <Button
                           size="sm"
                           variant="default"
-                          onClick={() => handleCopyPlaintextToken(createdPlaintextToken.value)}
+                          onClick={() =>
+                            handleCopyPlaintextToken(
+                              createdPlaintextToken.value,
+                            )
+                          }
                         >
                           {copiedToken ? (
                             <>
@@ -727,7 +791,11 @@ function SettingsPage() {
                             {token.token_prefix}…
                           </code>
                           {token.scopes.map((scope) => (
-                            <Badge key={scope} variant="default" className="font-mono">
+                            <Badge
+                              key={scope}
+                              variant="default"
+                              className="font-mono"
+                            >
                               {scope}
                             </Badge>
                           ))}
@@ -742,12 +810,15 @@ function SettingsPage() {
                                 Expires <RelativeTime date={token.expires_at} />
                               </>
                             ) : (
-                              'No expiration'
+                              "No expiration"
                             )}
                           </span>
                           <span>
-                            Last used{' '}
-                            <RelativeTime date={token.last_used_at} fallback="never" />
+                            Last used{" "}
+                            <RelativeTime
+                              date={token.last_used_at}
+                              fallback="never"
+                            />
                           </span>
                         </div>
                       </div>
@@ -760,7 +831,11 @@ function SettingsPage() {
                         className="text-foreground-danger hover:bg-background-danger-subtle hover:text-foreground-danger"
                       >
                         <Trash2 className="size-3.5" />
-                        <span>{revokingTokenId === token.id ? 'Revoking…' : 'Revoke'}</span>
+                        <span>
+                          {revokingTokenId === token.id
+                            ? "Revoking…"
+                            : "Revoke"}
+                        </span>
                       </Button>
                     </li>
                   ))}
@@ -772,7 +847,10 @@ function SettingsPage() {
               <h3 className="text-sm font-semibold text-foreground-default">
                 Generate new token
               </h3>
-              <form onSubmit={handleCreateToken} className="mt-3.5 max-w-xl space-y-4">
+              <form
+                onSubmit={handleCreateToken}
+                className="mt-3.5 max-w-xl space-y-4"
+              >
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label
@@ -831,7 +909,8 @@ function SettingsPage() {
                           repo:read
                         </div>
                         <div className="text-[11px] text-foreground-muted">
-                          Clone repositories, browse code, and read issues and pull requests.
+                          Clone repositories, browse code, and read issues and
+                          pull requests.
                         </div>
                       </div>
                     </label>
@@ -841,8 +920,8 @@ function SettingsPage() {
                         type="checkbox"
                         checked={scopeWrite}
                         onChange={(e) => {
-                          setScopeWrite(e.target.checked)
-                          if (e.target.checked) setScopeRead(true)
+                          setScopeWrite(e.target.checked);
+                          if (e.target.checked) setScopeRead(true);
                         }}
                         className="mt-0.5 accent-[var(--color-background-info-emphasis)]"
                       />
@@ -851,7 +930,8 @@ function SettingsPage() {
                           repo:write
                         </div>
                         <div className="text-[11px] text-foreground-muted">
-                          Push commits, create repositories, and manage issues and pull requests.
+                          Push commits, create repositories, and manage issues
+                          and pull requests.
                         </div>
                       </div>
                     </label>
@@ -859,9 +939,16 @@ function SettingsPage() {
                 </div>
 
                 <div>
-                  <Button type="submit" variant="primary" size="md" disabled={tokenSubmitting}>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    disabled={tokenSubmitting}
+                  >
                     <Plus className="size-3.5" />
-                    <span>{tokenSubmitting ? 'Generating…' : 'Generate token'}</span>
+                    <span>
+                      {tokenSubmitting ? "Generating…" : "Generate token"}
+                    </span>
                   </Button>
                 </div>
               </form>
@@ -870,5 +957,5 @@ function SettingsPage() {
         ) : null}
       </div>
     </PageContainer>
-  )
+  );
 }

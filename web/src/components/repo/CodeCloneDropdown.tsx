@@ -1,14 +1,21 @@
-import { useState } from 'react'
-import { Check, ChevronDown, Code2, Copy, Download, Terminal } from 'lucide-react'
-import { Dropdown } from '~/components/ui'
-import { api } from '~/lib/api'
+import { useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  Code2,
+  Copy,
+  Download,
+  Terminal,
+} from "lucide-react";
+import { Dropdown } from "~/components/ui";
+import { api } from "~/lib/api";
 
 export interface CodeCloneDropdownProps {
-  owner: string
-  repo: string
-  activeRef: string
-  cloneHttpsUrl: string
-  cloneSshUrl: string
+  owner: string;
+  repo: string;
+  activeRef: string;
+  cloneHttpsUrl: string;
+  cloneSshUrl: string;
 }
 
 export function CodeCloneDropdown({
@@ -18,20 +25,23 @@ export function CodeCloneDropdown({
   cloneHttpsUrl,
   cloneSshUrl,
 }: CodeCloneDropdownProps) {
-  const [copiedField, setCopiedField] = useState<'https' | 'ssh' | null>(null)
+  const [copiedField, setCopiedField] = useState<"https" | "ssh" | null>(null);
 
-  const handleCopy = async (value: string, field: 'https' | 'ssh') => {
+  const handleCopy = async (value: string, field: "https" | "ssh") => {
     try {
-      await navigator.clipboard.writeText(value)
-      setCopiedField(field)
-      window.setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 1600)
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      window.setTimeout(
+        () => setCopiedField((prev) => (prev === field ? null : prev)),
+        1600,
+      );
     } catch {
       // Clipboard unavailable
     }
-  }
+  };
 
-  const tarUrl = api.git.archiveUrl(owner, repo, activeRef || 'HEAD', 'tar.gz')
-  const zipUrl = api.git.archiveUrl(owner, repo, activeRef || 'HEAD', 'zip')
+  const tarUrl = api.git.archiveUrl(owner, repo, activeRef || "HEAD", "tar.gz");
+  const zipUrl = api.git.archiveUrl(owner, repo, activeRef || "HEAD", "zip");
 
   return (
     <Dropdown
@@ -48,7 +58,10 @@ export function CodeCloneDropdown({
         </button>
       }
     >
-      <div onClick={(e) => e.stopPropagation()} className="divide-y divide-border-default">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="divide-y divide-border-default"
+      >
         <div className="p-3 space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground-default">
             <Terminal className="size-3.5 text-foreground-muted" />
@@ -69,11 +82,11 @@ export function CodeCloneDropdown({
               />
               <button
                 type="button"
-                onClick={() => void handleCopy(cloneHttpsUrl, 'https')}
+                onClick={() => void handleCopy(cloneHttpsUrl, "https")}
                 title="Copy HTTPS URL"
                 className="inline-flex h-7 items-center justify-center border-l border-border-default bg-background-default px-2 text-foreground-muted hover:bg-background-inset hover:text-foreground-default cursor-pointer"
               >
-                {copiedField === 'https' ? (
+                {copiedField === "https" ? (
                   <Check className="size-3.5 text-foreground-success" />
                 ) : (
                   <Copy className="size-3.5" />
@@ -97,11 +110,11 @@ export function CodeCloneDropdown({
                 />
                 <button
                   type="button"
-                  onClick={() => void handleCopy(cloneSshUrl, 'ssh')}
+                  onClick={() => void handleCopy(cloneSshUrl, "ssh")}
                   title="Copy SSH URL"
                   className="inline-flex h-7 items-center justify-center border-l border-border-default bg-background-default px-2 text-foreground-muted hover:bg-background-inset hover:text-foreground-default cursor-pointer"
                 >
-                  {copiedField === 'ssh' ? (
+                  {copiedField === "ssh" ? (
                     <Check className="size-3.5 text-foreground-success" />
                   ) : (
                     <Copy className="size-3.5" />
@@ -114,7 +127,7 @@ export function CodeCloneDropdown({
 
         <div className="bg-background-subtle p-1.5">
           <div className="px-2 py-1 text-[11px] font-medium text-foreground-subtle">
-            Download snapshot ({activeRef || 'HEAD'})
+            Download snapshot ({activeRef || "HEAD"})
           </div>
           <a
             href={tarUrl}
@@ -133,5 +146,5 @@ export function CodeCloneDropdown({
         </div>
       </div>
     </Dropdown>
-  )
+  );
 }

@@ -1,1 +1,1 @@
-export { TwoFactorStep, type TwoFactorStepProps } from './TwoFactorStep'
+export { TwoFactorStep, type TwoFactorStepProps } from "./TwoFactorStep";

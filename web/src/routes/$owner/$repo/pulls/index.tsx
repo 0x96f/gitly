@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRight,
   CheckCircle2,
@@ -8,7 +8,7 @@ import {
   GitPullRequestClosed,
   MessageSquare,
   RotateCcw,
-} from 'lucide-react'
+} from "lucide-react";
 import {
   AppLink,
   loadPullsListFn,
@@ -16,38 +16,38 @@ import {
   PaginationBar,
   QueryFilterBar,
   toggleLabelInQuery,
-} from '~/components/issues-prs'
+} from "~/components/issues-prs";
 import {
   Avatar,
   Badge,
   Button,
   LabelChip,
   RelativeTime,
-} from '~/components/ui'
-import type { PullRequest } from '~/lib/types'
+} from "~/components/ui";
+import type { PullRequest } from "~/lib/types";
 
 interface PullsSearch {
-  q?: string
-  page?: number
+  q?: string;
+  page?: number;
 }
 
-export const Route = createFileRoute('/$owner/$repo/pulls/')({
+export const Route = createFileRoute("/$owner/$repo/pulls/")({
   validateSearch: (search: Record<string, unknown>): PullsSearch => {
-    const q = typeof search.q === 'string' ? search.q : undefined
+    const q = typeof search.q === "string" ? search.q : undefined;
     const rawPage =
-      typeof search.page === 'number'
+      typeof search.page === "number"
         ? search.page
-        : typeof search.page === 'string'
+        : typeof search.page === "string"
           ? Number.parseInt(search.page, 10)
-          : undefined
+          : undefined;
     const page =
       rawPage !== undefined && Number.isFinite(rawPage) && rawPage > 1
         ? rawPage
-        : undefined
-    return { q, page }
+        : undefined;
+    return { q, page };
   },
   loaderDeps: ({ search }) => ({
-    q: search.q ?? 'is:open',
+    q: search.q ?? "is:open",
     page: search.page ?? 1,
   }),
   loader: async ({ params, deps }) => {
@@ -58,47 +58,47 @@ export const Route = createFileRoute('/$owner/$repo/pulls/')({
         q: deps.q,
         page: deps.page,
       },
-    })
+    });
   },
   head: ({ params }) => ({
     meta: [{ title: `Pull Requests · ${params.owner}/${params.repo} — Gitly` }],
   }),
   component: PullsListPage,
-})
+});
 
-function PullStateBadge({ state }: { state: PullRequest['state'] }) {
-  if (state === 'merged') {
+function PullStateBadge({ state }: { state: PullRequest["state"] }) {
+  if (state === "merged") {
     return (
       <Badge variant="merged">
         <GitMerge className="size-3" />
         Merged
       </Badge>
-    )
+    );
   }
-  if (state === 'closed') {
+  if (state === "closed") {
     return (
       <Badge variant="closed">
         <GitPullRequestClosed className="size-3" />
         Closed
       </Badge>
-    )
+    );
   }
   return (
     <Badge variant="open">
       <GitPullRequest className="size-3" />
       Open
     </Badge>
-  )
+  );
 }
 
 function PullsListPage() {
-  const { owner, repo } = Route.useParams()
-  const search = Route.useSearch()
-  const navigate = useNavigate({ from: Route.fullPath })
-  const { currentUser, repo: repoData, list, labels } = Route.useLoaderData()
+  const { owner, repo } = Route.useParams();
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const { currentUser, repo: repoData, list, labels } = Route.useLoaderData();
 
-  const activeQuery = search.q ?? 'is:open'
-  const currentPage = search.page ?? 1
+  const activeQuery = search.q ?? "is:open";
+  const currentPage = search.page ?? 1;
 
   if (!repoData) {
     return (
@@ -108,7 +108,7 @@ function PullsListPage() {
         backHref="/"
         backLabel="Back to home"
       />
-    )
+    );
   }
 
   const updateQuery = (nextQ: string) => {
@@ -117,8 +117,8 @@ function PullsListPage() {
         q: nextQ,
         page: undefined,
       },
-    })
-  }
+    });
+  };
 
   const updatePage = (nextPage: number) => {
     void navigate({
@@ -126,8 +126,8 @@ function PullsListPage() {
         q: search.q,
         page: nextPage > 1 ? nextPage : undefined,
       },
-    })
-  }
+    });
+  };
 
   return (
     <div className="tngl-card overflow-hidden">
@@ -151,16 +151,16 @@ function PullsListPage() {
             No matching pull requests
           </h3>
           <p className="mx-auto mt-1 max-w-sm text-xs text-foreground-muted">
-            {activeQuery !== 'is:open'
-              ? 'Try adjusting or clearing your search filters to see more pull requests.'
-              : 'There are no open pull requests in this repository yet.'}
+            {activeQuery !== "is:open"
+              ? "Try adjusting or clearing your search filters to see more pull requests."
+              : "There are no open pull requests in this repository yet."}
           </p>
-          {activeQuery !== 'is:open' ? (
+          {activeQuery !== "is:open" ? (
             <div className="mt-4">
               <Button
                 size="sm"
                 variant="default"
-                onClick={() => updateQuery('is:open')}
+                onClick={() => updateQuery("is:open")}
               >
                 <RotateCcw className="size-3.5" />
                 Reset filters
@@ -172,12 +172,13 @@ function PullsListPage() {
         <div className="space-y-2 p-3">
           {list.pulls.map((pull) => {
             const isCrossFork =
-              pull.head_repo_owner !== owner || pull.head_repo_name !== repo
+              pull.head_repo_owner !== owner || pull.head_repo_name !== repo;
             const headDisplay = isCrossFork
               ? `${pull.head_repo_owner}:${pull.head_branch}`
-              : pull.head_branch
-            const approved = pull.reviews_summary?.approved ?? 0
-            const changesRequested = pull.reviews_summary?.changes_requested ?? 0
+              : pull.head_branch;
+            const approved = pull.reviews_summary?.approved ?? 0;
+            const changesRequested =
+              pull.reviews_summary?.changes_requested ?? 0;
 
             return (
               <div
@@ -207,7 +208,7 @@ function PullsListPage() {
                     ) : approved > 0 ? (
                       <Badge variant="open">
                         <CheckCircle2 className="size-3" />
-                        Approved{approved > 1 ? ` (${approved})` : ''}
+                        Approved{approved > 1 ? ` (${approved})` : ""}
                       </Badge>
                     ) : null}
                   </div>
@@ -222,11 +223,13 @@ function PullsListPage() {
                         name={pull.author.display_name}
                         size="xs"
                       />
-                      <span className="font-medium">{pull.author.username}</span>
+                      <span className="font-medium">
+                        {pull.author.username}
+                      </span>
                     </AppLink>
 
                     <span className="text-foreground-subtle">
-                      {pull.state === 'merged' && pull.merged_at ? (
+                      {pull.state === "merged" && pull.merged_at ? (
                         <>
                           merged <RelativeTime date={pull.merged_at} />
                         </>
@@ -273,7 +276,7 @@ function PullsListPage() {
                   {pull.assignees.length > 0 ? (
                     <div
                       className="flex items-center -space-x-1.5"
-                      aria-label={`Assigned to ${pull.assignees.map((u) => u.username).join(', ')}`}
+                      aria-label={`Assigned to ${pull.assignees.map((u) => u.username).join(", ")}`}
                     >
                       {pull.assignees.slice(0, 4).map((assignee) => (
                         <AppLink
@@ -303,7 +306,7 @@ function PullsListPage() {
                   </AppLink>
                 </div>
               </div>
-            )
+            );
           })}
         </div>
       )}
@@ -315,5 +318,5 @@ function PullsListPage() {
         onPageChange={updatePage}
       />
     </div>
-  )
+  );
 }

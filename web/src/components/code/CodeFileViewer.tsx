@@ -1,27 +1,27 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from "react";
 import {
   File as PierreFile,
   type FileContents,
   type SelectedLineRange,
   type SupportedLanguages,
-} from '@pierre/diffs/react'
+} from "@pierre/diffs/react";
 import {
   buildFileOptions,
   DIFFS_CONTAINER_STYLE,
   type ResolvedTheme,
-} from '~/lib/diffs'
+} from "~/lib/diffs";
 
 export interface CodeFileViewerProps {
-  name: string
-  contents: string
-  theme: ResolvedTheme
-  prerenderedHTML?: string
-  selectedLines?: SelectedLineRange | null
-  onLineSelected?: (range: SelectedLineRange | null) => void
-  disableHeader?: boolean
-  wrapLines?: boolean
-  lang?: SupportedLanguages
-  className?: string
+  name: string;
+  contents: string;
+  theme: ResolvedTheme;
+  prerenderedHTML?: string;
+  selectedLines?: SelectedLineRange | null;
+  onLineSelected?: (range: SelectedLineRange | null) => void;
+  disableHeader?: boolean;
+  wrapLines?: boolean;
+  lang?: SupportedLanguages;
+  className?: string;
 }
 
 export function CodeFileViewer({
@@ -34,13 +34,13 @@ export function CodeFileViewer({
   disableHeader = false,
   wrapLines = false,
   lang,
-  className = '',
+  className = "",
 }: CodeFileViewerProps) {
-  const [hydrated, setHydrated] = useState(false)
+  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
-    setHydrated(true)
-  }, [])
+    setHydrated(true);
+  }, []);
 
   const file = useMemo<FileContents>(
     () => ({
@@ -50,20 +50,20 @@ export function CodeFileViewer({
       cacheKey: `${name}:${contents.length}`,
     }),
     [name, contents, lang],
-  )
+  );
 
   const options = useMemo(
     () =>
       buildFileOptions(theme, {
         disableFileHeader: disableHeader,
-        overflow: wrapLines ? 'wrap' : 'scroll',
+        overflow: wrapLines ? "wrap" : "scroll",
         enableLineSelection: Boolean(onLineSelected),
         onLineSelected,
       }),
     [theme, disableHeader, wrapLines, onLineSelected],
-  )
+  );
 
-  const showFallback = !prerenderedHTML && !hydrated
+  const showFallback = !prerenderedHTML && !hydrated;
 
   return (
     <div
@@ -79,7 +79,7 @@ export function CodeFileViewer({
           )}
           <pre
             className="m-0 overflow-x-auto p-3.5 font-mono text-[13px] leading-[21px] text-foreground-default"
-            style={{ whiteSpace: wrapLines ? 'pre-wrap' : 'pre' }}
+            style={{ whiteSpace: wrapLines ? "pre-wrap" : "pre" }}
           >
             <code>{contents}</code>
           </pre>
@@ -95,5 +95,5 @@ export function CodeFileViewer({
         />
       )}
     </div>
-  )
+  );
 }

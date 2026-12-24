@@ -1,27 +1,27 @@
-import { useState } from 'react'
-import { AlertCircle, Pencil, Trash2 } from 'lucide-react'
-import { MarkdownEditor, MarkdownView } from '~/components/markdown'
-import { Avatar, Badge, Button, RelativeTime } from '~/components/ui'
-import { ApiError } from '~/lib/api'
-import type { User } from '~/lib/types'
-import { AppLink } from './AppLink'
+import { useState } from "react";
+import { AlertCircle, Pencil, Trash2 } from "lucide-react";
+import { MarkdownEditor, MarkdownView } from "~/components/markdown";
+import { Avatar, Badge, Button, RelativeTime } from "~/components/ui";
+import { ApiError } from "~/lib/api";
+import type { User } from "~/lib/types";
+import { AppLink } from "./AppLink";
 
 export interface CommentCardProps {
-  author: User
-  body: string
-  createdAt: string
-  updatedAt?: string
-  owner: string
-  repo: string
-  isRepoOwner?: boolean
-  isItemAuthor?: boolean
-  isDescription?: boolean
-  canEdit?: boolean
-  canDelete?: boolean
-  onSave?: (nextBody: string) => Promise<void>
-  onDelete?: () => Promise<void>
-  emptyText?: string
-  id?: string
+  author: User;
+  body: string;
+  createdAt: string;
+  updatedAt?: string;
+  owner: string;
+  repo: string;
+  isRepoOwner?: boolean;
+  isItemAuthor?: boolean;
+  isDescription?: boolean;
+  canEdit?: boolean;
+  canDelete?: boolean;
+  onSave?: (nextBody: string) => Promise<void>;
+  onDelete?: () => Promise<void>;
+  emptyText?: string;
+  id?: string;
 }
 
 export function CommentCard({
@@ -38,76 +38,77 @@ export function CommentCard({
   canDelete = false,
   onSave,
   onDelete,
-  emptyText = 'No description provided.',
+  emptyText = "No description provided.",
   id,
 }: CommentCardProps) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(body)
-  const [saving, setSaving] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(body);
+  const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const wasEdited =
     Boolean(updatedAt) &&
     updatedAt !== createdAt &&
-    Math.abs(new Date(updatedAt!).getTime() - new Date(createdAt).getTime()) > 2000
+    Math.abs(new Date(updatedAt!).getTime() - new Date(createdAt).getTime()) >
+      2000;
 
   const handleStartEdit = () => {
-    setDraft(body)
-    setError(null)
-    setConfirmDelete(false)
-    setEditing(true)
-  }
+    setDraft(body);
+    setError(null);
+    setConfirmDelete(false);
+    setEditing(true);
+  };
 
   const handleCancelEdit = () => {
-    setEditing(false)
-    setDraft(body)
-    setError(null)
-  }
+    setEditing(false);
+    setDraft(body);
+    setError(null);
+  };
 
   const handleSave = async () => {
-    if (!onSave || saving) return
+    if (!onSave || saving) return;
     if (!isDescription && !draft.trim()) {
-      setError('Comment cannot be empty.')
-      return
+      setError("Comment cannot be empty.");
+      return;
     }
-    setSaving(true)
-    setError(null)
+    setSaving(true);
+    setError(null);
     try {
-      await onSave(draft)
-      setEditing(false)
+      await onSave(draft);
+      setEditing(false);
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to save changes',
-      )
+            : "Failed to save changes",
+      );
     } finally {
-      setSaving(false)
+      setSaving(false);
     }
-  }
+  };
 
   const handleDelete = async () => {
-    if (!onDelete || deleting) return
-    setDeleting(true)
-    setError(null)
+    if (!onDelete || deleting) return;
+    setDeleting(true);
+    setError(null);
     try {
-      await onDelete()
+      await onDelete();
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to delete comment',
-      )
-      setDeleting(false)
-      setConfirmDelete(false)
+            : "Failed to delete comment",
+      );
+      setDeleting(false);
+      setConfirmDelete(false);
     }
-  }
+  };
 
   return (
     <article id={id} className="tngl-card overflow-hidden">
@@ -140,9 +141,9 @@ export function CommentCard({
             </Badge>
           ) : null}
           <span className="text-foreground-subtle">
-            {isDescription ? 'opened ' : 'commented '}
+            {isDescription ? "opened " : "commented "}
             <RelativeTime date={createdAt} />
-            {wasEdited ? ' · edited' : ''}
+            {wasEdited ? " · edited" : ""}
           </span>
         </div>
 
@@ -159,7 +160,7 @@ export function CommentCard({
                   disabled={deleting}
                   onClick={() => void handleDelete()}
                 >
-                  {deleting ? 'Deleting…' : 'Confirm'}
+                  {deleting ? "Deleting…" : "Confirm"}
                 </Button>
                 <Button
                   size="xs"
@@ -235,7 +236,7 @@ export function CommentCard({
                 disabled={saving || (!isDescription && !draft.trim())}
                 onClick={() => void handleSave()}
               >
-                {saving ? 'Saving…' : 'Save changes'}
+                {saving ? "Saving…" : "Save changes"}
               </Button>
             </div>
           </div>
@@ -252,5 +253,5 @@ export function CommentCard({
         )}
       </div>
     </article>
-  )
+  );
 }

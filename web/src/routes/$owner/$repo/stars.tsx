@@ -1,19 +1,19 @@
-import { createFileRoute, Link } from '@tanstack/react-router'
-import { Star } from 'lucide-react'
-import { Avatar } from '~/components/ui'
-import { getRepoStarsFn } from '~/lib/repo-server'
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { Star } from "lucide-react";
+import { Avatar } from "~/components/ui";
+import { getRepoStarsFn } from "~/lib/repo-server";
 
-export const Route = createFileRoute('/$owner/$repo/stars')({
+export const Route = createFileRoute("/$owner/$repo/stars")({
   loader: async ({ params }) => {
     return getRepoStarsFn({
       data: { owner: params.owner, repo: params.repo },
-    })
+    });
   },
   component: RepoStarsPage,
-})
+});
 
 function RepoStarsPage() {
-  const { users } = Route.useLoaderData()
+  const { users } = Route.useLoaderData();
 
   return (
     <div className="tngl-card overflow-hidden">
@@ -21,7 +21,7 @@ function RepoStarsPage() {
         <div className="flex items-center gap-2 text-xs font-semibold text-foreground-default">
           <Star className="size-3.5 text-foreground-muted" />
           <span>Stargazers</span>
-          <span className="rounded-full bg-background-inset px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
+          <span className="rounded-full bg-background-inset leading-none px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
             {users.length}
           </span>
         </div>
@@ -58,5 +58,5 @@ function RepoStarsPage() {
         </div>
       )}
     </div>
-  )
+  );
 }

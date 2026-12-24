@@ -1,13 +1,13 @@
-import { useMemo, useState } from 'react'
-import { createFileRoute, Link } from '@tanstack/react-router'
-import { Check, Code2, Copy, GitCommitHorizontal } from 'lucide-react'
-import { DiffViewer } from '~/components/code'
-import { encodeRefSplat } from '~/components/repo'
-import { Avatar, buttonVariants, RelativeTime } from '~/components/ui'
-import { getRepoCommitDetailFn } from '~/lib/repo-server'
-import { useTheme } from '~/lib/theme'
+import { useMemo, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { Check, Code2, Copy, GitCommitHorizontal } from "lucide-react";
+import { DiffViewer } from "~/components/code";
+import { encodeRefSplat } from "~/components/repo";
+import { Avatar, buttonVariants, RelativeTime } from "~/components/ui";
+import { getRepoCommitDetailFn } from "~/lib/repo-server";
+import { useTheme } from "~/lib/theme";
 
-export const Route = createFileRoute('/$owner/$repo/commit/$sha')({
+export const Route = createFileRoute("/$owner/$repo/commit/$sha")({
   loader: async ({ params }) => {
     return getRepoCommitDetailFn({
       data: {
@@ -15,31 +15,31 @@ export const Route = createFileRoute('/$owner/$repo/commit/$sha')({
         repo: params.repo,
         sha: params.sha,
       },
-    })
+    });
   },
   component: RepoCommitDetailPage,
-})
+});
 
 function RepoCommitDetailPage() {
-  const { owner, repo: repoName, sha } = Route.useParams()
-  const { detail, prerenderedByFile, notFound, error } = Route.useLoaderData()
-  const { resolved: resolvedTheme } = useTheme()
-  const [copiedSha, setCopiedSha] = useState(false)
+  const { owner, repo: repoName, sha } = Route.useParams();
+  const { detail, prerenderedByFile, notFound, error } = Route.useLoaderData();
+  const { resolved: resolvedTheme } = useTheme();
+  const [copiedSha, setCopiedSha] = useState(false);
 
   const stats = useMemo(() => {
-    if (!detail) return { files: 0, additions: 0, deletions: 0 }
-    let additions = 0
-    let deletions = 0
+    if (!detail) return { files: 0, additions: 0, deletions: 0 };
+    let additions = 0;
+    let deletions = 0;
     for (const file of detail.files ?? []) {
-      additions += file.additions
-      deletions += file.deletions
+      additions += file.additions;
+      deletions += file.deletions;
     }
     return {
       files: detail.files?.length ?? 0,
       additions,
       deletions,
-    }
-  }, [detail])
+    };
+  }, [detail]);
 
   if (notFound || !detail) {
     return (
@@ -54,27 +54,27 @@ function RepoCommitDetailPage() {
           <Link
             to="/$owner/$repo"
             params={{ owner, repo: repoName }}
-            className={buttonVariants({ variant: 'default', size: 'sm' })}
+            className={buttonVariants({ variant: "default", size: "sm" })}
           >
             Back to overview
           </Link>
         </div>
       </div>
-    )
+    );
   }
 
-  const { commit } = detail
-  const parents = commit.parents ?? []
+  const { commit } = detail;
+  const parents = commit.parents ?? [];
 
   const handleCopySha = async () => {
     try {
-      await navigator.clipboard.writeText(commit.sha)
-      setCopiedSha(true)
-      window.setTimeout(() => setCopiedSha(false), 1600)
+      await navigator.clipboard.writeText(commit.sha);
+      setCopiedSha(true);
+      window.setTimeout(() => setCopiedSha(false), 1600);
     } catch {
       // Clipboard unavailable
     }
-  }
+  };
 
   return (
     <div className="space-y-4">
@@ -101,9 +101,9 @@ function RepoCommitDetailPage() {
                 _splat: encodeRefSplat(commit.sha),
               }}
               className={buttonVariants({
-                variant: 'default',
-                size: 'sm',
-                className: 'shrink-0 self-start',
+                variant: "default",
+                size: "sm",
+                className: "shrink-0 self-start",
               })}
             >
               <Code2 className="size-3.5" />
@@ -138,7 +138,7 @@ function RepoCommitDetailPage() {
 
             <span className="text-border-strong">·</span>
             <span className="tabular-nums text-foreground-default">
-              {stats.files} {stats.files === 1 ? 'file' : 'files'} changed
+              {stats.files} {stats.files === 1 ? "file" : "files"} changed
             </span>
             <span className="font-mono font-medium text-foreground-success tabular-nums">
               +{stats.additions}
@@ -151,7 +151,7 @@ function RepoCommitDetailPage() {
           <div className="flex flex-wrap items-center gap-3 text-foreground-subtle">
             {parents.length > 0 ? (
               <div className="flex items-center gap-1.5">
-                <span>{parents.length === 1 ? 'parent' : 'parents'}</span>
+                <span>{parents.length === 1 ? "parent" : "parents"}</span>
                 {parents.map((parentSha) => (
                   <Link
                     key={parentSha}
@@ -196,5 +196,5 @@ function RepoCommitDetailPage() {
         emptyMessage="No file changes in this commit."
       />
     </div>
-  )
+  );
 }

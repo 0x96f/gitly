@@ -1,6 +1,6 @@
-import { QueryClient } from '@tanstack/react-query'
-import { createRouter } from '@tanstack/react-router'
-import { routeTree } from './routeTree.gen'
+import { QueryClient } from "@tanstack/react-query";
+import { createRouter } from "@tanstack/react-router";
+import { routeTree } from "./routeTree.gen";
 
 export function createQueryClient() {
   return new QueryClient({
@@ -11,11 +11,11 @@ export function createQueryClient() {
         refetchOnWindowFocus: false,
       },
     },
-  })
+  });
 }
 
 export function getRouter() {
-  const queryClient = createQueryClient()
+  const queryClient = createQueryClient();
 
   return createRouter({
     routeTree,
@@ -23,13 +23,13 @@ export function getRouter() {
       queryClient,
     },
     scrollRestoration: true,
-    defaultPreload: 'intent',
+    defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
-  })
+  });
 }
 
-declare module '@tanstack/react-router' {
+declare module "@tanstack/react-router" {
   interface Register {
-    router: ReturnType<typeof getRouter>
+    router: ReturnType<typeof getRouter>;
   }
 }

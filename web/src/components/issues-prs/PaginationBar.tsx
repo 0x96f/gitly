@@ -1,12 +1,12 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Button } from '~/components/ui'
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Button } from "~/components/ui";
 
 export interface PaginationBarProps {
-  page: number
-  itemCount: number
-  total: number
-  pageSize?: number
-  onPageChange: (nextPage: number) => void
+  page: number;
+  itemCount: number;
+  total: number;
+  pageSize?: number;
+  onPageChange: (nextPage: number) => void;
 }
 
 export function PaginationBar({
@@ -17,21 +17,30 @@ export function PaginationBar({
   onPageChange,
 }: PaginationBarProps) {
   const effectivePageSize =
-    page === 1 && itemCount > 0 && itemCount < total ? itemCount : pageSize
-  const totalPages = Math.max(1, Math.ceil(total / Math.max(1, effectivePageSize)))
+    page === 1 && itemCount > 0 && itemCount < total ? itemCount : pageSize;
+  const totalPages = Math.max(
+    1,
+    Math.ceil(total / Math.max(1, effectivePageSize)),
+  );
 
   if (totalPages <= 1 && page <= 1) {
-    return null
+    return null;
   }
 
-  const hasPrev = page > 1
-  const hasNext = page < totalPages
+  const hasPrev = page > 1;
+  const hasNext = page < totalPages;
 
   return (
     <div className="flex items-center justify-between border-t border-border-default bg-background-subtle/50 px-3.5 py-2.5 text-xs text-foreground-muted">
       <span>
-        Page <span className="font-mono font-medium text-foreground-default">{page}</span> of{' '}
-        <span className="font-mono font-medium text-foreground-default">{totalPages}</span>
+        Page{" "}
+        <span className="font-mono font-medium text-foreground-default">
+          {page}
+        </span>{" "}
+        of{" "}
+        <span className="font-mono font-medium text-foreground-default">
+          {totalPages}
+        </span>
         <span className="ml-2 text-foreground-subtle">({total} total)</span>
       </span>
 
@@ -56,5 +65,5 @@ export function PaginationBar({
         </Button>
       </div>
     </div>
-  )
+  );
 }

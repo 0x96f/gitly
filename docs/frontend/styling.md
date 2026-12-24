@@ -15,6 +15,7 @@
 
 Tailwind is loaded through the `@tailwindcss/vite` plugin and `@import "tailwindcss"` in `web/src/styles/app.css`. There is no Tailwind config file. Design tokens are declared in an `@theme` block as `--color-*` variables, which become utilities such as `bg-background-subtle`, `text-foreground-muted` and `border-border-default`.
 
+- The palette is based on the 0x96f theme (darker variant). Light mode uses the same hues, darkened so text meets WCAG AA contrast.
 - Token groups: `background-*`, `foreground-*`, `border-*`. Use tokens, not raw colors, so both themes work.
 - Dark values override the same variables under `html.dark`, `html[data-theme="dark"]` and `[data-theme="dark"]`.
 - `@custom-variant dark` makes the `dark:` variant match those same selectors.
@@ -25,5 +26,5 @@ Tailwind is loaded through the `@tailwindcss/vite` plugin and `@import "tailwind
 
 - `tngl-card`: bordered surface.
 - `tngl-layered-card`: card with an inset inner card (used by `ReadmeCard`).
-- `tngl-folder-tabs`, `tngl-folder-tab`, `tngl-folder-tab-active`: folder-style tabs used on the dashboard and settings.
+- `tngl-folder-tabs`, `tngl-folder-tab`, `tngl-folder-tab-active`: folder-style tabs. Use them through the `FolderTabs` component, which the dashboard, repo pages and settings share.
 - `.markup`: prose styles for rendered Markdown ([markdown.md](markdown.md)).

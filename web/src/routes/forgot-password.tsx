@@ -1,50 +1,54 @@
-import { useState, type FormEvent } from 'react'
-import { createFileRoute, Link, redirect } from '@tanstack/react-router'
-import { AlertCircle, MailCheck } from 'lucide-react'
-import { ThemeToggle } from '~/components/shell'
-import { Button, Input } from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
+import { useState, type FormEvent } from "react";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+import { AlertCircle, MailCheck } from "lucide-react";
+import { ThemeToggle } from "~/components/shell";
+import { Button, Input } from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
 
-export const Route = createFileRoute('/forgot-password')({
+export const Route = createFileRoute("/forgot-password")({
   beforeLoad: ({ context }) => {
     if (context.currentUser) {
-      throw redirect({ to: '/' })
+      throw redirect({ to: "/" });
     }
   },
   head: () => ({
-    meta: [{ title: 'Reset your password — Gitly' }],
+    meta: [{ title: "Reset your password — Gitly" }],
   }),
   component: ForgotPasswordPage,
-})
+});
 
 function ForgotPasswordPage() {
-  const [login, setLogin] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [sentMessage, setSentMessage] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
+  const [login, setLogin] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sentMessage, setSentMessage] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (submitting) return
+    event.preventDefault();
+    if (submitting) return;
 
-    const trimmed = login.trim()
+    const trimmed = login.trim();
     if (!trimmed) {
-      setError('Enter your username or email.')
-      return
+      setError("Enter your username or email.");
+      return;
     }
 
-    setError(null)
-    setSubmitting(true)
+    setError(null);
+    setSubmitting(true);
     try {
       // The reply is the same whether or not the account exists.
-      const res = await api.auth.forgotPassword({ login: trimmed })
-      setSentMessage(res.message)
+      const res = await api.auth.forgotPassword({ login: trimmed });
+      setSentMessage(res.message);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not send a reset link. Please try again.')
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not send a reset link. Please try again.",
+      );
     } finally {
-      setSubmitting(false)
+      setSubmitting(false);
     }
-  }
+  };
 
   return (
     <div className="relative flex min-h-screen flex-col items-center justify-center px-4 py-12">
@@ -68,10 +72,12 @@ function ForgotPasswordPage() {
               <div className="mx-auto inline-flex size-10 items-center justify-center rounded-full bg-background-info-subtle text-foreground-info">
                 <MailCheck className="size-5" />
               </div>
-              <p className="mt-3 text-[13px] text-foreground-default">{sentMessage}</p>
+              <p className="mt-3 text-[13px] text-foreground-default">
+                {sentMessage}
+              </p>
               <p className="mt-1.5 text-xs text-foreground-muted">
-                The link expires in 1 hour and works once. If nothing arrives, check your spam
-                folder or ask an administrator.
+                The link expires in 1 hour and works once. If nothing arrives,
+                check your spam folder or ask an administrator.
               </p>
             </div>
           ) : (
@@ -114,7 +120,7 @@ function ForgotPasswordPage() {
                   disabled={submitting}
                   className="w-full"
                 >
-                  {submitting ? 'Sending…' : 'Send reset link'}
+                  {submitting ? "Sending…" : "Send reset link"}
                 </Button>
               </form>
             </>
@@ -122,12 +128,12 @@ function ForgotPasswordPage() {
         </div>
 
         <p className="mt-4 text-center text-xs text-foreground-subtle">
-          Remembered it?{' '}
+          Remembered it?{" "}
           <Link to="/login" className="text-foreground-info hover:underline">
             Sign in
           </Link>
         </p>
       </div>
     </div>
-  )
+  );
 }

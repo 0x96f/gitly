@@ -1,15 +1,15 @@
-import { Link } from '@tanstack/react-router'
-import { BookOpen } from 'lucide-react'
-import { MarkdownView } from '~/components/markdown'
-import type { ReadmeFile } from '~/lib/types'
-import { encodeRefSplat } from './utils'
+import { Link } from "@tanstack/react-router";
+import { BookOpen } from "lucide-react";
+import { MarkdownView } from "~/components/markdown";
+import type { ReadmeFile } from "~/lib/types";
+import { encodeRefSplat } from "./utils";
 
 export interface ReadmeCardProps {
-  owner: string
-  repo: string
-  activeRef: string
-  readme: ReadmeFile
-  className?: string
+  owner: string;
+  repo: string;
+  activeRef: string;
+  readme: ReadmeFile;
+  className?: string;
 }
 
 export function ReadmeCard({
@@ -17,7 +17,7 @@ export function ReadmeCard({
   repo,
   activeRef,
   readme,
-  className = '',
+  className = "",
 }: ReadmeCardProps) {
   return (
     <section className={`tngl-layered-card ${className}`.trim()}>
@@ -41,5 +41,5 @@ export function ReadmeCard({
         <MarkdownView content={readme.content} />
       </div>
     </section>
-  )
+  );
 }

@@ -1,26 +1,26 @@
-import { useMemo, useState, type FormEvent } from 'react'
-import { createFileRoute, redirect, useRouter } from '@tanstack/react-router'
-import { AlertCircle, ArrowLeft, CircleDot, Loader2 } from 'lucide-react'
+import { useMemo, useState, type FormEvent } from "react";
+import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
+import { AlertCircle, ArrowLeft, CircleDot, Loader2 } from "lucide-react";
 import {
   AppLink,
   loadNewIssueDataFn,
   MetadataSidebar,
   NotFoundCard,
-} from '~/components/issues-prs'
-import { MarkdownEditor } from '~/components/markdown'
-import { Button, buttonVariants, Input } from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
-import type { User } from '~/lib/types'
+} from "~/components/issues-prs";
+import { MarkdownEditor } from "~/components/markdown";
+import { Button, buttonVariants, Input } from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
+import type { User } from "~/lib/types";
 
-export const Route = createFileRoute('/$owner/$repo/issues/new')({
+export const Route = createFileRoute("/$owner/$repo/issues/new")({
   beforeLoad: ({ context, params }) => {
     if (!context.currentUser) {
       throw redirect({
-        to: '/login',
+        to: "/login",
         search: {
           return_url: `/${params.owner}/${params.repo}/issues/new`,
         },
-      })
+      });
     }
   },
   loader: async ({ params }) => {
@@ -29,35 +29,35 @@ export const Route = createFileRoute('/$owner/$repo/issues/new')({
         owner: params.owner,
         repo: params.repo,
       },
-    })
+    });
   },
   head: ({ params }) => ({
     meta: [{ title: `New issue · ${params.owner}/${params.repo} — Gitly` }],
   }),
   component: NewIssuePage,
-})
+});
 
 function NewIssuePage() {
-  const { owner, repo } = Route.useParams()
-  const router = useRouter()
+  const { owner, repo } = Route.useParams();
+  const router = useRouter();
   const {
     currentUser,
     repo: repoData,
     labels: availableLabels,
     collaborators,
-  } = Route.useLoaderData()
+  } = Route.useLoaderData();
 
-  const [title, setTitle] = useState('')
-  const [body, setBody] = useState('')
-  const [selectedLabelIds, setSelectedLabelIds] = useState<number[]>([])
-  const [selectedAssignees, setSelectedAssignees] = useState<User[]>([])
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [selectedLabelIds, setSelectedLabelIds] = useState<number[]>([]);
+  const [selectedAssignees, setSelectedAssignees] = useState<User[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const selectedLabels = useMemo(
     () => availableLabels.filter((l) => selectedLabelIds.includes(l.id)),
     [availableLabels, selectedLabelIds],
-  )
+  );
 
   if (!repoData) {
     return (
@@ -67,44 +67,44 @@ function NewIssuePage() {
         backHref="/"
         backLabel="Back to home"
       />
-    )
+    );
   }
 
   const submitIssue = async () => {
-    const trimmedTitle = title.trim()
+    const trimmedTitle = title.trim();
     if (!trimmedTitle) {
-      setError('Please enter a title for the issue.')
-      return
+      setError("Please enter a title for the issue.");
+      return;
     }
-    if (submitting) return
+    if (submitting) return;
 
-    setSubmitting(true)
-    setError(null)
+    setSubmitting(true);
+    setError(null);
     try {
-      const assigneeIds = selectedAssignees.map((u) => u.id)
+      const assigneeIds = selectedAssignees.map((u) => u.id);
       const res = await api.issues.create(owner, repo, {
         title: trimmedTitle,
         body: body.trim() ? body : undefined,
         label_ids: selectedLabelIds.length > 0 ? selectedLabelIds : undefined,
         assignee_ids: assigneeIds.length > 0 ? assigneeIds : undefined,
-      })
-      router.history.push(`/${owner}/${repo}/issues/${res.issue.number}`)
+      });
+      router.history.push(`/${owner}/${repo}/issues/${res.issue.number}`);
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to create issue',
-      )
-      setSubmitting(false)
+            : "Failed to create issue",
+      );
+      setSubmitting(false);
     }
-  }
+  };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    void submitIssue()
-  }
+    event.preventDefault();
+    void submitIssue();
+  };
 
   return (
     <div className="tngl-card p-4 sm:p-5">
@@ -180,7 +180,7 @@ function NewIssuePage() {
           <div className="flex items-center justify-end gap-2 pt-1">
             <AppLink
               href={`/${owner}/${repo}/issues`}
-              className={buttonVariants({ variant: 'default', size: 'md' })}
+              className={buttonVariants({ variant: "default", size: "md" })}
             >
               Cancel
             </AppLink>
@@ -196,7 +196,7 @@ function NewIssuePage() {
                   <span>Creating…</span>
                 </>
               ) : (
-                'Create issue'
+                "Create issue"
               )}
             </Button>
           </div>
@@ -215,5 +215,5 @@ function NewIssuePage() {
         />
       </form>
     </div>
-  )
+  );
 }

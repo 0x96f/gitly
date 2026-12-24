@@ -1,19 +1,19 @@
-import { useMemo } from 'react'
-import { Link } from '@tanstack/react-router'
-import { CornerLeftUp, FileCode2, FileText, Folder } from 'lucide-react'
-import { RelativeTime } from '~/components/ui'
-import type { TreeEntry } from '~/lib/types'
-import { encodeRefSplat, isMarkdownPath } from './utils'
+import { useMemo } from "react";
+import { Link } from "@tanstack/react-router";
+import { CornerLeftUp, FileCode2, FileText, Folder } from "lucide-react";
+import { RelativeTime } from "~/components/ui";
+import type { TreeEntry } from "~/lib/types";
+import { encodeRefSplat, isMarkdownPath } from "./utils";
 
 export interface FileTreeTableProps {
-  owner: string
-  repo: string
-  activeRef: string
-  entries: TreeEntry[]
-  filter?: string
-  parentPath?: string | null
-  compact?: boolean
-  emptyMessage?: string
+  owner: string;
+  repo: string;
+  activeRef: string;
+  entries: TreeEntry[];
+  filter?: string;
+  parentPath?: string | null;
+  compact?: boolean;
+  emptyMessage?: string;
 }
 
 export function FileTreeTable({
@@ -21,30 +21,30 @@ export function FileTreeTable({
   repo,
   activeRef,
   entries,
-  filter = '',
+  filter = "",
   parentPath = null,
   compact = false,
-  emptyMessage = 'No files in this directory.',
+  emptyMessage = "No files in this directory.",
 }: FileTreeTableProps) {
   const sortedFiltered = useMemo(() => {
-    const q = filter.trim().toLowerCase()
+    const q = filter.trim().toLowerCase();
     const filtered = q
       ? entries.filter((entry) => entry.name.toLowerCase().includes(q))
-      : entries
+      : entries;
 
     return [...filtered].sort((a, b) => {
       if (a.kind !== b.kind) {
-        return a.kind === 'tree' ? -1 : 1
+        return a.kind === "tree" ? -1 : 1;
       }
-      return a.name.localeCompare(b.name)
-    })
-  }, [entries, filter])
+      return a.name.localeCompare(b.name);
+    });
+  }, [entries, filter]);
 
   return (
     <div className="divide-y divide-border-subtle">
       {parentPath !== null ? (
         <div className="flex items-center px-3.5 py-2 text-[13px] transition-colors hover:bg-background-subtle">
-          {parentPath === '' ? (
+          {parentPath === "" ? (
             <Link
               to="/$owner/$repo"
               params={{ owner, repo }}
@@ -57,7 +57,11 @@ export function FileTreeTable({
           ) : (
             <Link
               to="/$owner/$repo/tree/$"
-              params={{ owner, repo, _splat: encodeRefSplat(activeRef, parentPath) }}
+              params={{
+                owner,
+                repo,
+                _splat: encodeRefSplat(activeRef, parentPath),
+              }}
               className="inline-flex items-center gap-2 font-mono text-xs font-medium text-foreground-muted hover:text-foreground-default"
             >
               <CornerLeftUp className="size-3.5" />
@@ -69,21 +73,23 @@ export function FileTreeTable({
 
       {sortedFiltered.length === 0 ? (
         <div className="px-4 py-8 text-center text-xs text-foreground-subtle">
-          {filter.trim() ? `No files matching "${filter.trim()}".` : emptyMessage}
+          {filter.trim()
+            ? `No files matching "${filter.trim()}".`
+            : emptyMessage}
         </div>
       ) : (
         sortedFiltered.map((entry) => {
-          const isDir = entry.kind === 'tree'
-          const splat = encodeRefSplat(activeRef, entry.path)
-          const isMd = !isDir && isMarkdownPath(entry.name)
+          const isDir = entry.kind === "tree";
+          const splat = encodeRefSplat(activeRef, entry.path);
+          const isMd = !isDir && isMarkdownPath(entry.name);
 
           return (
             <div
               key={`${entry.kind}:${entry.path}`}
               className={[
-                'group flex items-center gap-3 px-3.5 text-[13px] transition-colors hover:bg-background-subtle',
-                compact ? 'py-1.5' : 'py-2',
-              ].join(' ')}
+                "group flex items-center gap-3 px-3.5 text-[13px] transition-colors hover:bg-background-subtle",
+                compact ? "py-1.5" : "py-2",
+              ].join(" ")}
             >
               <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-[46%]">
                 {isDir ? (
@@ -118,9 +124,11 @@ export function FileTreeTable({
                     to="/$owner/$repo/commit/$sha"
                     params={{ owner, repo, sha: entry.last_commit.sha }}
                     className={[
-                      'block truncate text-xs hover:text-foreground-default hover:underline',
-                      compact ? 'text-foreground-subtle' : 'text-foreground-muted',
-                    ].join(' ')}
+                      "block truncate text-xs hover:text-foreground-default hover:underline",
+                      compact
+                        ? "text-foreground-subtle"
+                        : "text-foreground-muted",
+                    ].join(" ")}
                     title={entry.last_commit.subject}
                   >
                     {entry.last_commit.subject}
@@ -134,9 +142,9 @@ export function FileTreeTable({
                 ) : null}
               </div>
             </div>
-          )
+          );
         })
       )}
     </div>
-  )
+  );
 }

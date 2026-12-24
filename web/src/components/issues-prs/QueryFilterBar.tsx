@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from "react";
 import {
   Check,
   CheckCircle2,
@@ -10,32 +10,32 @@ import {
   Search,
   Tag,
   X,
-} from 'lucide-react'
-import { buttonVariants, Dropdown } from '~/components/ui'
-import type { Label } from '~/lib/types'
-import { AppLink } from './AppLink'
+} from "lucide-react";
+import { buttonVariants, Dropdown } from "~/components/ui";
+import type { Label } from "~/lib/types";
+import { AppLink } from "./AppLink";
 import {
   getActiveStatusFromQuery,
   hasLabelInQuery,
   setStatusInQuery,
   toggleLabelInQuery,
-} from './query'
+} from "./query";
 
-export type QueryFilterKind = 'issues' | 'pulls'
+export type QueryFilterKind = "issues" | "pulls";
 
 export interface QueryFilterBarProps {
-  kind: QueryFilterKind
-  query: string
-  onQueryChange: (nextQuery: string) => void
+  kind: QueryFilterKind;
+  query: string;
+  onQueryChange: (nextQuery: string) => void;
   counts: {
-    open: number
-    closed: number
-    merged?: number
-  }
-  labels?: Label[]
-  newHref?: string
-  newLabel?: string
-  canCreate?: boolean
+    open: number;
+    closed: number;
+    merged?: number;
+  };
+  labels?: Label[];
+  newHref?: string;
+  newLabel?: string;
+  canCreate?: boolean;
 }
 
 export function QueryFilterBar({
@@ -48,42 +48,42 @@ export function QueryFilterBar({
   newLabel,
   canCreate = false,
 }: QueryFilterBarProps) {
-  const [draft, setDraft] = useState(query)
+  const [draft, setDraft] = useState(query);
 
   useEffect(() => {
-    setDraft(query)
-  }, [query])
+    setDraft(query);
+  }, [query]);
 
   const activeStatus =
-    kind === 'issues'
-      ? getActiveStatusFromQuery(query, ['open', 'closed'] as const)
-      : getActiveStatusFromQuery(query, ['open', 'merged', 'closed'] as const)
+    kind === "issues"
+      ? getActiveStatusFromQuery(query, ["open", "closed"] as const)
+      : getActiveStatusFromQuery(query, ["open", "merged", "closed"] as const);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    onQueryChange(draft.trim())
-  }
+    event.preventDefault();
+    onQueryChange(draft.trim());
+  };
 
   const handleClear = () => {
-    setDraft('')
-    onQueryChange('')
-  }
+    setDraft("");
+    onQueryChange("");
+  };
 
-  const handleToggleStatus = (status: 'open' | 'merged' | 'closed') => {
+  const handleToggleStatus = (status: "open" | "merged" | "closed") => {
     const next =
       activeStatus === status
         ? setStatusInQuery(query, null)
-        : setStatusInQuery(query, status)
-    onQueryChange(next)
-  }
+        : setStatusInQuery(query, status);
+    onQueryChange(next);
+  };
 
   const segmentBtnClass = (active: boolean) =>
     [
-      'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+      "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
       active
-        ? 'bg-background-default text-foreground-default shadow-2xs ring-1 ring-border-default'
-        : 'text-foreground-muted hover:text-foreground-default',
-    ].join(' ')
+        ? "bg-background-default text-foreground-default shadow-2xs ring-1 ring-border-default"
+        : "text-foreground-muted hover:text-foreground-default",
+    ].join(" ");
 
   return (
     <div className="flex flex-col gap-2.5 border-b border-border-default bg-background-subtle/50 px-3.5 py-3">
@@ -92,15 +92,19 @@ export function QueryFilterBar({
         <div
           className="inline-flex items-center gap-0.5 rounded-md border border-border-default bg-background-inset/80 p-0.5"
           role="group"
-          aria-label={kind === 'issues' ? 'Filter issues by status' : 'Filter pull requests by status'}
+          aria-label={
+            kind === "issues"
+              ? "Filter issues by status"
+              : "Filter pull requests by status"
+          }
         >
           <button
             type="button"
-            onClick={() => handleToggleStatus('open')}
-            aria-pressed={activeStatus === 'open'}
-            className={segmentBtnClass(activeStatus === 'open')}
+            onClick={() => handleToggleStatus("open")}
+            aria-pressed={activeStatus === "open"}
+            className={segmentBtnClass(activeStatus === "open")}
           >
-            {kind === 'issues' ? (
+            {kind === "issues" ? (
               <CircleDot className="size-3.5 text-foreground-success" />
             ) : (
               <GitPullRequest className="size-3.5 text-foreground-success" />
@@ -111,12 +115,12 @@ export function QueryFilterBar({
             </span>
           </button>
 
-          {kind === 'pulls' ? (
+          {kind === "pulls" ? (
             <button
               type="button"
-              onClick={() => handleToggleStatus('merged')}
-              aria-pressed={activeStatus === 'merged'}
-              className={segmentBtnClass(activeStatus === 'merged')}
+              onClick={() => handleToggleStatus("merged")}
+              aria-pressed={activeStatus === "merged"}
+              className={segmentBtnClass(activeStatus === "merged")}
             >
               <GitMerge className="size-3.5 text-foreground-pull-branch" />
               <span>Merged</span>
@@ -128,11 +132,11 @@ export function QueryFilterBar({
 
           <button
             type="button"
-            onClick={() => handleToggleStatus('closed')}
-            aria-pressed={activeStatus === 'closed'}
-            className={segmentBtnClass(activeStatus === 'closed')}
+            onClick={() => handleToggleStatus("closed")}
+            aria-pressed={activeStatus === "closed"}
+            className={segmentBtnClass(activeStatus === "closed")}
           >
-            {kind === 'issues' ? (
+            {kind === "issues" ? (
               <CheckCircle2 className="size-3.5 text-foreground-danger" />
             ) : (
               <GitPullRequestClosed className="size-3.5 text-foreground-danger" />
@@ -153,7 +157,7 @@ export function QueryFilterBar({
               trigger={
                 <button
                   type="button"
-                  className={buttonVariants({ variant: 'default', size: 'sm' })}
+                  className={buttonVariants({ variant: "default", size: "sm" })}
                 >
                   <Tag className="size-3.5 text-foreground-muted" />
                   <span>Labels</span>
@@ -165,8 +169,8 @@ export function QueryFilterBar({
               </div>
               <div className="max-h-60 overflow-y-auto">
                 {labels.map((label) => {
-                  const selected = hasLabelInQuery(query, label.name)
-                  const hex = label.color.replace(/^#/, '')
+                  const selected = hasLabelInQuery(query, label.name);
+                  const hex = label.color.replace(/^#/, "");
                   return (
                     <button
                       key={label.id}
@@ -187,7 +191,7 @@ export function QueryFilterBar({
                         <Check className="size-3.5 shrink-0 text-foreground-info" />
                       ) : null}
                     </button>
-                  )
+                  );
                 })}
               </div>
             </Dropdown>
@@ -196,10 +200,13 @@ export function QueryFilterBar({
           {canCreate && newHref ? (
             <AppLink
               href={newHref}
-              className={buttonVariants({ variant: 'primary', size: 'sm' })}
+              className={buttonVariants({ variant: "primary", size: "sm" })}
             >
               <Plus className="size-3.5" />
-              <span>{newLabel || (kind === 'issues' ? 'New issue' : 'New pull request')}</span>
+              <span>
+                {newLabel ||
+                  (kind === "issues" ? "New issue" : "New pull request")}
+              </span>
             </AppLink>
           ) : null}
         </div>
@@ -213,9 +220,9 @@ export function QueryFilterBar({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder={
-            kind === 'issues'
-              ? 'Filter issues (e.g. is:open label:bug assignee:alice)...'
-              : 'Filter pull requests (e.g. is:open label:enhancement assignee:bob)...'
+            kind === "issues"
+              ? "Filter issues (e.g. is:open label:bug assignee:alice)..."
+              : "Filter pull requests (e.g. is:open label:enhancement assignee:bob)..."
           }
           aria-label="Filter query"
           className="h-8 w-full rounded-md border border-border-default bg-background-default pl-8 pr-16 font-mono text-xs text-foreground-default placeholder:font-sans placeholder:text-foreground-placeholder transition-colors focus:border-border-focus focus:outline-none focus:ring-2 focus:ring-border-focus/25"
@@ -233,5 +240,5 @@ export function QueryFilterBar({
         ) : null}
       </form>
     </div>
-  )
+  );
 }

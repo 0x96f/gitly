@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,111 +6,116 @@ import {
   FileWarning,
   Loader2,
   MessageSquare,
-} from 'lucide-react'
-import { Button, Textarea } from '~/components/ui'
-import { ApiError } from '~/lib/api'
-import type { PRReviewState } from '~/lib/types'
+} from "lucide-react";
+import { Button, Textarea } from "~/components/ui";
+import { ApiError } from "~/lib/api";
+import type { PRReviewState } from "~/lib/types";
 
 export interface PRReviewPopoverProps {
-  onSubmitReview: (input: { state: PRReviewState; body: string }) => Promise<void>
-  isAuthor?: boolean
+  onSubmitReview: (input: {
+    state: PRReviewState;
+    body: string;
+  }) => Promise<void>;
+  isAuthor?: boolean;
   /** True when approvals are required and the viewer is not an eligible reviewer. */
-  approvalsRestricted?: boolean
+  approvalsRestricted?: boolean;
 }
 
 const REVIEW_OPTIONS: Array<{
-  value: PRReviewState
-  label: string
-  description: string
-  icon: typeof MessageSquare
-  accentClass: string
+  value: PRReviewState;
+  label: string;
+  description: string;
+  icon: typeof MessageSquare;
+  accentClass: string;
 }> = [
   {
-    value: 'commented',
-    label: 'Comment',
-    description: 'Submit general feedback without explicit approval.',
+    value: "commented",
+    label: "Comment",
+    description: "Submit general feedback without explicit approval.",
     icon: MessageSquare,
-    accentClass: 'text-foreground-muted',
+    accentClass: "text-foreground-muted",
   },
   {
-    value: 'approved',
-    label: 'Approve',
-    description: 'Approve these changes for merging.',
+    value: "approved",
+    label: "Approve",
+    description: "Approve these changes for merging.",
     icon: CheckCircle2,
-    accentClass: 'text-foreground-success',
+    accentClass: "text-foreground-success",
   },
   {
-    value: 'changes_requested',
-    label: 'Request changes',
-    description: 'Submit feedback that must be addressed before merging.',
+    value: "changes_requested",
+    label: "Request changes",
+    description: "Submit feedback that must be addressed before merging.",
     icon: FileWarning,
-    accentClass: 'text-foreground-danger',
+    accentClass: "text-foreground-danger",
   },
-]
+];
 
 export function PRReviewPopover({
   onSubmitReview,
   isAuthor = false,
   approvalsRestricted = false,
 }: PRReviewPopoverProps) {
-  const [open, setOpen] = useState(false)
-  const [state, setState] = useState<PRReviewState>('commented')
-  const [body, setBody] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<PRReviewState>("commented");
+  const [body, setBody] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return
+    if (!open) return;
 
     const handlePointerDown = (event: MouseEvent) => {
       if (
         containerRef.current &&
         !containerRef.current.contains(event.target as Node)
       ) {
-        setOpen(false)
+        setOpen(false);
       }
-    }
+    };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpen(false)
+      if (event.key === "Escape") {
+        setOpen(false);
       }
-    }
+    };
 
-    document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open])
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
 
   const handleSubmit = async () => {
-    if (submitting) return
-    if (state === 'commented' && !body.trim()) {
-      setError('Please include a comment when submitting a comment-only review.')
-      return
+    if (submitting) return;
+    if (state === "commented" && !body.trim()) {
+      setError(
+        "Please include a comment when submitting a comment-only review.",
+      );
+      return;
     }
-    setSubmitting(true)
-    setError(null)
+    setSubmitting(true);
+    setError(null);
     try {
-      await onSubmitReview({ state, body: body.trim() })
-      setBody('')
-      setState('commented')
-      setOpen(false)
+      await onSubmitReview({ state, body: body.trim() });
+      setBody("");
+      setState("commented");
+      setOpen(false);
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to submit review',
-      )
+            : "Failed to submit review",
+      );
     } finally {
-      setSubmitting(false)
+      setSubmitting(false);
     }
-  }
+  };
 
   return (
     <div ref={containerRef} className="relative inline-flex">
@@ -144,9 +149,9 @@ export function PRReviewPopover({
               disabled={submitting}
               onChange={(e) => setBody(e.target.value)}
               onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                  e.preventDefault()
-                  void handleSubmit()
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSubmit();
                 }
               }}
               placeholder="Leave a review summary comment (Markdown supported)..."
@@ -155,23 +160,23 @@ export function PRReviewPopover({
             <fieldset className="space-y-1.5">
               <legend className="sr-only">Review decision</legend>
               {REVIEW_OPTIONS.map((option) => {
-                const Icon = option.icon
-                const checked = state === option.value
+                const Icon = option.icon;
+                const checked = state === option.value;
                 const disabledOption =
                   (isAuthor || approvalsRestricted) &&
-                  (option.value === 'approved' ||
-                    option.value === 'changes_requested')
+                  (option.value === "approved" ||
+                    option.value === "changes_requested");
                 return (
                   <label
                     key={option.value}
                     className={[
-                      'flex items-start gap-2.5 rounded-md border px-2.5 py-2 transition-colors',
+                      "flex items-start gap-2.5 rounded-md border px-2.5 py-2 transition-colors",
                       disabledOption
-                        ? 'opacity-50 cursor-not-allowed border-border-subtle bg-background-subtle'
+                        ? "opacity-50 cursor-not-allowed border-border-subtle bg-background-subtle"
                         : checked
-                          ? 'border-border-focus bg-background-subtle cursor-pointer'
-                          : 'border-border-default hover:bg-background-subtle/60 cursor-pointer',
-                    ].join(' ')}
+                          ? "border-border-focus bg-background-subtle cursor-pointer"
+                          : "border-border-default hover:bg-background-subtle/60 cursor-pointer",
+                    ].join(" ")}
                   >
                     <input
                       type="radio"
@@ -190,13 +195,13 @@ export function PRReviewPopover({
                       <p className="mt-0.5 text-[11px] text-foreground-subtle">
                         {disabledOption
                           ? approvalsRestricted
-                            ? 'Only eligible reviewers can approve or request changes on this repository.'
-                            : 'Pull request authors cannot approve or request changes on their own PR.'
+                            ? "Only eligible reviewers can approve or request changes on this repository."
+                            : "Pull request authors cannot approve or request changes on their own PR."
                           : option.description}
                       </p>
                     </div>
                   </label>
-                )
+                );
               })}
             </fieldset>
 
@@ -228,7 +233,7 @@ export function PRReviewPopover({
                     <span>Submitting…</span>
                   </>
                 ) : (
-                  'Submit review'
+                  "Submit review"
                 )}
               </Button>
             </div>
@@ -236,5 +241,5 @@ export function PRReviewPopover({
         </div>
       ) : null}
     </div>
-  )
+  );
 }

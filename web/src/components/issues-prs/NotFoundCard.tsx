@@ -1,12 +1,12 @@
-import { AlertCircle } from 'lucide-react'
-import { buttonVariants } from '~/components/ui'
-import { AppLink } from './AppLink'
+import { AlertCircle } from "lucide-react";
+import { buttonVariants } from "~/components/ui";
+import { AppLink } from "./AppLink";
 
 export interface NotFoundCardProps {
-  title: string
-  description: string
-  backHref: string
-  backLabel: string
+  title: string;
+  description: string;
+  backHref: string;
+  backLabel: string;
 }
 
 export function NotFoundCard({
@@ -29,11 +29,11 @@ export function NotFoundCard({
       <div className="mt-4">
         <AppLink
           href={backHref}
-          className={buttonVariants({ variant: 'default', size: 'sm' })}
+          className={buttonVariants({ variant: "default", size: "sm" })}
         >
           {backLabel}
         </AppLink>
       </div>
     </div>
-  )
+  );
 }

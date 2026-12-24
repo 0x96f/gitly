@@ -3,42 +3,44 @@
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *, .dark, .dark *));
 
 @theme {
+  /* Colors are based on the 0x96f theme (darker variant). Light mode uses
+     the same hues, darkened so text keeps WCAG AA contrast. */
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-background-default: #ffffff;
-  --color-background-subtle: #fafafa;
-  --color-background-inset: #f2f2f2;
-  --color-background-muted: #e5e5e5;
-  --color-background-strong: #d4d4d4;
-  --color-background-canvas: #f5f5f5;
-  --color-background-highlight: #e0e7ff;
-  --color-background-success-subtle: #dcfce7;
-  --color-background-success-emphasis: #008931;
-  --color-background-danger-subtle: #ffe4e6;
-  --color-background-danger-emphasis: #d4003e;
-  --color-background-warning-subtle: #fffbeb;
-  --color-background-warning-emphasis: #f59e0b;
-  --color-background-info-subtle: #eef2ff;
-  --color-background-info-emphasis: #5750f1;
-  --color-background-emphasis: #0a0a0a;
+  --color-background-default: #fdfdfc;
+  --color-background-subtle: #f8f7f6;
+  --color-background-inset: #f1f0ef;
+  --color-background-muted: #e6e4e3;
+  --color-background-strong: #d5d2d1;
+  --color-background-canvas: #f4f3f2;
+  --color-background-highlight: #ebe8fa;
+  --color-background-success-subtle: #eef5d8;
+  --color-background-success-emphasis: #4e6b0e;
+  --color-background-danger-subtle: #ffe8e8;
+  --color-background-danger-emphasis: #c62f2f;
+  --color-background-warning-subtle: #fff5dc;
+  --color-background-warning-emphasis: #e0a82e;
+  --color-background-info-subtle: #e6f5f9;
+  --color-background-info-emphasis: #0e7189;
+  --color-background-emphasis: #1e1c1f;
 
-  --color-foreground-default: #0a0a0a;
-  --color-foreground-muted: #525252;
-  --color-foreground-subtle: #6e6e6e;
-  --color-foreground-placeholder: #737373;
-  --color-foreground-on-emphasis: #ffffff;
-  --color-foreground-success: #00822a;
-  --color-foreground-danger: #d4003e;
-  --color-foreground-warning: #b85900;
-  --color-foreground-info: #4338ca;
-  --color-foreground-target-branch: #0f766e;
-  --color-foreground-pull-branch: #7c3aed;
+  --color-foreground-default: #1e1c1f;
+  --color-foreground-muted: #545452;
+  --color-foreground-subtle: #6b686c;
+  --color-foreground-placeholder: #7a777b;
+  --color-foreground-on-emphasis: #fcfcfa;
+  --color-foreground-success: #557310;
+  --color-foreground-danger: #bf3030;
+  --color-foreground-warning: #8f6200;
+  --color-foreground-info: #0a7289;
+  --color-foreground-target-branch: #10737f;
+  --color-foreground-pull-branch: #5f50c0;
 
-  --color-border-default: #e5e5e5;
-  --color-border-subtle: #f0f0f0;
-  --color-border-strong: #d4d4d4;
-  --color-border-focus: #7c75e5;
+  --color-border-default: #e4e2e0;
+  --color-border-subtle: #efedec;
+  --color-border-strong: #d3d0ce;
+  --color-border-focus: #8a7de0;
 }
 
 :root {
@@ -50,39 +52,39 @@ html[data-theme="dark"],
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --color-background-default: #141414;
-  --color-background-subtle: #1a1a1a;
-  --color-background-inset: #1f1f1f;
-  --color-background-muted: #2a2a2a;
-  --color-background-strong: #474747;
-  --color-background-canvas: #0a0a0a;
-  --color-background-highlight: #2c2675;
-  --color-background-success-subtle: #14532d;
-  --color-background-success-emphasis: #15803d;
-  --color-background-danger-subtle: #4c0519;
-  --color-background-danger-emphasis: #be123c;
-  --color-background-warning-subtle: #451a03;
-  --color-background-warning-emphasis: #d97706;
-  --color-background-info-subtle: #323456;
-  --color-background-info-emphasis: #6a63f0;
-  --color-background-emphasis: #f5f5f5;
+  --color-background-default: #262427;
+  --color-background-subtle: #2b292c;
+  --color-background-inset: #322e32;
+  --color-background-muted: #3a363a;
+  --color-background-strong: #545452;
+  --color-background-canvas: #1e1c1f;
+  --color-background-highlight: #3b3552;
+  --color-background-success-subtle: #3a4229;
+  --color-background-success-emphasis: #4e6b0e;
+  --color-background-danger-subtle: #452c2e;
+  --color-background-danger-emphasis: #c03636;
+  --color-background-warning-subtle: #4a3d26;
+  --color-background-warning-emphasis: #c98a1a;
+  --color-background-info-subtle: #283b41;
+  --color-background-info-emphasis: #18788d;
+  --color-background-emphasis: #fcfcfa;
 
-  --color-foreground-default: #fafafa;
-  --color-foreground-muted: #c4c4c4;
-  --color-foreground-subtle: #a4a4a4;
-  --color-foreground-placeholder: #8d8d8d;
-  --color-foreground-on-emphasis: #0a0a0a;
-  --color-foreground-success: #4ade80;
-  --color-foreground-danger: #fb7185;
-  --color-foreground-warning: #fbbf24;
-  --color-foreground-info: #a5b4fc;
-  --color-foreground-target-branch: #5eead4;
-  --color-foreground-pull-branch: #c4b5fd;
+  --color-foreground-default: #fcfcfa;
+  --color-foreground-muted: #bcbcbc;
+  --color-foreground-subtle: #a6a6a5;
+  --color-foreground-placeholder: #8b8b8b;
+  --color-foreground-on-emphasis: #1e1c1f;
+  --color-foreground-success: #bcdf59;
+  --color-foreground-danger: #ff7272;
+  --color-foreground-warning: #ffca58;
+  --color-foreground-info: #49cae4;
+  --color-foreground-target-branch: #aee8f4;
+  --color-foreground-pull-branch: #aea3e6;
 
-  --color-border-default: #262626;
-  --color-border-subtle: #1f1f1f;
-  --color-border-strong: #404040;
-  --color-border-focus: #8b85f7;
+  --color-border-default: #3a363a;
+  --color-border-subtle: #322e32;
+  --color-border-strong: #545452;
+  --color-border-focus: #a093e2;
 }
 
 @layer base {
@@ -138,6 +140,12 @@ html[data-theme="dark"],
   padding-left: 0.5rem;
   padding-right: 0.5rem;
   position: relative;
+  /* The active tab hangs 1px below the row to cover the card's top border.
+     Keep that 1px inside the row so overflow-x: auto does not also make the
+     row scroll vertically, and pull the card up by the same 1px. */
+  padding-bottom: 1px;
+  margin-bottom: -1px;
+  overflow-y: hidden;
 }
 
 .tngl-folder-tab {

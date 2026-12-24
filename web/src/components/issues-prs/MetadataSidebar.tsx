@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -9,46 +9,49 @@ import {
   UserCheck,
   Users,
   X,
-} from 'lucide-react'
-import { Avatar, LabelChip } from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
-import type { Collaborator, Label, PRReviewer, User } from '~/lib/types'
-import { AppLink } from './AppLink'
+} from "lucide-react";
+import { Avatar, LabelChip } from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
+import type { Collaborator, Label, PRReviewer, User } from "~/lib/types";
+import { AppLink } from "./AppLink";
 
 export interface MetadataSidebarProps {
-  availableLabels: Label[]
-  selectedLabels: Label[]
-  onChangeLabels?: (labelIds: number[]) => Promise<void> | void
-  selectedAssignees: User[]
-  onChangeAssignees?: (userIds: number[], users: User[]) => Promise<void> | void
-  reviewers?: PRReviewer[]
-  reviewerCandidates?: User[]
-  onChangeReviewers?: (userIds: number[]) => Promise<void> | void
-  repoOwner?: User
-  collaborators?: Collaborator[]
-  currentUser?: User | null
-  viewerCanWrite?: boolean
-  canEdit?: boolean
-  className?: string
+  availableLabels: Label[];
+  selectedLabels: Label[];
+  onChangeLabels?: (labelIds: number[]) => Promise<void> | void;
+  selectedAssignees: User[];
+  onChangeAssignees?: (
+    userIds: number[],
+    users: User[],
+  ) => Promise<void> | void;
+  reviewers?: PRReviewer[];
+  reviewerCandidates?: User[];
+  onChangeReviewers?: (userIds: number[]) => Promise<void> | void;
+  repoOwner?: User;
+  collaborators?: Collaborator[];
+  currentUser?: User | null;
+  viewerCanWrite?: boolean;
+  canEdit?: boolean;
+  className?: string;
 }
 
 const REVIEWER_STATE: Record<
-  PRReviewer['state'],
+  PRReviewer["state"],
   { label: string; className: string }
 > = {
   approved: {
-    label: 'Approved',
-    className: 'bg-background-success-subtle text-foreground-success',
+    label: "Approved",
+    className: "bg-background-success-subtle text-foreground-success",
   },
   changes_requested: {
-    label: 'Changes requested',
-    className: 'bg-background-danger-subtle text-foreground-danger',
+    label: "Changes requested",
+    className: "bg-background-danger-subtle text-foreground-danger",
   },
   pending: {
-    label: 'Pending',
-    className: 'bg-background-inset text-foreground-muted',
+    label: "Pending",
+    className: "bg-background-inset text-foreground-muted",
   },
-}
+};
 
 export function MetadataSidebar({
   availableLabels,
@@ -64,246 +67,257 @@ export function MetadataSidebar({
   currentUser,
   viewerCanWrite = false,
   canEdit = false,
-  className = '',
+  className = "",
 }: MetadataSidebarProps) {
-  const [openPopover, setOpenPopover] = useState<'labels' | 'assignees' | 'reviewers' | null>(null)
-  const [labelSearch, setLabelSearch] = useState('')
-  const [assigneeSearch, setAssigneeSearch] = useState('')
-  const [searchedUsers, setSearchedUsers] = useState<User[]>([])
-  const [searchingUsers, setSearchingUsers] = useState(false)
-  const [savingLabels, setSavingLabels] = useState(false)
-  const [savingAssignees, setSavingAssignees] = useState(false)
-  const [savingReviewers, setSavingReviewers] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [openPopover, setOpenPopover] = useState<
+    "labels" | "assignees" | "reviewers" | null
+  >(null);
+  const [labelSearch, setLabelSearch] = useState("");
+  const [assigneeSearch, setAssigneeSearch] = useState("");
+  const [searchedUsers, setSearchedUsers] = useState<User[]>([]);
+  const [searchingUsers, setSearchingUsers] = useState(false);
+  const [savingLabels, setSavingLabels] = useState(false);
+  const [savingAssignees, setSavingAssignees] = useState(false);
+  const [savingReviewers, setSavingReviewers] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const labelsRef = useRef<HTMLDivElement>(null)
-  const assigneesRef = useRef<HTMLDivElement>(null)
-  const reviewersRef = useRef<HTMLDivElement>(null)
+  const labelsRef = useRef<HTMLDivElement>(null);
+  const assigneesRef = useRef<HTMLDivElement>(null);
+  const reviewersRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!openPopover) return
+    if (!openPopover) return;
 
     const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as Node
+      const target = event.target as Node;
       if (
-        openPopover === 'labels' &&
+        openPopover === "labels" &&
         labelsRef.current &&
         !labelsRef.current.contains(target)
       ) {
-        setOpenPopover(null)
+        setOpenPopover(null);
       }
       if (
-        openPopover === 'assignees' &&
+        openPopover === "assignees" &&
         assigneesRef.current &&
         !assigneesRef.current.contains(target)
       ) {
-        setOpenPopover(null)
+        setOpenPopover(null);
       }
       if (
-        openPopover === 'reviewers' &&
+        openPopover === "reviewers" &&
         reviewersRef.current &&
         !reviewersRef.current.contains(target)
       ) {
-        setOpenPopover(null)
+        setOpenPopover(null);
       }
-    }
+    };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpenPopover(null)
+      if (event.key === "Escape") {
+        setOpenPopover(null);
       }
-    }
+    };
 
-    document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [openPopover])
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [openPopover]);
 
   useEffect(() => {
-    if (openPopover !== 'assignees' || !canEdit || !currentUser) return
-    const q = assigneeSearch.trim()
+    if (openPopover !== "assignees" || !canEdit || !currentUser) return;
+    const q = assigneeSearch.trim();
     if (!q) {
-      setSearchedUsers([])
-      setSearchingUsers(false)
-      return
+      setSearchedUsers([]);
+      setSearchingUsers(false);
+      return;
     }
 
-    let cancelled = false
-    const controller = new AbortController()
-    setSearchingUsers(true)
+    let cancelled = false;
+    const controller = new AbortController();
+    setSearchingUsers(true);
 
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.user.searchUsers(q, { signal: controller.signal })
+        const res = await api.user.searchUsers(q, {
+          signal: controller.signal,
+        });
         if (!cancelled) {
-          setSearchedUsers(res.users ?? [])
+          setSearchedUsers(res.users ?? []);
         }
       } catch {
         if (!cancelled) {
-          setSearchedUsers([])
+          setSearchedUsers([]);
         }
       } finally {
         if (!cancelled) {
-          setSearchingUsers(false)
+          setSearchingUsers(false);
         }
       }
-    }, 180)
+    }, 180);
 
     return () => {
-      cancelled = true
-      controller.abort()
-      window.clearTimeout(timer)
-    }
-  }, [assigneeSearch, openPopover, canEdit, currentUser])
+      cancelled = true;
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [assigneeSearch, openPopover, canEdit, currentUser]);
 
   const selectedLabelIds = useMemo(
     () => new Set(selectedLabels.map((l) => l.id)),
     [selectedLabels],
-  )
+  );
 
   const selectedAssigneeIds = useMemo(
     () => new Set(selectedAssignees.map((u) => u.id)),
     [selectedAssignees],
-  )
+  );
 
   const filteredLabels = useMemo(() => {
-    const q = labelSearch.trim().toLowerCase()
-    if (!q) return availableLabels
+    const q = labelSearch.trim().toLowerCase();
+    if (!q) return availableLabels;
     return availableLabels.filter(
       (label) =>
         label.name.toLowerCase().includes(q) ||
         label.description.toLowerCase().includes(q),
-    )
-  }, [availableLabels, labelSearch])
+    );
+  }, [availableLabels, labelSearch]);
 
   const candidateAssignees = useMemo(() => {
-    const map = new Map<number, User>()
+    const map = new Map<number, User>();
     for (const user of selectedAssignees) {
-      map.set(user.id, user)
+      map.set(user.id, user);
     }
     if (repoOwner) {
-      map.set(repoOwner.id, repoOwner)
+      map.set(repoOwner.id, repoOwner);
     }
     if (currentUser) {
-      map.set(currentUser.id, currentUser)
+      map.set(currentUser.id, currentUser);
     }
     for (const collab of collaborators) {
-      map.set(collab.user.id, collab.user)
+      map.set(collab.user.id, collab.user);
     }
     for (const user of searchedUsers) {
-      map.set(user.id, user)
+      map.set(user.id, user);
     }
 
-    const q = assigneeSearch.trim().toLowerCase()
-    const list = Array.from(map.values())
-    if (!q) return list
+    const q = assigneeSearch.trim().toLowerCase();
+    const list = Array.from(map.values());
+    if (!q) return list;
     return list.filter(
       (u) =>
         u.username.toLowerCase().includes(q) ||
         u.display_name.toLowerCase().includes(q),
-    )
-  }, [selectedAssignees, repoOwner, currentUser, collaborators, searchedUsers, assigneeSearch])
+    );
+  }, [
+    selectedAssignees,
+    repoOwner,
+    currentUser,
+    collaborators,
+    searchedUsers,
+    assigneeSearch,
+  ]);
 
   const handleToggleLabel = async (labelId: number) => {
-    if (!onChangeLabels || savingLabels) return
+    if (!onChangeLabels || savingLabels) return;
     const nextIds = selectedLabelIds.has(labelId)
       ? selectedLabels.filter((l) => l.id !== labelId).map((l) => l.id)
-      : [...selectedLabels.map((l) => l.id), labelId]
+      : [...selectedLabels.map((l) => l.id), labelId];
 
-    setSavingLabels(true)
-    setError(null)
+    setSavingLabels(true);
+    setError(null);
     try {
-      await onChangeLabels(nextIds)
+      await onChangeLabels(nextIds);
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to update labels',
-      )
+            : "Failed to update labels",
+      );
     } finally {
-      setSavingLabels(false)
+      setSavingLabels(false);
     }
-  }
+  };
 
   const handleToggleAssignee = async (user: User) => {
-    if (!onChangeAssignees || savingAssignees) return
+    if (!onChangeAssignees || savingAssignees) return;
     const nextUsers = selectedAssigneeIds.has(user.id)
       ? selectedAssignees.filter((u) => u.id !== user.id)
-      : [...selectedAssignees, user]
-    const nextIds = nextUsers.map((u) => u.id)
+      : [...selectedAssignees, user];
+    const nextIds = nextUsers.map((u) => u.id);
 
-    setSavingAssignees(true)
-    setError(null)
+    setSavingAssignees(true);
+    setError(null);
     try {
-      await onChangeAssignees(nextIds, nextUsers)
+      await onChangeAssignees(nextIds, nextUsers);
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to update assignees',
-      )
+            : "Failed to update assignees",
+      );
     } finally {
-      setSavingAssignees(false)
+      setSavingAssignees(false);
     }
-  }
+  };
 
   // Current reviewers stay in the picker so ineligible ones can be removed.
   const pickerReviewers = (() => {
-    const map = new Map<number, User>()
-    for (const u of reviewerCandidates) map.set(u.id, u)
+    const map = new Map<number, User>();
+    for (const u of reviewerCandidates) map.set(u.id, u);
     for (const r of reviewers ?? []) {
-      if (!map.has(r.user.id)) map.set(r.user.id, r.user)
+      if (!map.has(r.user.id)) map.set(r.user.id, r.user);
     }
-    return Array.from(map.values())
-  })()
+    return Array.from(map.values());
+  })();
   const REVIEWED_LOCK_HINT =
-    'Only users with write access can remove a reviewer who has already reviewed'
+    "Only users with write access can remove a reviewer who has already reviewed";
   const isLockedReviewer = (userId: number) => {
-    const r = reviewers?.find((x) => x.user.id === userId)
+    const r = reviewers?.find((x) => x.user.id === userId);
     return Boolean(
       r &&
-        !viewerCanWrite &&
-        (r.state === 'approved' || r.state === 'changes_requested'),
-    )
-  }
+      !viewerCanWrite &&
+      (r.state === "approved" || r.state === "changes_requested"),
+    );
+  };
 
   const handleToggleReviewer = async (user: User) => {
-    if (!onChangeReviewers || savingReviewers || !reviewers) return
-    if (isLockedReviewer(user.id)) return
-    const currentIds = reviewers.map((r) => r.user.id)
+    if (!onChangeReviewers || savingReviewers || !reviewers) return;
+    if (isLockedReviewer(user.id)) return;
+    const currentIds = reviewers.map((r) => r.user.id);
     const nextIds = currentIds.includes(user.id)
       ? currentIds.filter((id) => id !== user.id)
-      : [...currentIds, user.id]
+      : [...currentIds, user.id];
 
-    setSavingReviewers(true)
-    setError(null)
+    setSavingReviewers(true);
+    setError(null);
     try {
-      await onChangeReviewers(nextIds)
+      await onChangeReviewers(nextIds);
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to update reviewers',
-      )
+            : "Failed to update reviewers",
+      );
     } finally {
-      setSavingReviewers(false)
+      setSavingReviewers(false);
     }
-  }
+  };
 
   return (
     <aside
-      className={['tngl-card divide-y divide-border-default', className]
+      className={["tngl-card divide-y divide-border-default", className]
         .filter(Boolean)
-        .join(' ')}
+        .join(" ")}
     >
       {/* Labels Section */}
       <div ref={labelsRef} className="relative p-3.5">
@@ -316,10 +330,10 @@ export function MetadataSidebar({
             <button
               type="button"
               onClick={() => {
-                setLabelSearch('')
-                setOpenPopover((prev) => (prev === 'labels' ? null : 'labels'))
+                setLabelSearch("");
+                setOpenPopover((prev) => (prev === "labels" ? null : "labels"));
               }}
-              aria-expanded={openPopover === 'labels'}
+              aria-expanded={openPopover === "labels"}
               aria-label="Edit labels"
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted transition-colors hover:bg-background-inset hover:text-foreground-default cursor-pointer"
             >
@@ -353,7 +367,7 @@ export function MetadataSidebar({
           <p className="text-xs text-foreground-subtle">None yet</p>
         )}
 
-        {openPopover === 'labels' && canEdit && onChangeLabels ? (
+        {openPopover === "labels" && canEdit && onChangeLabels ? (
           <div className="tngl-card absolute left-0 right-0 top-full z-30 mt-1.5 shadow-lg overflow-hidden">
             <div className="flex items-center justify-between border-b border-border-default bg-background-subtle px-2.5 py-1.5">
               <span className="text-[11px] font-semibold text-foreground-muted">
@@ -385,13 +399,13 @@ export function MetadataSidebar({
               {filteredLabels.length === 0 ? (
                 <div className="px-2.5 py-3 text-center text-xs text-foreground-subtle">
                   {availableLabels.length === 0
-                    ? 'No labels configured for this repository.'
-                    : 'No matching labels.'}
+                    ? "No labels configured for this repository."
+                    : "No matching labels."}
                 </div>
               ) : (
                 filteredLabels.map((label) => {
-                  const active = selectedLabelIds.has(label.id)
-                  const hex = label.color.replace(/^#/, '')
+                  const active = selectedLabelIds.has(label.id);
+                  const hex = label.color.replace(/^#/, "");
                   return (
                     <button
                       key={label.id}
@@ -420,7 +434,7 @@ export function MetadataSidebar({
                         ) : null}
                       </span>
                     </button>
-                  )
+                  );
                 })
               )}
             </div>
@@ -439,12 +453,12 @@ export function MetadataSidebar({
             <button
               type="button"
               onClick={() => {
-                setAssigneeSearch('')
+                setAssigneeSearch("");
                 setOpenPopover((prev) =>
-                  prev === 'assignees' ? null : 'assignees',
-                )
+                  prev === "assignees" ? null : "assignees",
+                );
               }}
-              aria-expanded={openPopover === 'assignees'}
+              aria-expanded={openPopover === "assignees"}
               aria-label="Edit assignees"
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted transition-colors hover:bg-background-inset hover:text-foreground-default cursor-pointer"
             >
@@ -508,7 +522,7 @@ export function MetadataSidebar({
           </div>
         )}
 
-        {openPopover === 'assignees' && canEdit && onChangeAssignees ? (
+        {openPopover === "assignees" && canEdit && onChangeAssignees ? (
           <div className="tngl-card absolute left-0 right-0 top-full z-30 mt-1.5 shadow-lg overflow-hidden">
             <div className="flex items-center justify-between border-b border-border-default bg-background-subtle px-2.5 py-1.5">
               <span className="text-[11px] font-semibold text-foreground-muted">
@@ -542,11 +556,11 @@ export function MetadataSidebar({
             <div className="max-h-56 overflow-y-auto p-1">
               {candidateAssignees.length === 0 ? (
                 <div className="px-2.5 py-3 text-center text-xs text-foreground-subtle">
-                  {searchingUsers ? 'Searching...' : 'No matching users.'}
+                  {searchingUsers ? "Searching..." : "No matching users."}
                 </div>
               ) : (
                 candidateAssignees.map((user) => {
-                  const active = selectedAssigneeIds.has(user.id)
+                  const active = selectedAssigneeIds.has(user.id);
                   return (
                     <button
                       key={user.id}
@@ -568,13 +582,13 @@ export function MetadataSidebar({
                       <span className="min-w-0 flex-1 truncate">
                         <span className="font-medium text-foreground-default">
                           {user.display_name || user.username}
-                        </span>{' '}
+                        </span>{" "}
                         <span className="font-mono text-[11px] text-foreground-subtle">
                           @{user.username}
                         </span>
                       </span>
                     </button>
-                  )
+                  );
                 })
               )}
             </div>
@@ -595,10 +609,10 @@ export function MetadataSidebar({
                 type="button"
                 onClick={() =>
                   setOpenPopover((prev) =>
-                    prev === 'reviewers' ? null : 'reviewers',
+                    prev === "reviewers" ? null : "reviewers",
                   )
                 }
-                aria-expanded={openPopover === 'reviewers'}
+                aria-expanded={openPopover === "reviewers"}
                 aria-label="Edit reviewers"
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted transition-colors hover:bg-background-inset hover:text-foreground-default cursor-pointer"
               >
@@ -615,22 +629,26 @@ export function MetadataSidebar({
           {reviewers.length > 0 ? (
             <ul className="space-y-2">
               {reviewers.map((reviewer) => {
-                const { user } = reviewer
-                const stateMeta = REVIEWER_STATE[reviewer.state]
+                const { user } = reviewer;
+                const stateMeta = REVIEWER_STATE[reviewer.state];
                 return (
                   <li
                     key={user.id}
-                    title={reviewer.eligible ? undefined : 'No longer counts toward required approvals'}
+                    title={
+                      reviewer.eligible
+                        ? undefined
+                        : "No longer counts toward required approvals"
+                    }
                     className="flex items-center justify-between gap-2 text-xs"
                   >
                     <AppLink
                       href={`/${user.username}`}
                       className={[
-                        'flex min-w-0 items-center gap-2 hover:text-foreground-info',
+                        "flex min-w-0 items-center gap-2 hover:text-foreground-info",
                         reviewer.eligible
-                          ? 'text-foreground-default'
-                          : 'text-foreground-subtle line-through opacity-70',
-                      ].join(' ')}
+                          ? "text-foreground-default"
+                          : "text-foreground-subtle line-through opacity-70",
+                      ].join(" ")}
                     >
                       <Avatar
                         username={user.username}
@@ -654,14 +672,14 @@ export function MetadataSidebar({
                       {stateMeta.label}
                     </span>
                   </li>
-                )
+                );
               })}
             </ul>
           ) : (
             <p className="text-xs text-foreground-subtle">No reviewers</p>
           )}
 
-          {openPopover === 'reviewers' && canEdit && onChangeReviewers ? (
+          {openPopover === "reviewers" && canEdit && onChangeReviewers ? (
             <div className="tngl-card absolute left-0 right-0 top-full z-30 mt-1.5 shadow-lg overflow-hidden">
               <div className="flex items-center justify-between border-b border-border-default bg-background-subtle px-2.5 py-1.5">
                 <span className="text-[11px] font-semibold text-foreground-muted">
@@ -683,8 +701,8 @@ export function MetadataSidebar({
                   </div>
                 ) : (
                   pickerReviewers.map((user) => {
-                    const active = reviewers.some((r) => r.user.id === user.id)
-                    const locked = active && isLockedReviewer(user.id)
+                    const active = reviewers.some((r) => r.user.id === user.id);
+                    const locked = active && isLockedReviewer(user.id);
                     return (
                       <button
                         key={user.id}
@@ -707,13 +725,13 @@ export function MetadataSidebar({
                         <span className="min-w-0 flex-1 truncate">
                           <span className="font-medium text-foreground-default">
                             {user.display_name || user.username}
-                          </span>{' '}
+                          </span>{" "}
                           <span className="font-mono text-[11px] text-foreground-subtle">
                             @{user.username}
                           </span>
                         </span>
                       </button>
-                    )
+                    );
                   })
                 )}
               </div>
@@ -729,5 +747,5 @@ export function MetadataSidebar({
         </div>
       ) : null}
     </aside>
-  )
+  );
 }

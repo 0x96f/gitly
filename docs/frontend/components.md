@@ -10,6 +10,7 @@ Each folder under `web/src/components` has an `index.ts` barrel. Import from the
 | `Badge`, `LabelChip` | `Badge` variants: `default`, `open`, `closed`, `merged`, `info`, `warning`, `danger`. `LabelChip` takes `name`, `color`, optional `onClick` and `onRemove`. |
 | `Button`, `buttonVariants` | Variants `default`, `primary`, `emphasis`, `ghost`, `danger`, `success`. Sizes `xs`, `sm`, `md`. `asChild` copies the classes onto a child element. Use `buttonVariants(...)` to style a `Link`. |
 | `Dropdown`, `DropdownItem`, `DropdownLabel`, `DropdownSeparator` | Click-to-open menu. `trigger` can be a node or `(open) => node`. Closes on outside click and Escape. |
+| `FolderTabs`, `FolderTab`, `FolderTabLink` | Folder-style tabs that sit on top of a card. `FolderTabs` is the container. Its `variant` is `tablist` (default) or `nav`. `FolderTab` is a button that switches content in place. `FolderTabLink` is a router link with the usual `to` and `params`. Both take `active`, an optional `icon`, and an optional `count` badge. Used on the dashboard, repo pages and settings. |
 | `Input`, `Textarea` | Styled fields with an `error` flag. |
 | `Modal` | Portal dialog with `open`, `onClose`, `title`, `description`, `size` (`sm`, `md`, `lg`), `footer`. Locks body scroll and closes on Escape. |
 | `RelativeTime`, `formatRelativeTime` | `<time>` that shows a UTC date on first render and switches to relative text after mount, updating each minute. This avoids a hydration mismatch. |
@@ -18,7 +19,7 @@ Each folder under `web/src/components` has an `index.ts` barrel. Import from the
 
 | Component | What it does |
 | --- | --- |
-| `Topbar` | Logo, nav (Repositories, Admin for admins), a "New" button, and a user menu with profile, settings and sign out. Props: `user`, `currentPath`, `onLogout`. |
+| `Topbar` | Logo, nav (Repositories, Admin for admins), a "New" button, and a user menu with profile, settings and sign out. Below the `md` breakpoint the nav and "New" button are hidden. A menu button opens a drawer that slides in from the left with those links plus Profile and Settings. The drawer closes on Escape, a backdrop click, a link click, or a route change. Props: `user`, `currentPath`, `onLogout`. |
 | `PageContainer` | Centered max-width wrapper. Props: `wide`, `flush`. |
 | `ThemeToggle` | Cycles system, light, dark through `useTheme` ([styling.md](styling.md)). |
 

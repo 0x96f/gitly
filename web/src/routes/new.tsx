@@ -1,54 +1,61 @@
-import { useState, type FormEvent } from 'react'
-import { createFileRoute, Link, redirect, useRouter } from '@tanstack/react-router'
-import { AlertCircle, Globe, Lock } from 'lucide-react'
-import { PageContainer } from '~/components/shell'
-import { Avatar, Button, buttonVariants, Input } from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
+import { useState, type FormEvent } from "react";
+import {
+  createFileRoute,
+  Link,
+  redirect,
+  useRouter,
+} from "@tanstack/react-router";
+import { AlertCircle, Globe, Lock } from "lucide-react";
+import { PageContainer } from "~/components/shell";
+import { Avatar, Button, buttonVariants, Input } from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
 
-export const Route = createFileRoute('/new')({
+export const Route = createFileRoute("/new")({
   beforeLoad: ({ context }) => {
     if (!context.currentUser) {
-      throw redirect({ to: '/login', search: { return_url: '/new' } })
+      throw redirect({ to: "/login", search: { return_url: "/new" } });
     }
   },
   head: () => ({
-    meta: [{ title: 'New repository — Gitly' }],
+    meta: [{ title: "New repository — Gitly" }],
   }),
   component: NewRepositoryPage,
-})
+});
 
 function NewRepositoryPage() {
-  const { currentUser } = Route.useRouteContext()
-  const router = useRouter()
+  const { currentUser } = Route.useRouteContext();
+  const router = useRouter();
 
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [website, setWebsite] = useState('')
-  const [isPrivate, setIsPrivate] = useState(false)
-  const [initReadme, setInitReadme] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [website, setWebsite] = useState("");
+  const [isPrivate, setIsPrivate] = useState(false);
+  const [initReadme, setInitReadme] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   if (!currentUser) {
-    return null
+    return null;
   }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (submitting) return
+    event.preventDefault();
+    if (submitting) return;
 
-    const trimmedName = name.trim()
+    const trimmedName = name.trim();
     if (!trimmedName) {
-      setError('Repository name is required.')
-      return
+      setError("Repository name is required.");
+      return;
     }
     if (!/^[a-zA-Z0-9._-]+$/.test(trimmedName)) {
-      setError('Repository name may only contain letters, numbers, dots, hyphens, and underscores.')
-      return
+      setError(
+        "Repository name may only contain letters, numbers, dots, hyphens, and underscores.",
+      );
+      return;
     }
 
-    setError(null)
-    setSubmitting(true)
+    setError(null);
+    setSubmitting(true);
 
     try {
       const { repo } = await api.repos.create({
@@ -57,14 +64,16 @@ function NewRepositoryPage() {
         website: website.trim() || undefined,
         is_private: isPrivate,
         init_readme: initReadme,
-      })
-      router.history.push(`/${repo.owner.username}/${repo.name}`)
+      });
+      router.history.push(`/${repo.owner.username}/${repo.name}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to create repository.')
+      setError(
+        err instanceof ApiError ? err.message : "Failed to create repository.",
+      );
     } finally {
-      setSubmitting(false)
+      setSubmitting(false);
     }
-  }
+  };
 
   return (
     <PageContainer className="max-w-2xl">
@@ -73,7 +82,8 @@ function NewRepositoryPage() {
           Create a new repository
         </h1>
         <p className="mt-0.5 text-xs text-foreground-muted">
-          A repository hosts your Git history, branches, issues, and pull requests.
+          A repository hosts your Git history, branches, issues, and pull
+          requests.
         </p>
       </div>
 
@@ -127,7 +137,10 @@ function NewRepositoryPage() {
                 htmlFor="repo-description"
                 className="mb-1.5 block text-xs font-medium text-foreground-default"
               >
-                Description <span className="font-normal text-foreground-subtle">(optional)</span>
+                Description{" "}
+                <span className="font-normal text-foreground-subtle">
+                  (optional)
+                </span>
               </label>
               <Input
                 id="repo-description"
@@ -143,7 +156,10 @@ function NewRepositoryPage() {
                 htmlFor="repo-website"
                 className="mb-1.5 block text-xs font-medium text-foreground-default"
               >
-                Website <span className="font-normal text-foreground-subtle">(optional)</span>
+                Website{" "}
+                <span className="font-normal text-foreground-subtle">
+                  (optional)
+                </span>
               </label>
               <Input
                 id="repo-website"
@@ -162,11 +178,11 @@ function NewRepositoryPage() {
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <label
                   className={[
-                    'flex cursor-pointer items-start gap-2.5 rounded-md border p-3.5 transition-colors',
+                    "flex cursor-pointer items-start gap-2.5 rounded-md border p-3.5 transition-colors",
                     !isPrivate
-                      ? 'border-border-focus bg-background-info-subtle/60'
-                      : 'border-border-default bg-background-subtle/40 hover:border-border-strong',
-                  ].join(' ')}
+                      ? "border-border-focus bg-background-info-subtle/60"
+                      : "border-border-default bg-background-subtle/40 hover:border-border-strong",
+                  ].join(" ")}
                 >
                   <input
                     type="radio"
@@ -190,11 +206,11 @@ function NewRepositoryPage() {
 
                 <label
                   className={[
-                    'flex cursor-pointer items-start gap-2.5 rounded-md border p-3.5 transition-colors',
+                    "flex cursor-pointer items-start gap-2.5 rounded-md border p-3.5 transition-colors",
                     isPrivate
-                      ? 'border-border-focus bg-background-info-subtle/60'
-                      : 'border-border-default bg-background-subtle/40 hover:border-border-strong',
-                  ].join(' ')}
+                      ? "border-border-focus bg-background-info-subtle/60"
+                      : "border-border-default bg-background-subtle/40 hover:border-border-strong",
+                  ].join(" ")}
                 >
                   <input
                     type="radio"
@@ -229,10 +245,12 @@ function NewRepositoryPage() {
                 />
                 <div>
                   <div className="text-xs font-medium text-foreground-default">
-                    Initialize with a <code className="font-mono">README.md</code>
+                    Initialize with a{" "}
+                    <code className="font-mono">README.md</code>
                   </div>
                   <div className="mt-0.5 text-[11px] text-foreground-muted">
-                    Creates an initial commit so you can clone or browse immediately.
+                    Creates an initial commit so you can clone or browse
+                    immediately.
                   </div>
                 </div>
               </label>
@@ -242,16 +260,21 @@ function NewRepositoryPage() {
           <div className="flex items-center justify-end gap-2 border-t border-border-default bg-background-subtle px-5 py-3">
             <Link
               to="/"
-              className={buttonVariants({ variant: 'default', size: 'md' })}
+              className={buttonVariants({ variant: "default", size: "md" })}
             >
               Cancel
             </Link>
-            <Button type="submit" variant="primary" size="md" disabled={submitting}>
-              {submitting ? 'Creating repository…' : 'Create repository'}
+            <Button
+              type="submit"
+              variant="primary"
+              size="md"
+              disabled={submitting}
+            >
+              {submitting ? "Creating repository…" : "Create repository"}
             </Button>
           </div>
         </form>
       </div>
     </PageContainer>
-  )
+  );
 }

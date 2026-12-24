@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { createFileRoute } from '@tanstack/react-router'
+import { useEffect, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
 import {
   AlertCircle,
   ArrowLeft,
@@ -8,19 +8,19 @@ import {
   Loader2,
   Pencil,
   RotateCcw,
-} from 'lucide-react'
+} from "lucide-react";
 import {
   AppLink,
   CommentCard,
   loadIssueDetailFn,
   MetadataSidebar,
   NotFoundCard,
-} from '~/components/issues-prs'
+} from "~/components/issues-prs";
 import {
   MarkdownEditor,
   MentionsProvider,
   useMentionedUsers,
-} from '~/components/markdown'
+} from "~/components/markdown";
 import {
   Avatar,
   Badge,
@@ -28,20 +28,20 @@ import {
   buttonVariants,
   Input,
   RelativeTime,
-} from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
-import type { Issue, IssueComment } from '~/lib/types'
+} from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
+import type { Issue, IssueComment } from "~/lib/types";
 
-export const Route = createFileRoute('/$owner/$repo/issues/$number')({
+export const Route = createFileRoute("/$owner/$repo/issues/$number")({
   loader: async ({ params }) => {
-    const num = Number.parseInt(params.number, 10)
+    const num = Number.parseInt(params.number, 10);
     return loadIssueDetailFn({
       data: {
         owner: params.owner,
         repo: params.repo,
         number: num,
       },
-    })
+    });
   },
   head: ({ params, loaderData }) => ({
     meta: [
@@ -53,47 +53,47 @@ export const Route = createFileRoute('/$owner/$repo/issues/$number')({
     ],
   }),
   component: IssueDetailPage,
-})
+});
 
 function IssueDetailPage() {
-  const { owner, repo, number } = Route.useParams()
-  const loaderData = Route.useLoaderData()
+  const { owner, repo, number } = Route.useParams();
+  const loaderData = Route.useLoaderData();
   const {
     currentUser,
     repo: repoData,
     labels: availableLabels,
     collaborators,
-  } = loaderData
+  } = loaderData;
 
   const [issue, setIssue] = useState<Issue | null>(
     loaderData.detail?.issue ?? null,
-  )
+  );
   const [comments, setComments] = useState<IssueComment[]>(
     loaderData.detail?.comments ?? [],
-  )
+  );
   const [mentionedUsers, addMentionedUsers] = useMentionedUsers(
     loaderData.detail?.mentioned_users,
-  )
+  );
 
   // Keep local state in sync when navigating between issues
   useEffect(() => {
-    setIssue(loaderData.detail?.issue ?? null)
-    setComments(loaderData.detail?.comments ?? [])
-    setEditingTitle(false)
-    setNewComment('')
-    setCommentError(null)
-    setActionError(null)
-  }, [loaderData.detail])
+    setIssue(loaderData.detail?.issue ?? null);
+    setComments(loaderData.detail?.comments ?? []);
+    setEditingTitle(false);
+    setNewComment("");
+    setCommentError(null);
+    setActionError(null);
+  }, [loaderData.detail]);
 
-  const [editingTitle, setEditingTitle] = useState(false)
-  const [titleDraft, setTitleDraft] = useState('')
-  const [savingTitle, setSavingTitle] = useState(false)
-  const [togglingState, setTogglingState] = useState(false)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [savingTitle, setSavingTitle] = useState(false);
+  const [togglingState, setTogglingState] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const [newComment, setNewComment] = useState('')
-  const [postingComment, setPostingComment] = useState(false)
-  const [commentError, setCommentError] = useState<string | null>(null)
+  const [newComment, setNewComment] = useState("");
+  const [postingComment, setPostingComment] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
 
   if (!repoData) {
     return (
@@ -103,7 +103,7 @@ function IssueDetailPage() {
         backHref="/"
         backLabel="Back to home"
       />
-    )
+    );
   }
 
   if (!issue) {
@@ -114,111 +114,111 @@ function IssueDetailPage() {
         backHref={`/${owner}/${repo}/issues`}
         backLabel="Back to issues"
       />
-    )
+    );
   }
 
-  const isAuthor = Boolean(currentUser && currentUser.id === issue.author.id)
+  const isAuthor = Boolean(currentUser && currentUser.id === issue.author.id);
   const canEditIssue = Boolean(
     currentUser && (repoData.viewer_can_write || isAuthor),
-  )
+  );
 
   const handleStartEditTitle = () => {
-    setTitleDraft(issue.title)
-    setActionError(null)
-    setEditingTitle(true)
-  }
+    setTitleDraft(issue.title);
+    setActionError(null);
+    setEditingTitle(true);
+  };
 
   const handleSaveTitle = async () => {
-    const trimmed = titleDraft.trim()
-    if (!trimmed || savingTitle) return
-    setSavingTitle(true)
-    setActionError(null)
+    const trimmed = titleDraft.trim();
+    if (!trimmed || savingTitle) return;
+    setSavingTitle(true);
+    setActionError(null);
     try {
       const res = await api.issues.update(owner, repo, issue.number, {
         title: trimmed,
-      })
-      setIssue(res.issue)
-      setEditingTitle(false)
+      });
+      setIssue(res.issue);
+      setEditingTitle(false);
     } catch (err) {
       setActionError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to update issue title',
-      )
+            : "Failed to update issue title",
+      );
     } finally {
-      setSavingTitle(false)
+      setSavingTitle(false);
     }
-  }
+  };
 
   const handleSaveBody = async (nextBody: string) => {
     const res = await api.issues.update(owner, repo, issue.number, {
       body: nextBody,
-    })
-    setIssue(res.issue)
-    addMentionedUsers(res.mentioned_users)
-  }
+    });
+    setIssue(res.issue);
+    addMentionedUsers(res.mentioned_users);
+  };
 
   const handleToggleState = async () => {
-    if (!canEditIssue || togglingState) return
-    setTogglingState(true)
-    setActionError(null)
-    const nextState = issue.state === 'open' ? 'closed' : 'open'
+    if (!canEditIssue || togglingState) return;
+    setTogglingState(true);
+    setActionError(null);
+    const nextState = issue.state === "open" ? "closed" : "open";
     try {
       // If user typed a comment before clicking Close/Reopen in composer, post it first
       if (newComment.trim()) {
         const created = await api.issues.addComment(owner, repo, issue.number, {
           body: newComment.trim(),
-        })
-        setComments((prev) => [...prev, created.comment])
-        addMentionedUsers(created.mentioned_users)
-        setNewComment('')
+        });
+        setComments((prev) => [...prev, created.comment]);
+        addMentionedUsers(created.mentioned_users);
+        setNewComment("");
       }
       const res = await api.issues.update(owner, repo, issue.number, {
         state: nextState,
-      })
-      setIssue(res.issue)
+      });
+      setIssue(res.issue);
     } catch (err) {
       setActionError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : `Failed to ${nextState === 'closed' ? 'close' : 'reopen'} issue`,
-      )
+            : `Failed to ${nextState === "closed" ? "close" : "reopen"} issue`,
+      );
     } finally {
-      setTogglingState(false)
+      setTogglingState(false);
     }
-  }
+  };
 
   const handleAddComment = async () => {
-    const trimmed = newComment.trim()
-    if (!trimmed || postingComment) return
-    setPostingComment(true)
-    setCommentError(null)
+    const trimmed = newComment.trim();
+    if (!trimmed || postingComment) return;
+    setPostingComment(true);
+    setCommentError(null);
     try {
       const res = await api.issues.addComment(owner, repo, issue.number, {
         body: trimmed,
-      })
-      setComments((prev) => [...prev, res.comment])
-      addMentionedUsers(res.mentioned_users)
-      setNewComment('')
+      });
+      setComments((prev) => [...prev, res.comment]);
+      addMentionedUsers(res.mentioned_users);
+      setNewComment("");
       setIssue((prev) =>
         prev ? { ...prev, comments_count: prev.comments_count + 1 } : prev,
-      )
+      );
     } catch (err) {
       setCommentError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to post comment',
-      )
+            : "Failed to post comment",
+      );
     } finally {
-      setPostingComment(false)
+      setPostingComment(false);
     }
-  }
+  };
 
   const handleUpdateComment = async (commentId: number, body: string) => {
     const res = await api.issues.updateComment(
@@ -227,27 +227,27 @@ function IssueDetailPage() {
       issue.number,
       commentId,
       { body },
-    )
+    );
     setComments((prev) =>
       prev.map((c) => (c.id === commentId ? res.comment : c)),
-    )
-    addMentionedUsers(res.mentioned_users)
-  }
+    );
+    addMentionedUsers(res.mentioned_users);
+  };
 
   const handleDeleteComment = async (commentId: number) => {
-    await api.issues.deleteComment(owner, repo, issue.number, commentId)
-    setComments((prev) => prev.filter((c) => c.id !== commentId))
+    await api.issues.deleteComment(owner, repo, issue.number, commentId);
+    setComments((prev) => prev.filter((c) => c.id !== commentId));
     setIssue((prev) =>
       prev
         ? { ...prev, comments_count: Math.max(0, prev.comments_count - 1) }
         : prev,
-    )
-  }
+    );
+  };
 
   const handleUpdateLabels = async (labelIds: number[]) => {
-    const res = await api.issues.setLabels(owner, repo, issue.number, labelIds)
-    setIssue((prev) => (prev ? { ...prev, labels: res.labels ?? [] } : prev))
-  }
+    const res = await api.issues.setLabels(owner, repo, issue.number, labelIds);
+    setIssue((prev) => (prev ? { ...prev, labels: res.labels ?? [] } : prev));
+  };
 
   const handleUpdateAssignees = async (userIds: number[]) => {
     const res = await api.issues.setAssignees(
@@ -255,11 +255,11 @@ function IssueDetailPage() {
       repo,
       issue.number,
       userIds,
-    )
+    );
     setIssue((prev) =>
       prev ? { ...prev, assignees: res.assignees ?? [] } : prev,
-    )
-  }
+    );
+  };
 
   return (
     <MentionsProvider value={mentionedUsers}>
@@ -295,13 +295,13 @@ function IssueDetailPage() {
                 >
                   {togglingState ? (
                     <Loader2 className="size-3 animate-spin" />
-                  ) : issue.state === 'open' ? (
+                  ) : issue.state === "open" ? (
                     <CheckCircle2 className="size-3 text-foreground-danger" />
                   ) : (
                     <RotateCcw className="size-3 text-foreground-success" />
                   )}
                   <span>
-                    {issue.state === 'open' ? 'Close issue' : 'Reopen issue'}
+                    {issue.state === "open" ? "Close issue" : "Reopen issue"}
                   </span>
                 </Button>
               </div>
@@ -314,11 +314,11 @@ function IssueDetailPage() {
                 value={titleDraft}
                 onChange={(e) => setTitleDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    void handleSaveTitle()
-                  } else if (e.key === 'Escape') {
-                    setEditingTitle(false)
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSaveTitle();
+                  } else if (e.key === "Escape") {
+                    setEditingTitle(false);
                   }
                 }}
                 disabled={savingTitle}
@@ -331,7 +331,7 @@ function IssueDetailPage() {
                 disabled={savingTitle || !titleDraft.trim()}
                 onClick={() => void handleSaveTitle()}
               >
-                {savingTitle ? 'Saving…' : 'Save'}
+                {savingTitle ? "Saving…" : "Save"}
               </Button>
               <Button
                 size="sm"
@@ -344,7 +344,7 @@ function IssueDetailPage() {
             </div>
           ) : (
             <h1 className="text-lg font-semibold tracking-tight text-foreground-default">
-              <span>{issue.title}</span>{' '}
+              <span>{issue.title}</span>{" "}
               <span className="font-mono font-normal text-foreground-subtle">
                 #{issue.number}
               </span>
@@ -352,13 +352,13 @@ function IssueDetailPage() {
           )}
 
           <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
-            <Badge variant={issue.state === 'open' ? 'open' : 'closed'}>
-              {issue.state === 'open' ? (
+            <Badge variant={issue.state === "open" ? "open" : "closed"}>
+              {issue.state === "open" ? (
                 <CircleDot className="size-3" />
               ) : (
                 <CheckCircle2 className="size-3" />
               )}
-              {issue.state === 'open' ? 'Open' : 'Closed'}
+              {issue.state === "open" ? "Open" : "Closed"}
             </Badge>
 
             <AppLink
@@ -374,14 +374,14 @@ function IssueDetailPage() {
             </AppLink>
 
             <span className="text-foreground-subtle">
-              opened this issue <RelativeTime date={issue.created_at} /> ·{' '}
-              {comments.length} {comments.length === 1 ? 'comment' : 'comments'}
+              opened this issue <RelativeTime date={issue.created_at} /> ·{" "}
+              {comments.length} {comments.length === 1 ? "comment" : "comments"}
             </span>
 
-            {issue.state === 'closed' && issue.closed_at ? (
+            {issue.state === "closed" && issue.closed_at ? (
               <span className="text-foreground-subtle">
-                · closed{' '}
-                {issue.closed_by ? `by @${issue.closed_by.username} ` : ''}
+                · closed{" "}
+                {issue.closed_by ? `by @${issue.closed_by.username} ` : ""}
                 <RelativeTime date={issue.closed_at} />
               </span>
             ) : null}
@@ -416,9 +416,9 @@ function IssueDetailPage() {
             {comments.map((comment) => {
               const canModifyComment = Boolean(
                 currentUser &&
-                  (repoData.viewer_can_write ||
-                    currentUser.id === comment.author.id),
-              )
+                (repoData.viewer_can_write ||
+                  currentUser.id === comment.author.id),
+              );
               return (
                 <CommentCard
                   key={comment.id}
@@ -436,7 +436,7 @@ function IssueDetailPage() {
                   onSave={(body) => handleUpdateComment(comment.id, body)}
                   onDelete={() => handleDeleteComment(comment.id)}
                 />
-              )
+              );
             })}
 
             {/* New comment composer */}
@@ -479,19 +479,19 @@ function IssueDetailPage() {
                     >
                       {togglingState ? (
                         <Loader2 className="size-3.5 animate-spin" />
-                      ) : issue.state === 'open' ? (
+                      ) : issue.state === "open" ? (
                         <CheckCircle2 className="size-3.5 text-foreground-danger" />
                       ) : (
                         <RotateCcw className="size-3.5 text-foreground-success" />
                       )}
                       <span>
-                        {issue.state === 'open'
+                        {issue.state === "open"
                           ? newComment.trim()
-                            ? 'Close with comment'
-                            : 'Close issue'
+                            ? "Close with comment"
+                            : "Close issue"
                           : newComment.trim()
-                            ? 'Reopen with comment'
-                            : 'Reopen issue'}
+                            ? "Reopen with comment"
+                            : "Reopen issue"}
                       </span>
                     </Button>
                   ) : null}
@@ -508,7 +508,7 @@ function IssueDetailPage() {
                         <span>Commenting…</span>
                       </>
                     ) : (
-                      'Comment'
+                      "Comment"
                     )}
                   </Button>
                 </div>
@@ -518,7 +518,10 @@ function IssueDetailPage() {
                 <span>Sign in to join the conversation on this issue.</span>
                 <AppLink
                   href={`/login?return_url=${encodeURIComponent(`/${owner}/${repo}/issues/${issue.number}`)}`}
-                  className={buttonVariants({ variant: 'emphasis', size: 'sm' })}
+                  className={buttonVariants({
+                    variant: "emphasis",
+                    size: "sm",
+                  })}
                 >
                   Sign in to comment
                 </AppLink>
@@ -542,5 +545,5 @@ function IssueDetailPage() {
         </div>
       </div>
     </MentionsProvider>
-  )
+  );
 }

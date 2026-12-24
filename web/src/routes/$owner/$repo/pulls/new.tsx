@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { createFileRoute, redirect, useRouter } from '@tanstack/react-router'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import {
   AlertCircle,
   AlertTriangle,
@@ -12,50 +12,52 @@ import {
   GitFork,
   GitPullRequest,
   Loader2,
-} from 'lucide-react'
-import { DiffViewer } from '~/components/code'
+} from "lucide-react";
+import { DiffViewer } from "~/components/code";
 import {
   AppLink,
   loadNewPullDataFn,
   MetadataSidebar,
   NotFoundCard,
-} from '~/components/issues-prs'
-import { MarkdownEditor } from '~/components/markdown'
+} from "~/components/issues-prs";
+import { MarkdownEditor } from "~/components/markdown";
 import {
   Badge,
   Button,
   buttonVariants,
   Input,
   RelativeTime,
-} from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
-import { DiffWorkerProvider } from '~/lib/diffs'
-import { useTheme } from '~/lib/theme'
-import type { BranchInfo, CompareResponse, Repo, User } from '~/lib/types'
+} from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
+import { DiffWorkerProvider } from "~/lib/diffs";
+import { useTheme } from "~/lib/theme";
+import type { BranchInfo, CompareResponse, Repo, User } from "~/lib/types";
 
 interface NewPullSearch {
-  base?: string
-  head?: string
-  head_repo?: string
+  base?: string;
+  head?: string;
+  head_repo?: string;
 }
 
-export const Route = createFileRoute('/$owner/$repo/pulls/new')({
+export const Route = createFileRoute("/$owner/$repo/pulls/new")({
   validateSearch: (search: Record<string, unknown>): NewPullSearch => ({
-    base: typeof search.base === 'string' && search.base ? search.base : undefined,
-    head: typeof search.head === 'string' && search.head ? search.head : undefined,
+    base:
+      typeof search.base === "string" && search.base ? search.base : undefined,
+    head:
+      typeof search.head === "string" && search.head ? search.head : undefined,
     head_repo:
-      typeof search.head_repo === 'string' && search.head_repo
+      typeof search.head_repo === "string" && search.head_repo
         ? search.head_repo
         : undefined,
   }),
   beforeLoad: ({ context, params }) => {
     if (!context.currentUser) {
       throw redirect({
-        to: '/login',
+        to: "/login",
         search: {
           return_url: `/${params.owner}/${params.repo}/pulls/new`,
         },
-      })
+      });
     }
   },
   loader: async ({ params }) => {
@@ -64,7 +66,7 @@ export const Route = createFileRoute('/$owner/$repo/pulls/new')({
         owner: params.owner,
         repo: params.repo,
       },
-    })
+    });
   },
   head: ({ params }) => ({
     meta: [
@@ -72,17 +74,17 @@ export const Route = createFileRoute('/$owner/$repo/pulls/new')({
     ],
   }),
   component: NewPullPage,
-})
+});
 
 function repoKey(r: { owner: { username: string }; name: string }): string {
-  return `${r.owner.username}/${r.name}`
+  return `${r.owner.username}/${r.name}`;
 }
 
 function NewPullPage() {
-  const { owner, repo } = Route.useParams()
-  const search = Route.useSearch()
-  const router = useRouter()
-  const { resolved: resolvedTheme } = useTheme()
+  const { owner, repo } = Route.useParams();
+  const search = Route.useSearch();
+  const router = useRouter();
+  const { resolved: resolvedTheme } = useTheme();
   const {
     currentUser,
     repo: repoData,
@@ -90,155 +92,162 @@ function NewPullPage() {
     forks,
     labels: availableLabels,
     collaborators,
-  } = Route.useLoaderData()
+  } = Route.useLoaderData();
 
-  const baseRepoKey = `${owner}/${repo}`
+  const baseRepoKey = `${owner}/${repo}`;
 
   // Ordered head repository options: current repo + user's own fork(s) first + remaining forks
   const headRepoOptions = useMemo(() => {
-    if (!repoData) return [] as Repo[]
-    const map = new Map<string, Repo>()
-    map.set(repoKey(repoData), repoData)
+    if (!repoData) return [] as Repo[];
+    const map = new Map<string, Repo>();
+    map.set(repoKey(repoData), repoData);
 
     const sortedForks = [...forks].sort((a, b) => {
-      const aMine = currentUser && a.owner.id === currentUser.id ? 0 : 1
-      const bMine = currentUser && b.owner.id === currentUser.id ? 0 : 1
-      if (aMine !== bMine) return aMine - bMine
-      return repoKey(a).localeCompare(repoKey(b))
-    })
+      const aMine = currentUser && a.owner.id === currentUser.id ? 0 : 1;
+      const bMine = currentUser && b.owner.id === currentUser.id ? 0 : 1;
+      if (aMine !== bMine) return aMine - bMine;
+      return repoKey(a).localeCompare(repoKey(b));
+    });
 
     for (const fork of sortedForks) {
-      map.set(repoKey(fork), fork)
+      map.set(repoKey(fork), fork);
     }
 
-    return Array.from(map.values())
-  }, [repoData, forks, currentUser])
+    return Array.from(map.values());
+  }, [repoData, forks, currentUser]);
 
   const defaultBaseBranch = useMemo(() => {
     if (search.base && baseBranches.some((b) => b.name === search.base)) {
-      return search.base
+      return search.base;
     }
     if (
       repoData?.default_branch &&
       baseBranches.some((b) => b.name === repoData.default_branch)
     ) {
-      return repoData.default_branch
+      return repoData.default_branch;
     }
-    return baseBranches[0]?.name ?? repoData?.default_branch ?? 'main'
-  }, [search.base, baseBranches, repoData])
+    return baseBranches[0]?.name ?? repoData?.default_branch ?? "main";
+  }, [search.base, baseBranches, repoData]);
 
   const initialHeadRepo = useMemo(() => {
     if (
       search.head_repo &&
       headRepoOptions.some((r) => repoKey(r) === search.head_repo)
     ) {
-      return search.head_repo
+      return search.head_repo;
     }
-    return baseRepoKey
-  }, [search.head_repo, headRepoOptions, baseRepoKey])
+    return baseRepoKey;
+  }, [search.head_repo, headRepoOptions, baseRepoKey]);
 
-  const [baseBranch, setBaseBranch] = useState(defaultBaseBranch)
-  const [headRepoKey, setHeadRepoKey] = useState(initialHeadRepo)
+  const [baseBranch, setBaseBranch] = useState(defaultBaseBranch);
+  const [headRepoKey, setHeadRepoKey] = useState(initialHeadRepo);
   const [headBranches, setHeadBranches] = useState<BranchInfo[]>(
     initialHeadRepo === baseRepoKey ? baseBranches : [],
-  )
-  const [loadingHeadBranches, setLoadingHeadBranches] = useState(false)
+  );
+  const [loadingHeadBranches, setLoadingHeadBranches] = useState(false);
 
   const [headBranch, setHeadBranch] = useState(() => {
-    if (search.head) return search.head
+    if (search.head) return search.head;
     if (initialHeadRepo === baseRepoKey) {
-      const alt = baseBranches.find((b) => b.name !== defaultBaseBranch)
-      return alt?.name ?? defaultBaseBranch
+      const alt = baseBranches.find((b) => b.name !== defaultBaseBranch);
+      return alt?.name ?? defaultBaseBranch;
     }
-    return ''
-  })
+    return "";
+  });
 
-  const [compare, setCompare] = useState<CompareResponse | null>(null)
-  const [comparing, setComparing] = useState(false)
-  const [compareError, setCompareError] = useState<string | null>(null)
+  const [compare, setCompare] = useState<CompareResponse | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
 
-  const [title, setTitle] = useState('')
-  const titleTouchedRef = useRef(false)
-  const [body, setBody] = useState('')
-  const [selectedLabelIds, setSelectedLabelIds] = useState<number[]>([])
-  const [selectedAssignees, setSelectedAssignees] = useState<User[]>([])
-  const [previewTab, setPreviewTab] = useState<'diff' | 'commits'>('diff')
-  const [submitting, setSubmitting] = useState(false)
-  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [title, setTitle] = useState("");
+  const titleTouchedRef = useRef(false);
+  const [body, setBody] = useState("");
+  const [selectedLabelIds, setSelectedLabelIds] = useState<number[]>([]);
+  const [selectedAssignees, setSelectedAssignees] = useState<User[]>([]);
+  const [previewTab, setPreviewTab] = useState<"diff" | "commits">("diff");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const isCrossFork = headRepoKey !== baseRepoKey
+  const isCrossFork = headRepoKey !== baseRepoKey;
 
   // Fetch head branches when headRepoKey changes
   useEffect(() => {
-    if (!repoData) return
+    if (!repoData) return;
 
     if (headRepoKey === baseRepoKey) {
-      setHeadBranches(baseBranches)
+      setHeadBranches(baseBranches);
       setHeadBranch((prev) => {
-        if (prev && baseBranches.some((b) => b.name === prev)) return prev
-        const alt = baseBranches.find((b) => b.name !== baseBranch)
-        return alt?.name ?? baseBranches[0]?.name ?? ''
-      })
-      return
+        if (prev && baseBranches.some((b) => b.name === prev)) return prev;
+        const alt = baseBranches.find((b) => b.name !== baseBranch);
+        return alt?.name ?? baseBranches[0]?.name ?? "";
+      });
+      return;
     }
 
-    const [hOwner, hRepo] = headRepoKey.split('/')
-    if (!hOwner || !hRepo) return
+    const [hOwner, hRepo] = headRepoKey.split("/");
+    if (!hOwner || !hRepo) return;
 
-    let cancelled = false
-    const controller = new AbortController()
-    setLoadingHeadBranches(true)
+    let cancelled = false;
+    const controller = new AbortController();
+    setLoadingHeadBranches(true);
 
     api.git
       .branches(hOwner, hRepo, { signal: controller.signal })
       .then((res) => {
-        if (cancelled) return
-        const branches = res.branches ?? []
-        setHeadBranches(branches)
+        if (cancelled) return;
+        const branches = res.branches ?? [];
+        setHeadBranches(branches);
         setHeadBranch((prev) => {
-          if (prev && branches.some((b) => b.name === prev)) return prev
+          if (prev && branches.some((b) => b.name === prev)) return prev;
           const selectedRepo = headRepoOptions.find(
             (r) => repoKey(r) === headRepoKey,
-          )
+          );
           const nonDefault = branches.find(
             (b) => b.name !== selectedRepo?.default_branch,
-          )
-          return nonDefault?.name ?? branches[0]?.name ?? ''
-        })
+          );
+          return nonDefault?.name ?? branches[0]?.name ?? "";
+        });
       })
       .catch(() => {
         if (!cancelled) {
-          setHeadBranches([])
-          setHeadBranch('')
+          setHeadBranches([]);
+          setHeadBranch("");
         }
       })
       .finally(() => {
         if (!cancelled) {
-          setLoadingHeadBranches(false)
+          setLoadingHeadBranches(false);
         }
-      })
+      });
 
     return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [headRepoKey, baseRepoKey, baseBranches, repoData, headRepoOptions, baseBranch])
+      cancelled = true;
+      controller.abort();
+    };
+  }, [
+    headRepoKey,
+    baseRepoKey,
+    baseBranches,
+    repoData,
+    headRepoOptions,
+    baseBranch,
+  ]);
 
   // Run live compare whenever baseBranch, headBranch, or headRepoKey changes
-  const isSameBranch = !isCrossFork && baseBranch === headBranch
+  const isSameBranch = !isCrossFork && baseBranch === headBranch;
 
   useEffect(() => {
     if (!repoData || !baseBranch || !headBranch || isSameBranch) {
-      setCompare(null)
-      setCompareError(null)
-      setComparing(false)
-      return
+      setCompare(null);
+      setCompareError(null);
+      setComparing(false);
+      return;
     }
 
-    let cancelled = false
-    const controller = new AbortController()
-    setComparing(true)
-    setCompareError(null)
+    let cancelled = false;
+    const controller = new AbortController();
+    setComparing(true);
+    setCompareError(null);
 
     api.git
       .compare(
@@ -252,59 +261,68 @@ function NewPullPage() {
         { signal: controller.signal },
       )
       .then((res) => {
-        if (cancelled) return
+        if (cancelled) return;
         setCompare({
           ...res,
           commits: res.commits ?? [],
           files: res.files ?? [],
-        })
+        });
         if (!titleTouchedRef.current) {
           if (res.commits && res.commits.length === 1) {
-            setTitle(res.commits[0].subject)
+            setTitle(res.commits[0].subject);
           } else if (headBranch) {
-            setTitle(headBranch.replace(/[-_/]+/g, ' '))
+            setTitle(headBranch.replace(/[-_/]+/g, " "));
           }
         }
       })
       .catch((err) => {
-        if (cancelled) return
-        if (err instanceof DOMException && err.name === 'AbortError') return
-        setCompare(null)
+        if (cancelled) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setCompare(null);
         setCompareError(
           err instanceof ApiError
             ? err.message
             : err instanceof Error
               ? err.message
-              : 'Failed to compare branches',
-        )
+              : "Failed to compare branches",
+        );
       })
       .finally(() => {
         if (!cancelled) {
-          setComparing(false)
+          setComparing(false);
         }
-      })
+      });
 
     return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [owner, repo, repoData, baseBranch, headBranch, headRepoKey, isCrossFork, isSameBranch])
+      cancelled = true;
+      controller.abort();
+    };
+  }, [
+    owner,
+    repo,
+    repoData,
+    baseBranch,
+    headBranch,
+    headRepoKey,
+    isCrossFork,
+    isSameBranch,
+  ]);
 
   const selectedLabels = useMemo(
     () => availableLabels.filter((l) => selectedLabelIds.includes(l.id)),
     [availableLabels, selectedLabelIds],
-  )
+  );
 
   const diffTotals = useMemo(() => {
-    if (!compare?.files) return { additions: 0, deletions: 0 }
+    if (!compare?.files) return { additions: 0, deletions: 0 };
     return compare.files.reduce(
       (acc, f) => ({
         additions: acc.additions + f.additions,
         deletions: acc.deletions + f.deletions,
       }),
       { additions: 0, deletions: 0 },
-    )
-  }, [compare])
+    );
+  }, [compare]);
 
   if (!repoData) {
     return (
@@ -314,25 +332,25 @@ function NewPullPage() {
         backHref="/"
         backLabel="Back to home"
       />
-    )
+    );
   }
 
   const submitPullRequest = async () => {
-    if (submitting) return
+    if (submitting) return;
     if (!baseBranch || !headBranch || isSameBranch) {
-      setSubmitError('Select two different branches to create a pull request.')
-      return
+      setSubmitError("Select two different branches to create a pull request.");
+      return;
     }
-    const trimmedTitle = title.trim()
+    const trimmedTitle = title.trim();
     if (!trimmedTitle) {
-      setSubmitError('Please enter a pull request title.')
-      return
+      setSubmitError("Please enter a pull request title.");
+      return;
     }
 
-    setSubmitting(true)
-    setSubmitError(null)
+    setSubmitting(true);
+    setSubmitError(null);
     try {
-      const assigneeIds = selectedAssignees.map((u) => u.id)
+      const assigneeIds = selectedAssignees.map((u) => u.id);
       const res = await api.pulls.create(owner, repo, {
         title: trimmedTitle,
         body: body.trim() ? body : undefined,
@@ -341,27 +359,27 @@ function NewPullPage() {
         head_repo: isCrossFork ? headRepoKey : undefined,
         label_ids: selectedLabelIds.length > 0 ? selectedLabelIds : undefined,
         assignee_ids: assigneeIds.length > 0 ? assigneeIds : undefined,
-      })
-      router.history.push(`/${owner}/${repo}/pulls/${res.pull.number}`)
+      });
+      router.history.push(`/${owner}/${repo}/pulls/${res.pull.number}`);
     } catch (err) {
       setSubmitError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to create pull request',
-      )
-      setSubmitting(false)
+            : "Failed to create pull request",
+      );
+      setSubmitting(false);
     }
-  }
+  };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    void submitPullRequest()
-  }
+    event.preventDefault();
+    void submitPullRequest();
+  };
 
   const selectClass =
-    'h-8 rounded-md border border-border-default bg-background-default px-2.5 font-mono text-xs text-foreground-default transition-colors focus:border-border-focus focus:outline-none focus:ring-2 focus:ring-border-focus/25 disabled:opacity-55'
+    "h-8 rounded-md border border-border-default bg-background-default px-2.5 font-mono text-xs text-foreground-default transition-colors focus:border-border-focus focus:outline-none focus:ring-2 focus:ring-border-focus/25 disabled:opacity-55";
 
   return (
     <div className="space-y-4">
@@ -435,17 +453,17 @@ function NewPullPage() {
                 className={`${selectClass} w-full`}
               >
                 {headRepoOptions.map((r) => {
-                  const key = repoKey(r)
+                  const key = repoKey(r);
                   const isMine =
                     currentUser &&
                     r.owner.id === currentUser.id &&
-                    key !== baseRepoKey
+                    key !== baseRepoKey;
                   return (
                     <option key={r.id} value={key}>
                       {key}
-                      {isMine ? ' (your fork)' : ''}
+                      {isMine ? " (your fork)" : ""}
                     </option>
-                  )
+                  );
                 })}
               </select>
             </div>
@@ -524,30 +542,34 @@ function NewPullPage() {
                 <GitCommitHorizontal className="size-3.5 text-foreground-subtle" />
                 <strong className="font-mono text-foreground-default">
                   {compare.commits.length}
-                </strong>{' '}
-                {compare.commits.length === 1 ? 'commit' : 'commits'}
+                </strong>{" "}
+                {compare.commits.length === 1 ? "commit" : "commits"}
               </span>
               <span className="inline-flex items-center gap-1">
                 <FileDiff className="size-3.5 text-foreground-subtle" />
                 <strong className="font-mono text-foreground-default">
                   {compare.files.length}
-                </strong>{' '}
-                {compare.files.length === 1 ? 'file' : 'files'} changed
+                </strong>{" "}
+                {compare.files.length === 1 ? "file" : "files"} changed
               </span>
               <span className="font-mono">
                 <span className="text-foreground-success">
                   +{diffTotals.additions}
-                </span>{' '}
+                </span>{" "}
                 <span className="text-foreground-danger">
                   -{diffTotals.deletions}
                 </span>
               </span>
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-foreground-subtle sm:ml-auto">
                 <span className="text-foreground-pull-branch">
-                  {isCrossFork ? `${headRepoKey.split('/')[0]}:${headBranch}` : headBranch}
+                  {isCrossFork
+                    ? `${headRepoKey.split("/")[0]}:${headBranch}`
+                    : headBranch}
                 </span>
                 <ArrowRight className="size-3" />
-                <span className="text-foreground-target-branch">{baseBranch}</span>
+                <span className="text-foreground-target-branch">
+                  {baseBranch}
+                </span>
               </span>
             </div>
           ) : null}
@@ -571,8 +593,8 @@ function NewPullPage() {
                 name="title"
                 value={title}
                 onChange={(e) => {
-                  titleTouchedRef.current = true
-                  setTitle(e.target.value)
+                  titleTouchedRef.current = true;
+                  setTitle(e.target.value);
                 }}
                 placeholder="Summarize your changes"
                 disabled={submitting}
@@ -612,7 +634,7 @@ function NewPullPage() {
             <div className="flex items-center justify-end gap-2 pt-1">
               <AppLink
                 href={`/${owner}/${repo}/pulls`}
-                className={buttonVariants({ variant: 'default', size: 'md' })}
+                className={buttonVariants({ variant: "default", size: "md" })}
               >
                 Cancel
               </AppLink>
@@ -634,7 +656,7 @@ function NewPullPage() {
                     <span>Creating…</span>
                   </>
                 ) : (
-                  'Create Pull Request'
+                  "Create Pull Request"
                 )}
               </Button>
             </div>
@@ -660,13 +682,13 @@ function NewPullPage() {
           <div className="flex items-center gap-1 border-b border-border-default pb-2">
             <button
               type="button"
-              onClick={() => setPreviewTab('diff')}
+              onClick={() => setPreviewTab("diff")}
               className={[
-                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
-                previewTab === 'diff'
-                  ? 'bg-background-default text-foreground-default ring-1 ring-border-default'
-                  : 'text-foreground-muted hover:text-foreground-default',
-              ].join(' ')}
+                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                previewTab === "diff"
+                  ? "bg-background-default text-foreground-default ring-1 ring-border-default"
+                  : "text-foreground-muted hover:text-foreground-default",
+              ].join(" ")}
             >
               <FileDiff className="size-3.5" />
               <span>Files changed</span>
@@ -676,13 +698,13 @@ function NewPullPage() {
             </button>
             <button
               type="button"
-              onClick={() => setPreviewTab('commits')}
+              onClick={() => setPreviewTab("commits")}
               className={[
-                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
-                previewTab === 'commits'
-                  ? 'bg-background-default text-foreground-default ring-1 ring-border-default'
-                  : 'text-foreground-muted hover:text-foreground-default',
-              ].join(' ')}
+                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                previewTab === "commits"
+                  ? "bg-background-default text-foreground-default ring-1 ring-border-default"
+                  : "text-foreground-muted hover:text-foreground-default",
+              ].join(" ")}
             >
               <GitCommitHorizontal className="size-3.5" />
               <span>Commits</span>
@@ -692,7 +714,7 @@ function NewPullPage() {
             </button>
           </div>
 
-          {previewTab === 'commits' ? (
+          {previewTab === "commits" ? (
             <div className="tngl-card divide-y divide-border-subtle overflow-hidden">
               {compare.commits.map((commit) => (
                 <div
@@ -704,7 +726,9 @@ function NewPullPage() {
                       {commit.subject}
                     </div>
                     <div className="mt-0.5 text-xs text-foreground-muted">
-                      <span>{commit.author_username || commit.author_name}</span>{' '}
+                      <span>
+                        {commit.author_username || commit.author_name}
+                      </span>{" "}
                       <span className="text-foreground-subtle">
                         committed <RelativeTime date={commit.authored_at} />
                       </span>
@@ -729,5 +753,5 @@ function NewPullPage() {
         </div>
       ) : null}
     </div>
-  )
+  );
 }

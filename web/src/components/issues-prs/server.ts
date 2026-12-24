@@ -1,8 +1,8 @@
-import { createServerFn } from '@tanstack/react-start'
-import { getRequestHeader } from '@tanstack/react-start/server'
-import { api, ApiError } from '~/lib/api'
-import { preloadHighlightedPatch } from '~/lib/diffs'
-import { getThemeMode } from '~/lib/theme'
+import { createServerFn } from "@tanstack/react-start";
+import { getRequestHeader } from "@tanstack/react-start/server";
+import { api, ApiError } from "~/lib/api";
+import { preloadHighlightedPatch } from "~/lib/diffs";
+import { getThemeMode } from "~/lib/theme";
 import type {
   BranchInfo,
   Collaborator,
@@ -14,23 +14,23 @@ import type {
   PullsListResponse,
   Repo,
   User,
-} from '~/lib/types'
+} from "~/lib/types";
 
 function getCookie(): string | undefined {
-  return getRequestHeader('cookie') ?? undefined
+  return getRequestHeader("cookie") ?? undefined;
 }
 
-function getServerTheme(cookie?: string): 'light' | 'dark' {
-  const mode = getThemeMode(cookie ?? '')
-  return mode === 'dark' ? 'dark' : 'light'
+function getServerTheme(cookie?: string): "light" | "dark" {
+  const mode = getThemeMode(cookie ?? "");
+  return mode === "dark" ? "dark" : "light";
 }
 
 async function fetchCurrentUser(cookie?: string): Promise<User | null> {
   try {
-    const res = await api.auth.me({ cookie })
-    return res.user ?? null
+    const res = await api.auth.me({ cookie });
+    return res.user ?? null;
   } catch {
-    return null
+    return null;
   }
 }
 
@@ -40,13 +40,13 @@ async function fetchRepoSafe(
   cookie?: string,
 ): Promise<Repo | null> {
   try {
-    const res = await api.repos.get(owner, repo, { cookie })
-    return res.repo
+    const res = await api.repos.get(owner, repo, { cookie });
+    return res.repo;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
-      return null
+      return null;
     }
-    throw err
+    throw err;
   }
 }
 
@@ -56,10 +56,10 @@ async function fetchLabelsSafe(
   cookie?: string,
 ): Promise<Label[]> {
   try {
-    const res = await api.labels.list(owner, repo, { cookie })
-    return res.labels ?? []
+    const res = await api.labels.list(owner, repo, { cookie });
+    return res.labels ?? [];
   } catch {
-    return []
+    return [];
   }
 }
 
@@ -69,30 +69,31 @@ async function fetchCollaboratorsSafe(
   cookie?: string,
 ): Promise<Collaborator[]> {
   try {
-    const res = await api.repos.listCollaborators(owner, repo, { cookie })
-    return res.collaborators ?? []
+    const res = await api.repos.listCollaborators(owner, repo, { cookie });
+    return res.collaborators ?? [];
   } catch {
-    return []
+    return [];
   }
 }
 
 export interface IssuesListLoaderData {
-  currentUser: User | null
-  repo: Repo | null
-  list: IssuesListResponse
-  labels: Label[]
+  currentUser: User | null;
+  repo: Repo | null;
+  list: IssuesListResponse;
+  labels: Label[];
 }
 
-export const loadIssuesListFn = createServerFn({ method: 'GET' })
+export const loadIssuesListFn = createServerFn({ method: "GET" })
   .validator(
-    (input: { owner: string; repo: string; q?: string; page?: number }) => input,
+    (input: { owner: string; repo: string; q?: string; page?: number }) =>
+      input,
   )
   .handler(async ({ data }): Promise<IssuesListLoaderData> => {
-    const cookie = getCookie()
+    const cookie = getCookie();
     const [currentUser, repo] = await Promise.all([
       fetchCurrentUser(cookie),
       fetchRepoSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
     if (!repo) {
       return {
@@ -100,7 +101,7 @@ export const loadIssuesListFn = createServerFn({ method: 'GET' })
         repo: null,
         list: { issues: [], counts: { open: 0, closed: 0 }, total: 0 },
         labels: [],
-      }
+      };
     }
 
     const [list, labels] = await Promise.all([
@@ -111,7 +112,7 @@ export const loadIssuesListFn = createServerFn({ method: 'GET' })
         { cookie },
       ),
       fetchLabelsSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
     return {
       currentUser,
@@ -122,53 +123,53 @@ export const loadIssuesListFn = createServerFn({ method: 'GET' })
         total: list.total ?? 0,
       },
       labels,
-    }
-  })
+    };
+  });
 
 export interface NewIssueLoaderData {
-  currentUser: User | null
-  repo: Repo | null
-  labels: Label[]
-  collaborators: Collaborator[]
+  currentUser: User | null;
+  repo: Repo | null;
+  labels: Label[];
+  collaborators: Collaborator[];
 }
 
-export const loadNewIssueDataFn = createServerFn({ method: 'GET' })
+export const loadNewIssueDataFn = createServerFn({ method: "GET" })
   .validator((input: { owner: string; repo: string }) => input)
   .handler(async ({ data }): Promise<NewIssueLoaderData> => {
-    const cookie = getCookie()
+    const cookie = getCookie();
     const [currentUser, repo] = await Promise.all([
       fetchCurrentUser(cookie),
       fetchRepoSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
     if (!repo) {
-      return { currentUser, repo: null, labels: [], collaborators: [] }
+      return { currentUser, repo: null, labels: [], collaborators: [] };
     }
 
     const [labels, collaborators] = await Promise.all([
       fetchLabelsSafe(data.owner, data.repo, cookie),
       fetchCollaboratorsSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
-    return { currentUser, repo, labels, collaborators }
-  })
+    return { currentUser, repo, labels, collaborators };
+  });
 
 export interface IssueDetailLoaderData {
-  currentUser: User | null
-  repo: Repo | null
-  detail: IssueDetailResponse | null
-  labels: Label[]
-  collaborators: Collaborator[]
+  currentUser: User | null;
+  repo: Repo | null;
+  detail: IssueDetailResponse | null;
+  labels: Label[];
+  collaborators: Collaborator[];
 }
 
-export const loadIssueDetailFn = createServerFn({ method: 'GET' })
+export const loadIssueDetailFn = createServerFn({ method: "GET" })
   .validator((input: { owner: string; repo: string; number: number }) => input)
   .handler(async ({ data }): Promise<IssueDetailLoaderData> => {
-    const cookie = getCookie()
+    const cookie = getCookie();
     const [currentUser, repo] = await Promise.all([
       fetchCurrentUser(cookie),
       fetchRepoSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
     if (!repo || !Number.isFinite(data.number) || data.number <= 0) {
       return {
@@ -177,24 +178,24 @@ export const loadIssueDetailFn = createServerFn({ method: 'GET' })
         detail: null,
         labels: [],
         collaborators: [],
-      }
+      };
     }
 
-    let detail: IssueDetailResponse | null = null
+    let detail: IssueDetailResponse | null = null;
     try {
       const res = await api.issues.get(data.owner, data.repo, data.number, {
         cookie,
-      })
+      });
       detail = {
         issue: res.issue,
         comments: res.comments ?? [],
         mentioned_users: res.mentioned_users ?? [],
-      }
+      };
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        detail = null
+        detail = null;
       } else {
-        throw err
+        throw err;
       }
     }
 
@@ -203,36 +204,41 @@ export const loadIssueDetailFn = createServerFn({ method: 'GET' })
           fetchLabelsSafe(data.owner, data.repo, cookie),
           fetchCollaboratorsSafe(data.owner, data.repo, cookie),
         ])
-      : [[], []]
+      : [[], []];
 
-    return { currentUser, repo, detail, labels, collaborators }
-  })
+    return { currentUser, repo, detail, labels, collaborators };
+  });
 
 export interface PullsListLoaderData {
-  currentUser: User | null
-  repo: Repo | null
-  list: PullsListResponse
-  labels: Label[]
+  currentUser: User | null;
+  repo: Repo | null;
+  list: PullsListResponse;
+  labels: Label[];
 }
 
-export const loadPullsListFn = createServerFn({ method: 'GET' })
+export const loadPullsListFn = createServerFn({ method: "GET" })
   .validator(
-    (input: { owner: string; repo: string; q?: string; page?: number }) => input,
+    (input: { owner: string; repo: string; q?: string; page?: number }) =>
+      input,
   )
   .handler(async ({ data }): Promise<PullsListLoaderData> => {
-    const cookie = getCookie()
+    const cookie = getCookie();
     const [currentUser, repo] = await Promise.all([
       fetchCurrentUser(cookie),
       fetchRepoSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
     if (!repo) {
       return {
         currentUser,
         repo: null,
-        list: { pulls: [], counts: { open: 0, merged: 0, closed: 0 }, total: 0 },
+        list: {
+          pulls: [],
+          counts: { open: 0, merged: 0, closed: 0 },
+          total: 0,
+        },
         labels: [],
-      }
+      };
     }
 
     const [list, labels] = await Promise.all([
@@ -243,7 +249,7 @@ export const loadPullsListFn = createServerFn({ method: 'GET' })
         { cookie },
       ),
       fetchLabelsSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
     return {
       currentUser,
@@ -254,26 +260,26 @@ export const loadPullsListFn = createServerFn({ method: 'GET' })
         total: list.total ?? 0,
       },
       labels,
-    }
-  })
+    };
+  });
 
 export interface NewPullLoaderData {
-  currentUser: User | null
-  repo: Repo | null
-  branches: BranchInfo[]
-  forks: Repo[]
-  labels: Label[]
-  collaborators: Collaborator[]
+  currentUser: User | null;
+  repo: Repo | null;
+  branches: BranchInfo[];
+  forks: Repo[];
+  labels: Label[];
+  collaborators: Collaborator[];
 }
 
-export const loadNewPullDataFn = createServerFn({ method: 'GET' })
+export const loadNewPullDataFn = createServerFn({ method: "GET" })
   .validator((input: { owner: string; repo: string }) => input)
   .handler(async ({ data }): Promise<NewPullLoaderData> => {
-    const cookie = getCookie()
+    const cookie = getCookie();
     const [currentUser, repo] = await Promise.all([
       fetchCurrentUser(cookie),
       fetchRepoSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
     if (!repo) {
       return {
@@ -283,7 +289,7 @@ export const loadNewPullDataFn = createServerFn({ method: 'GET' })
         forks: [],
         labels: [],
         collaborators: [],
-      }
+      };
     }
 
     const [branchesRes, forksRes, labels, collaborators] = await Promise.all([
@@ -295,7 +301,7 @@ export const loadNewPullDataFn = createServerFn({ method: 'GET' })
       })),
       fetchLabelsSafe(data.owner, data.repo, cookie),
       fetchCollaboratorsSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
     return {
       currentUser,
@@ -304,27 +310,27 @@ export const loadNewPullDataFn = createServerFn({ method: 'GET' })
       forks: forksRes.forks ?? [],
       labels,
       collaborators,
-    }
-  })
+    };
+  });
 
 export interface PullDetailLoaderData {
-  currentUser: User | null
-  repo: Repo | null
-  detail: PullDetailResponse | null
-  diff: PRDiffResponse | null
-  prerenderedByFile: Record<string, string>
-  labels: Label[]
-  collaborators: Collaborator[]
+  currentUser: User | null;
+  repo: Repo | null;
+  detail: PullDetailResponse | null;
+  diff: PRDiffResponse | null;
+  prerenderedByFile: Record<string, string>;
+  labels: Label[];
+  collaborators: Collaborator[];
 }
 
-export const loadPullDetailFn = createServerFn({ method: 'GET' })
+export const loadPullDetailFn = createServerFn({ method: "GET" })
   .validator((input: { owner: string; repo: string; number: number }) => input)
   .handler(async ({ data }): Promise<PullDetailLoaderData> => {
-    const cookie = getCookie()
+    const cookie = getCookie();
     const [currentUser, repo] = await Promise.all([
       fetchCurrentUser(cookie),
       fetchRepoSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
     if (!repo || !Number.isFinite(data.number) || data.number <= 0) {
       return {
@@ -335,14 +341,14 @@ export const loadPullDetailFn = createServerFn({ method: 'GET' })
         prerenderedByFile: {},
         labels: [],
         collaborators: [],
-      }
+      };
     }
 
-    let detail: PullDetailResponse | null = null
+    let detail: PullDetailResponse | null = null;
     try {
       const res = await api.pulls.get(data.owner, data.repo, data.number, {
         cookie,
-      })
+      });
       detail = {
         pull: res.pull,
         comments: res.comments ?? [],
@@ -350,12 +356,12 @@ export const loadPullDetailFn = createServerFn({ method: 'GET' })
         inline_comments: res.inline_comments ?? [],
         commits: res.commits ?? [],
         mentioned_users: res.mentioned_users ?? [],
-      }
+      };
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        detail = null
+        detail = null;
       } else {
-        throw err
+        throw err;
       }
     }
 
@@ -368,7 +374,7 @@ export const loadPullDetailFn = createServerFn({ method: 'GET' })
         prerenderedByFile: {},
         labels: [],
         collaborators: [],
-      }
+      };
     }
 
     const [diff, labels, collaborators] = await Promise.all([
@@ -377,16 +383,16 @@ export const loadPullDetailFn = createServerFn({ method: 'GET' })
         .catch(() => null),
       fetchLabelsSafe(data.owner, data.repo, cookie),
       fetchCollaboratorsSafe(data.owner, data.repo, cookie),
-    ])
+    ]);
 
-    let prerenderedByFile: Record<string, string> = {}
+    let prerenderedByFile: Record<string, string> = {};
     if (diff?.patch) {
       const preloaded = await preloadHighlightedPatch({
         patch: diff.patch,
         theme: getServerTheme(cookie),
-        diffStyle: 'unified',
-      })
-      prerenderedByFile = preloaded.prerenderedByFile
+        diffStyle: "unified",
+      });
+      prerenderedByFile = preloaded.prerenderedByFile;
     }
 
     return {
@@ -397,5 +403,5 @@ export const loadPullDetailFn = createServerFn({ method: 'GET' })
       prerenderedByFile,
       labels,
       collaborators,
-    }
-  })
+    };
+  });

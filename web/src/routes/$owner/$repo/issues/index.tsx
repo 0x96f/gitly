@@ -1,5 +1,10 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { CheckCircle2, CircleDot, MessageSquare, RotateCcw } from 'lucide-react'
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import {
+  CheckCircle2,
+  CircleDot,
+  MessageSquare,
+  RotateCcw,
+} from "lucide-react";
 import {
   AppLink,
   loadIssuesListFn,
@@ -7,37 +12,37 @@ import {
   PaginationBar,
   QueryFilterBar,
   toggleLabelInQuery,
-} from '~/components/issues-prs'
+} from "~/components/issues-prs";
 import {
   Avatar,
   Badge,
   Button,
   LabelChip,
   RelativeTime,
-} from '~/components/ui'
+} from "~/components/ui";
 
 interface IssuesSearch {
-  q?: string
-  page?: number
+  q?: string;
+  page?: number;
 }
 
-export const Route = createFileRoute('/$owner/$repo/issues/')({
+export const Route = createFileRoute("/$owner/$repo/issues/")({
   validateSearch: (search: Record<string, unknown>): IssuesSearch => {
-    const q = typeof search.q === 'string' ? search.q : undefined
+    const q = typeof search.q === "string" ? search.q : undefined;
     const rawPage =
-      typeof search.page === 'number'
+      typeof search.page === "number"
         ? search.page
-        : typeof search.page === 'string'
+        : typeof search.page === "string"
           ? Number.parseInt(search.page, 10)
-          : undefined
+          : undefined;
     const page =
       rawPage !== undefined && Number.isFinite(rawPage) && rawPage > 1
         ? rawPage
-        : undefined
-    return { q, page }
+        : undefined;
+    return { q, page };
   },
   loaderDeps: ({ search }) => ({
-    q: search.q ?? 'is:open',
+    q: search.q ?? "is:open",
     page: search.page ?? 1,
   }),
   loader: async ({ params, deps }) => {
@@ -48,22 +53,22 @@ export const Route = createFileRoute('/$owner/$repo/issues/')({
         q: deps.q,
         page: deps.page,
       },
-    })
+    });
   },
   head: ({ params }) => ({
     meta: [{ title: `Issues · ${params.owner}/${params.repo} — Gitly` }],
   }),
   component: IssuesListPage,
-})
+});
 
 function IssuesListPage() {
-  const { owner, repo } = Route.useParams()
-  const search = Route.useSearch()
-  const navigate = useNavigate({ from: Route.fullPath })
-  const { currentUser, repo: repoData, list, labels } = Route.useLoaderData()
+  const { owner, repo } = Route.useParams();
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const { currentUser, repo: repoData, list, labels } = Route.useLoaderData();
 
-  const activeQuery = search.q ?? 'is:open'
-  const currentPage = search.page ?? 1
+  const activeQuery = search.q ?? "is:open";
+  const currentPage = search.page ?? 1;
 
   if (!repoData) {
     return (
@@ -73,7 +78,7 @@ function IssuesListPage() {
         backHref="/"
         backLabel="Back to home"
       />
-    )
+    );
   }
 
   const updateQuery = (nextQ: string) => {
@@ -82,8 +87,8 @@ function IssuesListPage() {
         q: nextQ,
         page: undefined,
       },
-    })
-  }
+    });
+  };
 
   const updatePage = (nextPage: number) => {
     void navigate({
@@ -91,8 +96,8 @@ function IssuesListPage() {
         q: search.q,
         page: nextPage > 1 ? nextPage : undefined,
       },
-    })
-  }
+    });
+  };
 
   return (
     <div className="tngl-card overflow-hidden">
@@ -116,16 +121,16 @@ function IssuesListPage() {
             No matching issues
           </h3>
           <p className="mx-auto mt-1 max-w-sm text-xs text-foreground-muted">
-            {activeQuery !== 'is:open'
-              ? 'Try adjusting or clearing your search filters to see more issues.'
-              : 'There are no open issues in this repository yet.'}
+            {activeQuery !== "is:open"
+              ? "Try adjusting or clearing your search filters to see more issues."
+              : "There are no open issues in this repository yet."}
           </p>
           <div className="mt-4 flex items-center justify-center gap-2">
-            {activeQuery !== 'is:open' ? (
+            {activeQuery !== "is:open" ? (
               <Button
                 size="sm"
                 variant="default"
-                onClick={() => updateQuery('is:open')}
+                onClick={() => updateQuery("is:open")}
               >
                 <RotateCcw className="size-3.5" />
                 Reset filters
@@ -142,13 +147,13 @@ function IssuesListPage() {
             >
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={issue.state === 'open' ? 'open' : 'closed'}>
-                    {issue.state === 'open' ? (
+                  <Badge variant={issue.state === "open" ? "open" : "closed"}>
+                    {issue.state === "open" ? (
                       <CircleDot className="size-3" />
                     ) : (
                       <CheckCircle2 className="size-3" />
                     )}
-                    {issue.state === 'open' ? 'Open' : 'Closed'}
+                    {issue.state === "open" ? "Open" : "Closed"}
                   </Badge>
 
                   <AppLink
@@ -204,7 +209,7 @@ function IssuesListPage() {
                 {issue.assignees.length > 0 ? (
                   <div
                     className="flex items-center -space-x-1.5"
-                    aria-label={`Assigned to ${issue.assignees.map((u) => u.username).join(', ')}`}
+                    aria-label={`Assigned to ${issue.assignees.map((u) => u.username).join(", ")}`}
                   >
                     {issue.assignees.slice(0, 4).map((assignee) => (
                       <AppLink
@@ -245,5 +250,5 @@ function IssuesListPage() {
         onPageChange={updatePage}
       />
     </div>
-  )
+  );
 }

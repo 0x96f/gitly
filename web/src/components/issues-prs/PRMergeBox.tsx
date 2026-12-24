@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -7,7 +7,7 @@ import {
   GitPullRequestClosed,
   Loader2,
   ShieldAlert,
-} from 'lucide-react'
+} from "lucide-react";
 import {
   Avatar,
   Button,
@@ -15,43 +15,44 @@ import {
   Modal,
   RelativeTime,
   Textarea,
-} from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
-import type { MergeStrategy, PullRequest } from '~/lib/types'
-import { AppLink } from './AppLink'
+} from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
+import type { MergeStrategy, PullRequest } from "~/lib/types";
+import { AppLink } from "./AppLink";
 
 export interface PRMergeBoxProps {
-  owner: string
-  repo: string
-  pull: PullRequest
-  mergeable: boolean
-  conflictFiles: string[]
-  canWrite: boolean
-  viewerIsOwner?: boolean
-  onMerged: (updated: PullRequest) => void
+  owner: string;
+  repo: string;
+  pull: PullRequest;
+  mergeable: boolean;
+  conflictFiles: string[];
+  canWrite: boolean;
+  viewerIsOwner?: boolean;
+  onMerged: (updated: PullRequest) => void;
 }
 
 const STRATEGIES: Array<{
-  value: MergeStrategy
-  label: string
-  description: string
+  value: MergeStrategy;
+  label: string;
+  description: string;
 }> = [
   {
-    value: 'merge',
-    label: 'Merge commit',
-    description: 'Create a merge commit preserving all commits from the head branch.',
+    value: "merge",
+    label: "Merge commit",
+    description:
+      "Create a merge commit preserving all commits from the head branch.",
   },
   {
-    value: 'squash',
-    label: 'Squash and merge',
-    description: 'Combine all commits into a single commit on the base branch.',
+    value: "squash",
+    label: "Squash and merge",
+    description: "Combine all commits into a single commit on the base branch.",
   },
   {
-    value: 'rebase',
-    label: 'Rebase and merge',
-    description: 'Replay commits from the head branch onto the base branch.',
+    value: "rebase",
+    label: "Rebase and merge",
+    description: "Replay commits from the head branch onto the base branch.",
   },
-]
+];
 
 export function PRMergeBox({
   owner,
@@ -63,24 +64,24 @@ export function PRMergeBox({
   viewerIsOwner = false,
   onMerged,
 }: PRMergeBoxProps) {
-  const [strategy, setStrategy] = useState<MergeStrategy>('merge')
+  const [strategy, setStrategy] = useState<MergeStrategy>("merge");
   const [commitTitle, setCommitTitle] = useState(
     `${pull.title} (#${pull.number})`,
-  )
-  const [commitMessage, setCommitMessage] = useState('')
-  const [deleteBranch, setDeleteBranch] = useState(false)
-  const [showCommitFields, setShowCommitFields] = useState(false)
-  const [merging, setMerging] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [confirmBypass, setConfirmBypass] = useState(false)
+  );
+  const [commitMessage, setCommitMessage] = useState("");
+  const [deleteBranch, setDeleteBranch] = useState(false);
+  const [showCommitFields, setShowCommitFields] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmBypass, setConfirmBypass] = useState(false);
 
   const isSameRepo =
-    pull.head_repo_owner === owner && pull.head_repo_name === repo
+    pull.head_repo_owner === owner && pull.head_repo_name === repo;
 
-  if (pull.state === 'merged') {
+  if (pull.state === "merged") {
     const shortSha = pull.merge_commit_sha
       ? pull.merge_commit_sha.slice(0, 7)
-      : null
+      : null;
     return (
       <div className="tngl-card border-foreground-pull-branch/30 bg-background-info-subtle/35 p-4">
         <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
@@ -114,7 +115,7 @@ export function PRMergeBox({
               </span>
               {pull.merge_strategy ? (
                 <span className="font-normal text-foreground-muted">
-                  via{' '}
+                  via{" "}
                   <span className="font-mono text-xs text-foreground-default">
                     {pull.merge_strategy}
                   </span>
@@ -139,7 +140,7 @@ export function PRMergeBox({
               <p className="mt-1.5 flex items-center gap-1.5 text-xs text-foreground-warning">
                 <ShieldAlert className="size-3.5 shrink-0" />
                 <span>
-                  Merged without required approvals by{' '}
+                  Merged without required approvals by{" "}
                   <AppLink
                     href={`/${pull.approvals_bypassed_by.username}`}
                     className="font-medium hover:underline"
@@ -152,10 +153,10 @@ export function PRMergeBox({
           </div>
         </div>
       </div>
-    )
+    );
   }
 
-  if (pull.state === 'closed') {
+  if (pull.state === "closed") {
     return (
       <div className="tngl-card bg-background-subtle p-4">
         <div className="flex items-center gap-2.5 text-[13px] text-foreground-muted">
@@ -165,59 +166,60 @@ export function PRMergeBox({
           <div>
             <span className="font-medium text-foreground-default">
               Pull request closed
-            </span>{' '}
+            </span>{" "}
             without merging
             {pull.closed_at ? (
               <span className="text-foreground-subtle">
-                {' '}
+                {" "}
                 · <RelativeTime date={pull.closed_at} />
               </span>
             ) : null}
           </div>
         </div>
       </div>
-    )
+    );
   }
 
-  const approval = pull.approval_status
-  const approvalsBlocking = Boolean(approval?.required && !approval.satisfied)
-  const canBypass = approvalsBlocking && viewerIsOwner
+  const approval = pull.approval_status;
+  const approvalsBlocking = Boolean(approval?.required && !approval.satisfied);
+  const canBypass = approvalsBlocking && viewerIsOwner;
 
   const handleMerge = async (bypass = false) => {
-    if (!canWrite || !mergeable || merging) return
-    if (approvalsBlocking && !bypass) return
-    setMerging(true)
-    setError(null)
+    if (!canWrite || !mergeable || merging) return;
+    if (approvalsBlocking && !bypass) return;
+    setMerging(true);
+    setError(null);
     try {
       const res = await api.pulls.merge(owner, repo, pull.number, {
         strategy,
         commit_title:
-          strategy !== 'rebase' && commitTitle.trim()
+          strategy !== "rebase" && commitTitle.trim()
             ? commitTitle.trim()
             : undefined,
         commit_message:
-          strategy !== 'rebase' && commitMessage.trim()
+          strategy !== "rebase" && commitMessage.trim()
             ? commitMessage.trim()
             : undefined,
         delete_branch: isSameRepo ? deleteBranch : false,
         bypass_approvals: bypass ? true : undefined,
-      })
-      onMerged(res.pull)
+      });
+      onMerged(res.pull);
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to merge pull request',
-      )
+            : "Failed to merge pull request",
+      );
     } finally {
-      setMerging(false)
-      setConfirmBypass(false)
+      setMerging(false);
+      setConfirmBypass(false);
     }
-  }
+  };
 
-  const activeStrategy = STRATEGIES.find((s) => s.value === strategy) ?? STRATEGIES[0]
+  const activeStrategy =
+    STRATEGIES.find((s) => s.value === strategy) ?? STRATEGIES[0];
 
   return (
     <div className="tngl-card overflow-hidden">
@@ -233,7 +235,7 @@ export function PRMergeBox({
                 Ready to merge
               </div>
               <p className="text-xs text-foreground-muted">
-                This branch has no conflicts with{' '}
+                This branch has no conflicts with{" "}
                 <code className="font-mono text-foreground-target-branch">
                   {pull.base_branch}
                 </code>
@@ -251,7 +253,7 @@ export function PRMergeBox({
                 Merge conflicts detected
               </div>
               <p className="text-xs text-foreground-muted">
-                Resolve conflicts in the head branch before merging into{' '}
+                Resolve conflicts in the head branch before merging into{" "}
                 <code className="font-mono text-foreground-target-branch">
                   {pull.base_branch}
                 </code>
@@ -277,11 +279,11 @@ export function PRMergeBox({
       {approval?.required ? (
         <div
           className={[
-            'flex items-start gap-3 border-b border-border-default px-4 py-2.5 text-xs',
+            "flex items-start gap-3 border-b border-border-default px-4 py-2.5 text-xs",
             approval.satisfied
-              ? 'bg-background-success-subtle/40'
-              : 'bg-background-warning-subtle/40',
-          ].join(' ')}
+              ? "bg-background-success-subtle/40"
+              : "bg-background-warning-subtle/40",
+          ].join(" ")}
         >
           {approval.satisfied ? (
             <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-foreground-success" />
@@ -292,9 +294,9 @@ export function PRMergeBox({
             <div className="font-semibold text-foreground-default">
               {approval.approvals} of {approval.needed} approvals needed
               <span className="font-normal text-foreground-muted">
-                {' '}
-                ({approval.required_pct}% of {approval.reviewers_count}{' '}
-                {approval.reviewers_count === 1 ? 'reviewer' : 'reviewers'})
+                {" "}
+                ({approval.required_pct}% of {approval.reviewers_count}{" "}
+                {approval.reviewers_count === 1 ? "reviewer" : "reviewers"})
               </span>
             </div>
             {approval.reason ? (
@@ -302,10 +304,10 @@ export function PRMergeBox({
             ) : null}
             {approval.changes_requested > 0 ? (
               <p className="text-foreground-danger">
-                {approval.changes_requested}{' '}
+                {approval.changes_requested}{" "}
                 {approval.changes_requested === 1
-                  ? 'reviewer has'
-                  : 'reviewers have'}{' '}
+                  ? "reviewer has"
+                  : "reviewers have"}{" "}
                 requested changes.
               </p>
             ) : null}
@@ -320,7 +322,7 @@ export function PRMergeBox({
             {/* Strategy selector */}
             <div className="flex flex-wrap items-center gap-1.5">
               {STRATEGIES.map((item) => {
-                const active = strategy === item.value
+                const active = strategy === item.value;
                 return (
                   <button
                     key={item.value}
@@ -328,15 +330,15 @@ export function PRMergeBox({
                     disabled={merging}
                     onClick={() => setStrategy(item.value)}
                     className={[
-                      'rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                      "rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
                       active
-                        ? 'border-foreground-default bg-background-inset text-foreground-default'
-                        : 'border-border-default bg-background-default text-foreground-muted hover:border-border-strong hover:text-foreground-default',
-                    ].join(' ')}
+                        ? "border-foreground-default bg-background-inset text-foreground-default"
+                        : "border-border-default bg-background-default text-foreground-muted hover:border-border-strong hover:text-foreground-default",
+                    ].join(" ")}
                   >
                     {item.label}
                   </button>
-                )
+                );
               })}
             </div>
 
@@ -345,7 +347,7 @@ export function PRMergeBox({
             </p>
 
             {/* Optional commit title/message for merge & squash */}
-            {strategy !== 'rebase' ? (
+            {strategy !== "rebase" ? (
               <div>
                 <button
                   type="button"
@@ -353,8 +355,8 @@ export function PRMergeBox({
                   className="text-xs font-medium text-foreground-info hover:underline cursor-pointer"
                 >
                   {showCommitFields
-                    ? 'Hide commit message options'
-                    : 'Customize commit title & message'}
+                    ? "Hide commit message options"
+                    : "Customize commit title & message"}
                 </button>
                 {showCommitFields ? (
                   <div className="mt-2.5 space-y-2">
@@ -412,7 +414,7 @@ export function PRMergeBox({
                     className="size-3.5 rounded border-border-strong accent-background-info-emphasis"
                   />
                   <span>
-                    Delete head branch{' '}
+                    Delete head branch{" "}
                     <code className="font-mono text-[11px] text-foreground-pull-branch">
                       {pull.head_branch}
                     </code>
@@ -420,7 +422,7 @@ export function PRMergeBox({
                 </label>
               ) : (
                 <span className="text-xs text-foreground-subtle">
-                  Cross-fork branch{' '}
+                  Cross-fork branch{" "}
                   <code className="font-mono text-[11px] text-foreground-pull-branch">
                     {pull.head_repo_owner}:{pull.head_branch}
                   </code>
@@ -491,15 +493,13 @@ export function PRMergeBox({
               disabled={merging}
               onClick={() => void handleMerge(true)}
             >
-              {merging ? 'Merging…' : 'Merge anyway'}
+              {merging ? "Merging…" : "Merge anyway"}
             </Button>
           </>
         }
       >
-        <p className="text-xs text-foreground-muted">
-          {approval?.reason}
-        </p>
+        <p className="text-xs text-foreground-muted">{approval?.reason}</p>
       </Modal>
     </div>
-  )
+  );
 }

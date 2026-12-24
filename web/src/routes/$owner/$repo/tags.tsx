@@ -1,34 +1,34 @@
-import { useMemo, useState } from 'react'
-import { createFileRoute, Link } from '@tanstack/react-router'
-import { Download, Search, Tag, X } from 'lucide-react'
-import { encodeRefSplat } from '~/components/repo'
-import { buttonVariants, RelativeTime } from '~/components/ui'
-import { api } from '~/lib/api'
-import { getRepoTagsFn } from '~/lib/repo-server'
+import { useMemo, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { Download, Search, Tag, X } from "lucide-react";
+import { encodeRefSplat } from "~/components/repo";
+import { buttonVariants, RelativeTime } from "~/components/ui";
+import { api } from "~/lib/api";
+import { getRepoTagsFn } from "~/lib/repo-server";
 
-export const Route = createFileRoute('/$owner/$repo/tags')({
+export const Route = createFileRoute("/$owner/$repo/tags")({
   loader: async ({ params }) => {
     return getRepoTagsFn({
       data: { owner: params.owner, repo: params.repo },
-    })
+    });
   },
   component: RepoTagsPage,
-})
+});
 
 function RepoTagsPage() {
-  const { owner, repo: repoName } = Route.useParams()
-  const { tags } = Route.useLoaderData()
-  const [query, setQuery] = useState('')
+  const { owner, repo: repoName } = Route.useParams();
+  const { tags } = Route.useLoaderData();
+  const [query, setQuery] = useState("");
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return tags
+    const q = query.trim().toLowerCase();
+    if (!q) return tags;
     return tags.filter(
       (t) =>
         t.name.toLowerCase().includes(q) ||
         (t.message && t.message.toLowerCase().includes(q)),
-    )
-  }, [tags, query])
+    );
+  }, [tags, query]);
 
   return (
     <div className="tngl-card overflow-hidden">
@@ -36,7 +36,7 @@ function RepoTagsPage() {
         <div className="flex items-center gap-2 text-xs font-semibold text-foreground-default">
           <Tag className="size-3.5 text-foreground-muted" />
           <span>Tags</span>
-          <span className="rounded-full bg-background-inset px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
+          <span className="rounded-full bg-background-inset leading-none px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
             {tags.length}
           </span>
         </div>
@@ -53,7 +53,7 @@ function RepoTagsPage() {
           {query ? (
             <button
               type="button"
-              onClick={() => setQuery('')}
+              onClick={() => setQuery("")}
               aria-label="Clear filter"
               className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-foreground-subtle hover:text-foreground-default cursor-pointer"
             >
@@ -66,7 +66,7 @@ function RepoTagsPage() {
       {filtered.length === 0 ? (
         <div className="px-4 py-10 text-center text-xs text-foreground-subtle">
           {tags.length === 0
-            ? 'No tags have been published for this repository yet.'
+            ? "No tags have been published for this repository yet."
             : `No tags matching "${query.trim()}".`}
         </div>
       ) : (
@@ -111,15 +111,15 @@ function RepoTagsPage() {
 
               <div className="flex shrink-0 items-center gap-1.5">
                 <a
-                  href={api.git.archiveUrl(owner, repoName, tag.name, 'tar.gz')}
-                  className={buttonVariants({ variant: 'default', size: 'xs' })}
+                  href={api.git.archiveUrl(owner, repoName, tag.name, "tar.gz")}
+                  className={buttonVariants({ variant: "default", size: "xs" })}
                 >
                   <Download className="size-3" />
                   <span>tar.gz</span>
                 </a>
                 <a
-                  href={api.git.archiveUrl(owner, repoName, tag.name, 'zip')}
-                  className={buttonVariants({ variant: 'default', size: 'xs' })}
+                  href={api.git.archiveUrl(owner, repoName, tag.name, "zip")}
+                  className={buttonVariants({ variant: "default", size: "xs" })}
                 >
                   <Download className="size-3" />
                   <span>zip</span>
@@ -130,5 +130,5 @@ function RepoTagsPage() {
         </div>
       )}
     </div>
-  )
+  );
 }

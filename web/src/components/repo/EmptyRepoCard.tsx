@@ -1,44 +1,48 @@
-import { useState } from 'react'
-import { Check, Copy, GitBranch, Terminal } from 'lucide-react'
-import type { Repo } from '~/lib/types'
+import { useState } from "react";
+import { Check, Copy, GitBranch, Terminal } from "lucide-react";
+import type { Repo } from "~/lib/types";
 
 export interface EmptyRepoCardProps {
-  repo: Repo
+  repo: Repo;
 }
 
 export function EmptyRepoCard({ repo }: EmptyRepoCardProps) {
-  const hasSsh = Boolean(repo.clone_ssh_url)
-  const [protocol, setProtocol] = useState<'https' | 'ssh'>('https')
-  const [copiedBlock, setCopiedBlock] = useState<string | null>(null)
+  const hasSsh = Boolean(repo.clone_ssh_url);
+  const [protocol, setProtocol] = useState<"https" | "ssh">("https");
+  const [copiedBlock, setCopiedBlock] = useState<string | null>(null);
 
-  const cloneUrl = protocol === 'ssh' && hasSsh ? repo.clone_ssh_url : repo.clone_https_url
-  const defaultBranch = repo.default_branch || 'main'
+  const cloneUrl =
+    protocol === "ssh" && hasSsh ? repo.clone_ssh_url : repo.clone_https_url;
+  const defaultBranch = repo.default_branch || "main";
 
   const createNewCmd = [
     `echo "# ${repo.name}" >> README.md`,
-    'git init',
-    'git add README.md',
+    "git init",
+    "git add README.md",
     'git commit -m "first commit"',
     `git branch -M ${defaultBranch}`,
     `git remote add origin ${cloneUrl}`,
     `git push -u origin ${defaultBranch}`,
-  ].join('\n')
+  ].join("\n");
 
   const pushExistingCmd = [
     `git remote add origin ${cloneUrl}`,
     `git branch -M ${defaultBranch}`,
     `git push -u origin ${defaultBranch}`,
-  ].join('\n')
+  ].join("\n");
 
   const handleCopy = async (id: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(text)
-      setCopiedBlock(id)
-      window.setTimeout(() => setCopiedBlock((prev) => (prev === id ? null : prev)), 1600)
+      await navigator.clipboard.writeText(text);
+      setCopiedBlock(id);
+      window.setTimeout(
+        () => setCopiedBlock((prev) => (prev === id ? null : prev)),
+        1600,
+      );
     } catch {
       // Clipboard unavailable
     }
-  }
+  };
 
   return (
     <div className="tngl-card overflow-hidden">
@@ -53,7 +57,8 @@ export function EmptyRepoCard({ repo }: EmptyRepoCardProps) {
                 Quick setup — this repository is empty
               </h2>
               <p className="text-xs text-foreground-muted">
-                Push an existing Git repository or initialize a new one from the command line.
+                Push an existing Git repository or initialize a new one from the
+                command line.
               </p>
             </div>
           </div>
@@ -61,26 +66,26 @@ export function EmptyRepoCard({ repo }: EmptyRepoCardProps) {
           <div className="inline-flex rounded-md border border-border-default bg-background-default p-0.5 text-xs">
             <button
               type="button"
-              onClick={() => setProtocol('https')}
+              onClick={() => setProtocol("https")}
               className={[
-                'rounded px-2.5 py-1 font-medium transition-colors cursor-pointer',
-                protocol === 'https'
-                  ? 'bg-background-inset text-foreground-default'
-                  : 'text-foreground-muted hover:text-foreground-default',
-              ].join(' ')}
+                "rounded px-2.5 py-1 font-medium transition-colors cursor-pointer",
+                protocol === "https"
+                  ? "bg-background-inset text-foreground-default"
+                  : "text-foreground-muted hover:text-foreground-default",
+              ].join(" ")}
             >
               HTTPS
             </button>
             {hasSsh ? (
               <button
                 type="button"
-                onClick={() => setProtocol('ssh')}
+                onClick={() => setProtocol("ssh")}
                 className={[
-                  'rounded px-2.5 py-1 font-medium transition-colors cursor-pointer',
-                  protocol === 'ssh'
-                    ? 'bg-background-inset text-foreground-default'
-                    : 'text-foreground-muted hover:text-foreground-default',
-                ].join(' ')}
+                  "rounded px-2.5 py-1 font-medium transition-colors cursor-pointer",
+                  protocol === "ssh"
+                    ? "bg-background-inset text-foreground-default"
+                    : "text-foreground-muted hover:text-foreground-default",
+                ].join(" ")}
               >
                 SSH
               </button>
@@ -98,10 +103,10 @@ export function EmptyRepoCard({ repo }: EmptyRepoCardProps) {
           />
           <button
             type="button"
-            onClick={() => void handleCopy('url', cloneUrl)}
+            onClick={() => void handleCopy("url", cloneUrl)}
             className="inline-flex h-8 items-center gap-1.5 border-l border-border-default bg-background-subtle px-3 text-xs font-medium text-foreground-muted hover:bg-background-inset hover:text-foreground-default cursor-pointer"
           >
-            {copiedBlock === 'url' ? (
+            {copiedBlock === "url" ? (
               <>
                 <Check className="size-3.5 text-foreground-success" />
                 <span>Copied</span>
@@ -125,10 +130,10 @@ export function EmptyRepoCard({ repo }: EmptyRepoCardProps) {
             </h3>
             <button
               type="button"
-              onClick={() => void handleCopy('new', createNewCmd)}
+              onClick={() => void handleCopy("new", createNewCmd)}
               className="inline-flex items-center gap-1 rounded border border-border-default bg-background-default px-2 py-1 text-[11px] font-medium text-foreground-muted hover:bg-background-subtle hover:text-foreground-default cursor-pointer"
             >
-              {copiedBlock === 'new' ? (
+              {copiedBlock === "new" ? (
                 <>
                   <Check className="size-3 text-foreground-success" />
                   <span>Copied</span>
@@ -154,10 +159,10 @@ export function EmptyRepoCard({ repo }: EmptyRepoCardProps) {
             </h3>
             <button
               type="button"
-              onClick={() => void handleCopy('existing', pushExistingCmd)}
+              onClick={() => void handleCopy("existing", pushExistingCmd)}
               className="inline-flex items-center gap-1 rounded border border-border-default bg-background-default px-2 py-1 text-[11px] font-medium text-foreground-muted hover:bg-background-subtle hover:text-foreground-default cursor-pointer"
             >
-              {copiedBlock === 'existing' ? (
+              {copiedBlock === "existing" ? (
                 <>
                   <Check className="size-3 text-foreground-success" />
                   <span>Copied</span>
@@ -176,5 +181,5 @@ export function EmptyRepoCard({ repo }: EmptyRepoCardProps) {
         </div>
       </div>
     </div>
-  )
+  );
 }

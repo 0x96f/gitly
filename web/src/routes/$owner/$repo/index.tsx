@@ -1,12 +1,6 @@
-import { useState } from 'react'
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import {
-  GitBranch,
-  GitCommitHorizontal,
-  Search,
-  Tag,
-  X,
-} from 'lucide-react'
+import { useState } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { GitBranch, GitCommitHorizontal, Search, Tag, X } from "lucide-react";
 import {
   CodeCloneDropdown,
   EmptyRepoCard,
@@ -16,18 +10,18 @@ import {
   ReadmeCard,
   RefSelector,
   useRepo,
-} from '~/components/repo'
-import { Badge, RelativeTime } from '~/components/ui'
-import { getRepoOverviewFn } from '~/lib/repo-server'
+} from "~/components/repo";
+import { Badge, RelativeTime } from "~/components/ui";
+import { getRepoOverviewFn } from "~/lib/repo-server";
 
 interface OverviewSearch {
-  ref?: string
+  ref?: string;
 }
 
-export const Route = createFileRoute('/$owner/$repo/')({
+export const Route = createFileRoute("/$owner/$repo/")({
   validateSearch: (search: Record<string, unknown>): OverviewSearch => ({
     ref:
-      typeof search.ref === 'string' && search.ref.trim().length > 0
+      typeof search.ref === "string" && search.ref.trim().length > 0
         ? search.ref.trim()
         : undefined,
   }),
@@ -35,18 +29,18 @@ export const Route = createFileRoute('/$owner/$repo/')({
   loader: async ({ params, deps }) => {
     return getRepoOverviewFn({
       data: { owner: params.owner, repo: params.repo, ref: deps.ref },
-    })
+    });
   },
   component: RepoOverviewPage,
-})
+});
 
 function RepoOverviewPage() {
-  const repo = useRepo()
-  const { owner, repo: repoName } = Route.useParams()
-  const { overview, error } = Route.useLoaderData()
-  const navigate = useNavigate()
+  const repo = useRepo();
+  const { owner, repo: repoName } = Route.useParams();
+  const { overview, error } = Route.useLoaderData();
+  const navigate = useNavigate();
 
-  const [fileFilter, setFileFilter] = useState('')
+  const [fileFilter, setFileFilter] = useState("");
 
   if (!overview) {
     return (
@@ -58,36 +52,39 @@ function RepoOverviewPage() {
           <p className="mt-1 text-xs text-foreground-muted">{error}</p>
         ) : null}
       </div>
-    )
+    );
   }
 
   if (overview.is_empty) {
-    return <EmptyRepoCard repo={repo} />
+    return <EmptyRepoCard repo={repo} />;
   }
 
-  const defaultBranch = overview.default_branch || repo.default_branch || 'main'
-  const activeRef = overview.ref || defaultBranch
-  const commitsCount = overview.counts?.commits ?? overview.commits.length
-  const branchesCount = overview.counts?.branches ?? overview.branches.length
-  const tagsCount = overview.counts?.tags ?? overview.tags.length
+  const defaultBranch =
+    overview.default_branch || repo.default_branch || "main";
+  const activeRef = overview.ref || defaultBranch;
+  const commitsCount = overview.counts?.commits ?? overview.commits.length;
+  const branchesCount = overview.counts?.branches ?? overview.branches.length;
+  const tagsCount = overview.counts?.tags ?? overview.tags.length;
 
-  const latestCommits = overview.commits.slice(0, 5)
+  const latestCommits = overview.commits.slice(0, 5);
   const previewBranches = [...overview.branches]
     .sort((a, b) => {
-      if (a.is_default || a.name === defaultBranch) return -1
-      if (b.is_default || b.name === defaultBranch) return 1
-      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+      if (a.is_default || a.name === defaultBranch) return -1;
+      if (b.is_default || b.name === defaultBranch) return 1;
+      return (
+        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+      );
     })
-    .slice(0, 5)
-  const previewTags = overview.tags.slice(0, 5)
+    .slice(0, 5);
+  const previewTags = overview.tags.slice(0, 5);
 
   const handleSelectRef = (nextRef: string) => {
     void navigate({
-      to: '/$owner/$repo',
+      to: "/$owner/$repo",
       params: { owner, repo: repoName },
       search: nextRef === defaultBranch ? {} : { ref: nextRef },
-    })
-  }
+    });
+  };
 
   return (
     <div>
@@ -120,7 +117,7 @@ function RepoOverviewPage() {
               {fileFilter ? (
                 <button
                   type="button"
-                  onClick={() => setFileFilter('')}
+                  onClick={() => setFileFilter("")}
                   aria-label="Clear file filter"
                   className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-foreground-subtle hover:text-foreground-default cursor-pointer"
                 >
@@ -146,7 +143,7 @@ function RepoOverviewPage() {
                 <span className="font-semibold text-foreground-default tabular-nums">
                   {formatCount(commitsCount)}
                 </span>
-                <span>{commitsCount === 1 ? 'commit' : 'commits'}</span>
+                <span>{commitsCount === 1 ? "commit" : "commits"}</span>
               </Link>
 
               <Link
@@ -158,7 +155,7 @@ function RepoOverviewPage() {
                 <span className="font-semibold text-foreground-default tabular-nums">
                   {formatCount(branchesCount)}
                 </span>
-                <span>{branchesCount === 1 ? 'branch' : 'branches'}</span>
+                <span>{branchesCount === 1 ? "branch" : "branches"}</span>
               </Link>
 
               <Link
@@ -170,7 +167,7 @@ function RepoOverviewPage() {
                 <span className="font-semibold text-foreground-default tabular-nums">
                   {formatCount(tagsCount)}
                 </span>
-                <span>{tagsCount === 1 ? 'tag' : 'tags'}</span>
+                <span>{tagsCount === 1 ? "tag" : "tags"}</span>
               </Link>
             </div>
 
@@ -191,8 +188,8 @@ function RepoOverviewPage() {
             <div className="flex items-center justify-between border-b border-border-subtle px-3.5 py-2 text-xs font-medium text-foreground-muted">
               <span>Files</span>
               <span className="font-mono text-[11px] text-foreground-subtle">
-                {overview.entries.length}{' '}
-                {overview.entries.length === 1 ? 'item' : 'items'}
+                {overview.entries.length}{" "}
+                {overview.entries.length === 1 ? "item" : "items"}
               </span>
             </div>
             <FileTreeTable
@@ -221,7 +218,7 @@ function RepoOverviewPage() {
                 >
                   <GitCommitHorizontal className="size-3.5 text-foreground-muted" />
                   <span>Commits</span>
-                  <span className="rounded-full bg-background-inset px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
+                  <span className="rounded-full bg-background-inset leading-none px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
                     {formatCount(commitsCount)}
                   </span>
                 </Link>
@@ -239,7 +236,9 @@ function RepoOverviewPage() {
               </div>
 
               {latestCommits.length === 0 ? (
-                <p className="text-xs text-foreground-subtle">No commits yet.</p>
+                <p className="text-xs text-foreground-subtle">
+                  No commits yet.
+                </p>
               ) : (
                 <ul className="space-y-2">
                   {latestCommits.map((commit) => (
@@ -266,7 +265,10 @@ function RepoOverviewPage() {
                           {commit.author_username || commit.author_name}
                         </span>
                         <span>·</span>
-                        <RelativeTime date={commit.authored_at} className="shrink-0" />
+                        <RelativeTime
+                          date={commit.authored_at}
+                          className="shrink-0"
+                        />
                       </div>
                     </li>
                   ))}
@@ -284,7 +286,7 @@ function RepoOverviewPage() {
                 >
                   <GitBranch className="size-3.5 text-foreground-muted" />
                   <span>Branches</span>
-                  <span className="rounded-full bg-background-inset px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
+                  <span className="rounded-full bg-background-inset leading-none px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
                     {formatCount(branchesCount)}
                   </span>
                 </Link>
@@ -298,11 +300,14 @@ function RepoOverviewPage() {
               </div>
 
               {previewBranches.length === 0 ? (
-                <p className="text-xs text-foreground-subtle">No branches yet.</p>
+                <p className="text-xs text-foreground-subtle">
+                  No branches yet.
+                </p>
               ) : (
                 <ul className="space-y-1.5">
                   {previewBranches.map((branch) => {
-                    const isDef = branch.is_default || branch.name === defaultBranch
+                    const isDef =
+                      branch.is_default || branch.name === defaultBranch;
                     return (
                       <li
                         key={branch.name}
@@ -322,7 +327,10 @@ function RepoOverviewPage() {
                             {branch.name}
                           </Link>
                           {isDef ? (
-                            <Badge variant="default" className="px-1.5 py-0 text-[10px]">
+                            <Badge
+                              variant="default"
+                              className="px-1.5 py-0 text-[10px]"
+                            >
                               default
                             </Badge>
                           ) : null}
@@ -332,7 +340,7 @@ function RepoOverviewPage() {
                           className="shrink-0 text-[11px] text-foreground-subtle"
                         />
                       </li>
-                    )
+                    );
                   })}
                 </ul>
               )}
@@ -348,7 +356,7 @@ function RepoOverviewPage() {
                 >
                   <Tag className="size-3.5 text-foreground-muted" />
                   <span>Tags</span>
-                  <span className="rounded-full bg-background-inset px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
+                  <span className="rounded-full bg-background-inset leading-none px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
                     {formatCount(tagsCount)}
                   </span>
                 </Link>
@@ -405,7 +413,7 @@ function RepoOverviewPage() {
                       key={lang.name}
                       style={{
                         width: `${Math.max(lang.percentage, 0.5)}%`,
-                        backgroundColor: lang.color || '#6e6e6e',
+                        backgroundColor: lang.color || "#6e6e6e",
                       }}
                       title={`${lang.name}: ${lang.percentage.toFixed(1)}%`}
                     />
@@ -419,7 +427,7 @@ function RepoOverviewPage() {
                     >
                       <span
                         className="size-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: lang.color || '#6e6e6e' }}
+                        style={{ backgroundColor: lang.color || "#6e6e6e" }}
                         aria-hidden="true"
                       />
                       <span className="font-medium text-foreground-default">
@@ -448,5 +456,5 @@ function RepoOverviewPage() {
         />
       ) : null}
     </div>
-  )
+  );
 }

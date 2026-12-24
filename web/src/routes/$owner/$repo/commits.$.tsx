@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { useState } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   Check,
   ChevronLeft,
@@ -9,31 +9,34 @@ import {
   Ellipsis,
   GitCommitHorizontal,
   X,
-} from 'lucide-react'
-import { encodeRefSplat, RefSelector, useRepo } from '~/components/repo'
-import { Avatar, Button, buttonVariants, RelativeTime } from '~/components/ui'
-import { getRepoCommitsFn } from '~/lib/repo-server'
+} from "lucide-react";
+import { encodeRefSplat, RefSelector, useRepo } from "~/components/repo";
+import { Avatar, Button, buttonVariants, RelativeTime } from "~/components/ui";
+import { getRepoCommitsFn } from "~/lib/repo-server";
 
 interface CommitsSearch {
-  page?: number
-  path?: string
-  ref?: string
+  page?: number;
+  path?: string;
+  ref?: string;
 }
 
-export const Route = createFileRoute('/$owner/$repo/commits/$')({
+export const Route = createFileRoute("/$owner/$repo/commits/$")({
   validateSearch: (search: Record<string, unknown>): CommitsSearch => {
-    const rawPage = Number(search.page)
+    const rawPage = Number(search.page);
     return {
-      page: Number.isFinite(rawPage) && rawPage > 1 ? Math.floor(rawPage) : undefined,
+      page:
+        Number.isFinite(rawPage) && rawPage > 1
+          ? Math.floor(rawPage)
+          : undefined,
       path:
-        typeof search.path === 'string' && search.path.trim().length > 0
+        typeof search.path === "string" && search.path.trim().length > 0
           ? search.path.trim()
           : undefined,
       ref:
-        typeof search.ref === 'string' && search.ref.trim().length > 0
+        typeof search.ref === "string" && search.ref.trim().length > 0
           ? search.ref.trim()
           : undefined,
-    }
+    };
   },
   loaderDeps: ({ search }) => ({
     page: search.page,
@@ -50,14 +53,14 @@ export const Route = createFileRoute('/$owner/$repo/commits/$')({
         path: deps.path,
         page: deps.page ?? 1,
       },
-    })
+    });
   },
   component: RepoCommitsPage,
-})
+});
 
 function RepoCommitsPage() {
-  const repo = useRepo()
-  const { owner, repo: repoName } = Route.useParams()
+  const repo = useRepo();
+  const { owner, repo: repoName } = Route.useParams();
   const {
     data,
     branches,
@@ -67,70 +70,72 @@ function RepoCommitsPage() {
     page,
     notFound,
     error,
-  } = Route.useLoaderData()
-  const navigate = useNavigate()
+  } = Route.useLoaderData();
+  const navigate = useNavigate();
 
-  const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({})
-  const [copiedSha, setCopiedSha] = useState<string | null>(null)
+  const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [copiedSha, setCopiedSha] = useState<string | null>(null);
 
-  const defaultBranch = repo.default_branch || 'main'
-  const activeRef = resolvedRef || defaultBranch
+  const defaultBranch = repo.default_branch || "main";
+  const activeRef = resolvedRef || defaultBranch;
 
   const handleSelectRef = (nextRef: string) => {
     void navigate({
-      to: '/$owner/$repo/commits/$',
+      to: "/$owner/$repo/commits/$",
       params: {
         owner,
         repo: repoName,
         _splat: encodeRefSplat(nextRef, resolvedPath || undefined),
       },
       search: {},
-    })
-  }
+    });
+  };
 
   const handleClearPath = () => {
     void navigate({
-      to: '/$owner/$repo/commits/$',
+      to: "/$owner/$repo/commits/$",
       params: {
         owner,
         repo: repoName,
         _splat: encodeRefSplat(activeRef),
       },
       search: {},
-    })
-  }
+    });
+  };
 
   const handlePageChange = (nextPage: number) => {
     void navigate({
-      to: '/$owner/$repo/commits/$',
+      to: "/$owner/$repo/commits/$",
       params: {
         owner,
         repo: repoName,
         _splat: encodeRefSplat(activeRef, resolvedPath || undefined),
       },
       search: nextPage > 1 ? { page: nextPage } : {},
-    })
-  }
+    });
+  };
 
   const handleCopySha = async (sha: string) => {
     try {
-      await navigator.clipboard.writeText(sha)
-      setCopiedSha(sha)
+      await navigator.clipboard.writeText(sha);
+      setCopiedSha(sha);
       window.setTimeout(
         () => setCopiedSha((prev) => (prev === sha ? null : prev)),
         1500,
-      )
+      );
     } catch {
       // Clipboard unavailable
     }
-  }
+  };
 
   const toggleBody = (sha: string) => {
-    setExpandedBodies((prev) => ({ ...prev, [sha]: !prev[sha] }))
-  }
+    setExpandedBodies((prev) => ({ ...prev, [sha]: !prev[sha] }));
+  };
 
-  const commits = data?.commits ?? []
-  const hasMore = data?.has_more ?? false
+  const commits = data?.commits ?? [];
+  const hasMore = data?.has_more ?? false;
 
   return (
     <div className="tngl-card overflow-hidden">
@@ -178,13 +183,14 @@ function RepoCommitsPage() {
         </div>
       ) : commits.length === 0 ? (
         <div className="p-8 text-center text-xs text-foreground-subtle">
-          No commits found for this ref{resolvedPath ? ` and path "${resolvedPath}"` : ''}.
+          No commits found for this ref
+          {resolvedPath ? ` and path "${resolvedPath}"` : ""}.
         </div>
       ) : (
         <div className="divide-y divide-border-subtle">
           {commits.map((commit) => {
-            const hasBody = Boolean(commit.body && commit.body.trim())
-            const bodyExpanded = Boolean(expandedBodies[commit.sha])
+            const hasBody = Boolean(commit.body && commit.body.trim());
+            const bodyExpanded = Boolean(expandedBodies[commit.sha]);
 
             return (
               <div
@@ -205,7 +211,9 @@ function RepoCommitsPage() {
                         type="button"
                         onClick={() => toggleBody(commit.sha)}
                         aria-expanded={bodyExpanded}
-                        title={bodyExpanded ? 'Hide commit body' : 'Show commit body'}
+                        title={
+                          bodyExpanded ? "Hide commit body" : "Show commit body"
+                        }
                         className="inline-flex h-5 shrink-0 items-center rounded border border-border-default bg-background-inset px-1.5 text-foreground-muted hover:text-foreground-default cursor-pointer"
                       >
                         <Ellipsis className="size-3" />
@@ -276,16 +284,16 @@ function RepoCommitsPage() {
                     }}
                     title="Browse repository at this commit"
                     className={buttonVariants({
-                      variant: 'default',
-                      size: 'sm',
-                      className: 'px-2',
+                      variant: "default",
+                      size: "sm",
+                      className: "px-2",
                     })}
                   >
                     <Code2 className="size-3.5 text-foreground-muted" />
                   </Link>
                 </div>
               </div>
-            )
+            );
           })}
         </div>
       )}
@@ -317,5 +325,5 @@ function RepoCommitsPage() {
         </div>
       ) : null}
     </div>
-  )
+  );
 }

@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, type ReactNode } from 'react'
-import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
+import { createContext, useCallback, useContext, type ReactNode } from "react";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import {
   HeadContent,
   Link,
@@ -8,84 +8,90 @@ import {
   createRootRouteWithContext,
   useRouter,
   useRouterState,
-} from '@tanstack/react-router'
-import { PageContainer, Topbar } from '~/components/shell'
-import { buttonVariants } from '~/components/ui'
-import { getCurrentUserFn } from '~/lib/auth-server'
-import { THEME_INIT_SCRIPT } from '~/lib/theme'
-import type { User } from '~/lib/types'
-import appCss from '~/styles/app.css?url'
+} from "@tanstack/react-router";
+import { PageContainer, Topbar } from "~/components/shell";
+import { buttonVariants } from "~/components/ui";
+import { getCurrentUserFn } from "~/lib/auth-server";
+import { THEME_INIT_SCRIPT } from "~/lib/theme";
+import type { User } from "~/lib/types";
+import appCss from "~/styles/app.css?url";
 
 export interface RouterContext {
-  queryClient: QueryClient
+  queryClient: QueryClient;
 }
 
 export interface RootAuthContextValue {
-  currentUser: User | null
-  refreshUser: () => Promise<void>
+  currentUser: User | null;
+  refreshUser: () => Promise<void>;
 }
 
 const RootAuthContext = createContext<RootAuthContextValue>({
   currentUser: null,
   refreshUser: async () => {},
-})
+});
 
 export function useRootAuth(): RootAuthContextValue {
-  return useContext(RootAuthContext)
+  return useContext(RootAuthContext);
 }
 
 export function useCurrentUser(): User | null {
-  return useContext(RootAuthContext).currentUser
+  return useContext(RootAuthContext).currentUser;
 }
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   beforeLoad: async () => {
-    const currentUser = await getCurrentUserFn()
-    return { currentUser }
+    const currentUser = await getCurrentUserFn();
+    return { currentUser };
   },
   head: () => ({
     meta: [
-      { charSet: 'utf-8' },
-      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-      { title: 'Gitly' },
+      { charSet: "utf-8" },
+      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { title: "Gitly" },
     ],
     links: [
-      { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
+      { rel: "preconnect", href: "https://fonts.googleapis.com" },
       {
-        rel: 'preconnect',
-        href: 'https://fonts.gstatic.com',
-        crossOrigin: 'anonymous',
+        rel: "preconnect",
+        href: "https://fonts.gstatic.com",
+        crossOrigin: "anonymous",
       },
       {
-        rel: 'stylesheet',
-        href: 'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap',
+        rel: "stylesheet",
+        href: "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap",
       },
-      { rel: 'stylesheet', href: appCss },
+      { rel: "stylesheet", href: appCss },
     ],
   }),
   component: RootComponent,
   notFoundComponent: RootNotFound,
-})
+});
 
 function isAuthStandalonePath(pathname: string): boolean {
-  return pathname === '/login' || pathname === '/forgot-password' || pathname.startsWith('/setup/')
+  return (
+    pathname === "/login" ||
+    pathname === "/forgot-password" ||
+    pathname.startsWith("/setup/")
+  );
 }
 
 function RootComponent() {
-  const { queryClient, currentUser } = Route.useRouteContext()
-  const router = useRouter()
-  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const { queryClient, currentUser } = Route.useRouteContext();
+  const router = useRouter();
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
 
   const refreshUser = useCallback(async () => {
-    await router.invalidate()
-  }, [router])
+    await router.invalidate();
+  }, [router]);
 
   const handleLogout = useCallback(async () => {
-    queryClient.clear()
-    await router.invalidate()
-  }, [queryClient, router])
+    queryClient.clear();
+    await router.invalidate();
+  }, [queryClient, router]);
 
-  const hideTopbar = isAuthStandalonePath(pathname)
+  const hideTopbar = isAuthStandalonePath(pathname);
 
   return (
     <RootDocument>
@@ -98,13 +104,13 @@ function RootComponent() {
               onLogout={handleLogout}
             />
           ) : null}
-          <main className={hideTopbar ? 'isolate grow' : 'isolate grow pb-12'}>
+          <main className={hideTopbar ? "isolate grow" : "isolate grow pb-12"}>
             <Outlet />
           </main>
         </RootAuthContext.Provider>
       </QueryClientProvider>
     </RootDocument>
-  )
+  );
 }
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
@@ -119,11 +125,11 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
         <Scripts />
       </body>
     </html>
-  )
+  );
 }
 
 function RootNotFound() {
-  const currentUser = useCurrentUser()
+  const currentUser = useCurrentUser();
 
   return (
     <PageContainer className="py-16">
@@ -135,17 +141,18 @@ function RootNotFound() {
           Page not found
         </h1>
         <p className="mt-1.5 text-[13px] text-foreground-muted">
-          The page you requested does not exist or you do not have permission to view it.
+          The page you requested does not exist or you do not have permission to
+          view it.
         </p>
         <div className="mt-5 flex items-center justify-center gap-2">
           <Link
-            to={currentUser ? '/' : '/login'}
-            className={buttonVariants({ variant: 'primary', size: 'md' })}
+            to={currentUser ? "/" : "/login"}
+            className={buttonVariants({ variant: "primary", size: "md" })}
           >
-            {currentUser ? 'Back to repositories' : 'Sign in'}
+            {currentUser ? "Back to repositories" : "Sign in"}
           </Link>
         </div>
       </div>
     </PageContainer>
-  )
+  );
 }

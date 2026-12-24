@@ -1,5 +1,5 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
-import { Link, useRouter, useRouterState } from '@tanstack/react-router'
+import { useState, type FormEvent, type ReactNode } from "react";
+import { Link, useRouter, useRouterState } from "@tanstack/react-router";
 import {
   BookOpen,
   CircleDot,
@@ -10,56 +10,69 @@ import {
   Lock,
   Settings,
   Star,
-} from 'lucide-react'
-import { PageContainer } from '~/components/shell'
-import { Avatar, Badge, Button, Input, Modal } from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
-import { DiffWorkerProvider } from '~/lib/diffs'
-import type { Repo, User } from '~/lib/types'
-import { RepoContext } from './RepoContext'
-import { displayWebsiteUrl, formatCount, normalizeWebsiteUrl } from './utils'
+} from "lucide-react";
+import { PageContainer } from "~/components/shell";
+import {
+  Avatar,
+  Badge,
+  Button,
+  FolderTabLink,
+  FolderTabs,
+  Input,
+  Modal,
+} from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
+import { DiffWorkerProvider } from "~/lib/diffs";
+import type { Repo, User } from "~/lib/types";
+import { RepoContext } from "./RepoContext";
+import { displayWebsiteUrl, formatCount, normalizeWebsiteUrl } from "./utils";
 
 export interface RepoFrameProps {
-  repo: Repo
-  currentUser: User | null
-  refreshRepo: () => Promise<void>
-  updateRepoLocal: (updater: (prev: Repo) => Repo) => void
-  children: ReactNode
+  repo: Repo;
+  currentUser: User | null;
+  refreshRepo: () => Promise<void>;
+  updateRepoLocal: (updater: (prev: Repo) => Repo) => void;
+  children: ReactNode;
 }
 
 function getActiveTab(
   pathname: string,
   owner: string,
   repoName: string,
-): 'overview' | 'issues' | 'pulls' | 'settings' {
-  const base = `/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`
-  const rawBase = `/${owner}/${repoName}`
+): "overview" | "issues" | "pulls" | "settings" {
+  const base = `/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`;
+  const rawBase = `/${owner}/${repoName}`;
   const suffix = pathname.startsWith(base)
     ? pathname.slice(base.length)
     : pathname.startsWith(rawBase)
       ? pathname.slice(rawBase.length)
-      : ''
+      : "";
 
-  if (suffix === '/issues' || suffix.startsWith('/issues/')) return 'issues'
-  if (suffix === '/pulls' || suffix.startsWith('/pulls/')) return 'pulls'
-  if (suffix === '/settings' || suffix.startsWith('/settings/')) return 'settings'
-  return 'overview'
+  if (suffix === "/issues" || suffix.startsWith("/issues/")) return "issues";
+  if (suffix === "/pulls" || suffix.startsWith("/pulls/")) return "pulls";
+  if (suffix === "/settings" || suffix.startsWith("/settings/"))
+    return "settings";
+  return "overview";
 }
 
-function isWideRepoPath(pathname: string, owner: string, repoName: string): boolean {
-  const base = `/${owner}/${repoName}`
-  const encodedBase = `/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`
+function isWideRepoPath(
+  pathname: string,
+  owner: string,
+  repoName: string,
+): boolean {
+  const base = `/${owner}/${repoName}`;
+  const encodedBase = `/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`;
   const suffix = pathname.startsWith(encodedBase)
     ? pathname.slice(encodedBase.length)
     : pathname.startsWith(base)
       ? pathname.slice(base.length)
-      : ''
+      : "";
 
   return (
     /^\/pulls\/\d+/.test(suffix) ||
-    suffix.startsWith('/pulls/new') ||
-    suffix.startsWith('/commit/')
-  )
+    suffix.startsWith("/pulls/new") ||
+    suffix.startsWith("/commit/")
+  );
 }
 
 export function RepoFrame({
@@ -69,131 +82,131 @@ export function RepoFrame({
   updateRepoLocal,
   children,
 }: RepoFrameProps) {
-  const router = useRouter()
-  const location = useRouterState({ select: (s) => s.location })
-  const pathname = location.pathname
+  const router = useRouter();
+  const location = useRouterState({ select: (s) => s.location });
+  const pathname = location.pathname;
 
-  const owner = repo.owner.username
-  const repoName = repo.name
+  const owner = repo.owner.username;
+  const repoName = repo.name;
 
-  const activeTab = getActiveTab(pathname, owner, repoName)
-  const wide = isWideRepoPath(pathname, owner, repoName)
+  const activeTab = getActiveTab(pathname, owner, repoName);
+  const wide = isWideRepoPath(pathname, owner, repoName);
 
-  const [starBusy, setStarBusy] = useState(false)
-  const [watchBusy, setWatchBusy] = useState(false)
-  const [forkOpen, setForkOpen] = useState(false)
-  const [forkName, setForkName] = useState(repo.name)
-  const [forkBusy, setForkBusy] = useState(false)
-  const [forkError, setForkError] = useState<string | null>(null)
+  const [starBusy, setStarBusy] = useState(false);
+  const [watchBusy, setWatchBusy] = useState(false);
+  const [forkOpen, setForkOpen] = useState(false);
+  const [forkName, setForkName] = useState(repo.name);
+  const [forkBusy, setForkBusy] = useState(false);
+  const [forkError, setForkError] = useState<string | null>(null);
 
   const redirectToLogin = () => {
-    const returnUrl = `${location.pathname}${location.searchStr || ''}`
-    router.history.push(`/login?return_url=${encodeURIComponent(returnUrl)}`)
-  }
+    const returnUrl = `${location.pathname}${location.searchStr || ""}`;
+    router.history.push(`/login?return_url=${encodeURIComponent(returnUrl)}`);
+  };
 
   const handleToggleStar = async () => {
     if (!currentUser) {
-      redirectToLogin()
-      return
+      redirectToLogin();
+      return;
     }
-    if (starBusy) return
+    if (starBusy) return;
 
-    const wasStarred = repo.viewer_starred
-    setStarBusy(true)
+    const wasStarred = repo.viewer_starred;
+    setStarBusy(true);
     updateRepoLocal((prev) => ({
       ...prev,
       viewer_starred: !wasStarred,
       stars_count: Math.max(0, prev.stars_count + (wasStarred ? -1 : 1)),
-    }))
+    }));
 
     try {
       const res = wasStarred
         ? await api.repos.unstar(owner, repoName)
-        : await api.repos.star(owner, repoName)
+        : await api.repos.star(owner, repoName);
       updateRepoLocal((prev) => ({
         ...prev,
         viewer_starred: res.starred,
         stars_count: res.stars_count,
-      }))
+      }));
     } catch {
       updateRepoLocal((prev) => ({
         ...prev,
         viewer_starred: wasStarred,
         stars_count: Math.max(0, prev.stars_count + (wasStarred ? 1 : -1)),
-      }))
+      }));
     } finally {
-      setStarBusy(false)
+      setStarBusy(false);
     }
-  }
+  };
 
   // Watching sends email about every issue and pull request in the repo.
   const handleToggleWatch = async () => {
     if (!currentUser) {
-      redirectToLogin()
-      return
+      redirectToLogin();
+      return;
     }
-    if (watchBusy) return
+    if (watchBusy) return;
 
-    const wasWatching = repo.viewer_watching
-    setWatchBusy(true)
-    updateRepoLocal((prev) => ({ ...prev, viewer_watching: !wasWatching }))
+    const wasWatching = repo.viewer_watching;
+    setWatchBusy(true);
+    updateRepoLocal((prev) => ({ ...prev, viewer_watching: !wasWatching }));
 
     try {
       const res = wasWatching
         ? await api.repos.unwatch(owner, repoName)
-        : await api.repos.watch(owner, repoName)
-      updateRepoLocal((prev) => ({ ...prev, viewer_watching: res.watching }))
+        : await api.repos.watch(owner, repoName);
+      updateRepoLocal((prev) => ({ ...prev, viewer_watching: res.watching }));
     } catch {
-      updateRepoLocal((prev) => ({ ...prev, viewer_watching: wasWatching }))
+      updateRepoLocal((prev) => ({ ...prev, viewer_watching: wasWatching }));
     } finally {
-      setWatchBusy(false)
+      setWatchBusy(false);
     }
-  }
+  };
 
   const handleOpenFork = () => {
     if (!currentUser) {
-      redirectToLogin()
-      return
+      redirectToLogin();
+      return;
     }
-    setForkName(repo.name)
-    setForkError(null)
-    setForkOpen(true)
-  }
+    setForkName(repo.name);
+    setForkError(null);
+    setForkOpen(true);
+  };
 
   const handleForkSubmit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (forkBusy) return
-    setForkBusy(true)
-    setForkError(null)
+    e.preventDefault();
+    if (forkBusy) return;
+    setForkBusy(true);
+    setForkError(null);
     try {
-      const trimmed = forkName.trim()
+      const trimmed = forkName.trim();
       const res = await api.repos.fork(
         owner,
         repoName,
         trimmed ? { name: trimmed } : undefined,
-      )
-      setForkOpen(false)
+      );
+      setForkOpen(false);
       updateRepoLocal((prev) => ({
         ...prev,
         forks_count: prev.forks_count + 1,
-      }))
+      }));
       router.history.push(
         `/${encodeURIComponent(res.repo.owner.username)}/${encodeURIComponent(res.repo.name)}`,
-      )
+      );
     } catch (err) {
       setForkError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to fork repository',
-      )
+            : "Failed to fork repository",
+      );
     } finally {
-      setForkBusy(false)
+      setForkBusy(false);
     }
-  }
+  };
 
-  const websiteHref = repo.website ? normalizeWebsiteUrl(repo.website) : ''
+  const websiteHref = repo.website ? normalizeWebsiteUrl(repo.website) : "";
 
   return (
     <RepoContext.Provider
@@ -283,19 +296,19 @@ export function RepoFrame({
                   onClick={() => void handleToggleWatch()}
                   title={
                     repo.viewer_watching
-                      ? 'You get email about issues and pull requests in this repository'
-                      : 'Get email about issues and pull requests in this repository'
+                      ? "You get email about issues and pull requests in this repository"
+                      : "Get email about issues and pull requests in this repository"
                   }
                   className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default bg-background-default px-2.5 text-xs font-medium text-foreground-default transition-colors hover:bg-background-subtle disabled:opacity-60 cursor-pointer"
                 >
                   <Eye
                     className={
                       repo.viewer_watching
-                        ? 'size-3.5 text-foreground-info'
-                        : 'size-3.5 text-foreground-muted'
+                        ? "size-3.5 text-foreground-info"
+                        : "size-3.5 text-foreground-muted"
                     }
                   />
-                  <span>{repo.viewer_watching ? 'Unwatch' : 'Watch'}</span>
+                  <span>{repo.viewer_watching ? "Unwatch" : "Watch"}</span>
                 </button>
 
                 {/* Star Split Button */}
@@ -309,11 +322,11 @@ export function RepoFrame({
                     <Star
                       className={
                         repo.viewer_starred
-                          ? 'size-3.5 fill-amber-400 text-amber-500'
-                          : 'size-3.5 text-foreground-muted'
+                          ? "size-3.5 fill-amber-400 text-amber-500"
+                          : "size-3.5 text-foreground-muted"
                       }
                     />
-                    <span>{repo.viewer_starred ? 'Starred' : 'Star'}</span>
+                    <span>{repo.viewer_starred ? "Starred" : "Star"}</span>
                   </button>
                   <Link
                     to="/$owner/$repo/stars"
@@ -349,71 +362,52 @@ export function RepoFrame({
           </header>
 
           {/* Tangled Curved Folder Tabs */}
-          <nav aria-label="Repository sections" className="tngl-folder-tabs overflow-x-auto">
-            <Link
+          <FolderTabs label="Repository sections" variant="nav">
+            <FolderTabLink
               to="/$owner/$repo"
               params={{ owner, repo: repoName }}
-              className={
-                activeTab === 'overview'
-                  ? 'tngl-folder-tab tngl-folder-tab-active'
-                  : 'tngl-folder-tab'
-              }
+              active={activeTab === "overview"}
+              icon={BookOpen}
             >
-              <BookOpen className="size-3.5" />
-              <span>Overview</span>
-            </Link>
-
-            <Link
+              Overview
+            </FolderTabLink>
+            <FolderTabLink
               to="/$owner/$repo/issues"
               params={{ owner, repo: repoName }}
-              className={
-                activeTab === 'issues'
-                  ? 'tngl-folder-tab tngl-folder-tab-active'
-                  : 'tngl-folder-tab'
+              active={activeTab === "issues"}
+              icon={CircleDot}
+              count={
+                repo.open_issues_count > 0
+                  ? formatCount(repo.open_issues_count)
+                  : undefined
               }
             >
-              <CircleDot className="size-3.5" />
-              <span>Issues</span>
-              {repo.open_issues_count > 0 ? (
-                <span className="rounded-full bg-background-inset px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
-                  {formatCount(repo.open_issues_count)}
-                </span>
-              ) : null}
-            </Link>
-
-            <Link
+              Issues
+            </FolderTabLink>
+            <FolderTabLink
               to="/$owner/$repo/pulls"
               params={{ owner, repo: repoName }}
-              className={
-                activeTab === 'pulls'
-                  ? 'tngl-folder-tab tngl-folder-tab-active'
-                  : 'tngl-folder-tab'
+              active={activeTab === "pulls"}
+              icon={GitPullRequest}
+              count={
+                repo.open_prs_count > 0
+                  ? formatCount(repo.open_prs_count)
+                  : undefined
               }
             >
-              <GitPullRequest className="size-3.5" />
-              <span>Pulls</span>
-              {repo.open_prs_count > 0 ? (
-                <span className="rounded-full bg-background-inset px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
-                  {formatCount(repo.open_prs_count)}
-                </span>
-              ) : null}
-            </Link>
-
+              Pulls
+            </FolderTabLink>
             {repo.viewer_is_owner ? (
-              <Link
+              <FolderTabLink
                 to="/$owner/$repo/settings"
                 params={{ owner, repo: repoName }}
-                className={
-                  activeTab === 'settings'
-                    ? 'tngl-folder-tab tngl-folder-tab-active'
-                    : 'tngl-folder-tab'
-                }
+                active={activeTab === "settings"}
+                icon={Settings}
               >
-                <Settings className="size-3.5" />
-                <span>Settings</span>
-              </Link>
+                Settings
+              </FolderTabLink>
             ) : null}
-          </nav>
+          </FolderTabs>
 
           {/* Main Tab Content */}
           <div className="relative z-1">{children}</div>
@@ -441,7 +435,7 @@ export function RepoFrame({
                   disabled={forkBusy || !forkName.trim()}
                   onClick={handleForkSubmit}
                 >
-                  {forkBusy ? 'Forking...' : 'Create fork'}
+                  {forkBusy ? "Forking..." : "Create fork"}
                 </Button>
               </>
             }
@@ -464,7 +458,8 @@ export function RepoFrame({
                   />
                 </div>
                 <p className="mt-1 text-[11px] text-foreground-subtle">
-                  Leave as default or choose a different name under your account.
+                  Leave as default or choose a different name under your
+                  account.
                 </p>
               </div>
               {forkError ? (
@@ -477,5 +472,5 @@ export function RepoFrame({
         </PageContainer>
       </DiffWorkerProvider>
     </RepoContext.Provider>
-  )
+  );
 }

@@ -1,1 +1,1 @@
-export { TwoFactorSection } from './TwoFactorSection'
+export { TwoFactorSection } from "./TwoFactorSection";

@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { createFileRoute, Link, useRouter } from '@tanstack/react-router'
+import { useEffect, useState, type FormEvent } from "react";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import {
   AlertTriangle,
   Check,
@@ -14,8 +14,8 @@ import {
   UserPlus,
   Users,
   X,
-} from 'lucide-react'
-import { useRepoContext } from '~/components/repo'
+} from "lucide-react";
+import { useRepoContext } from "~/components/repo";
 import {
   Avatar,
   Badge,
@@ -25,154 +25,158 @@ import {
   LabelChip,
   Modal,
   Textarea,
-} from '~/components/ui'
-import { api, ApiError } from '~/lib/api'
-import { getRepoSettingsDataFn } from '~/lib/repo-server'
+} from "~/components/ui";
+import { api, ApiError } from "~/lib/api";
+import { getRepoSettingsDataFn } from "~/lib/repo-server";
 import type {
   Collaborator,
   CollaboratorPermission,
   Label,
   User,
-} from '~/lib/types'
+} from "~/lib/types";
 
 const LABEL_COLOR_PRESETS = [
-  '5750f1',
-  '0f766e',
-  '008931',
-  'd97706',
-  'd4003e',
-  '7c3aed',
-  '0284c7',
-  '525252',
-]
+  "5750f1",
+  "0f766e",
+  "008931",
+  "d97706",
+  "d4003e",
+  "7c3aed",
+  "0284c7",
+  "525252",
+];
 
 function sanitizeHexColor(raw: string): string {
-  const cleaned = raw.trim().replace(/^#/, '').toLowerCase()
-  if (/^[0-9a-f]{6}$/.test(cleaned)) return cleaned
+  const cleaned = raw.trim().replace(/^#/, "").toLowerCase();
+  if (/^[0-9a-f]{6}$/.test(cleaned)) return cleaned;
   if (/^[0-9a-f]{3}$/.test(cleaned)) {
     return cleaned
-      .split('')
+      .split("")
       .map((c) => c + c)
-      .join('')
+      .join("");
   }
-  return '5750f1'
+  return "5750f1";
 }
 
-export const Route = createFileRoute('/$owner/$repo/settings')({
+export const Route = createFileRoute("/$owner/$repo/settings")({
   loader: async ({ params }) => {
     return getRepoSettingsDataFn({
       data: { owner: params.owner, repo: params.repo },
-    })
+    });
   },
   component: RepoSettingsPage,
-})
+});
 
 function RepoSettingsPage() {
-  const { owner, repo: repoName } = Route.useParams()
-  const { repo, refreshRepo, updateRepoLocal } = useRepoContext()
-  const initialData = Route.useLoaderData()
-  const router = useRouter()
+  const { owner, repo: repoName } = Route.useParams();
+  const { repo, refreshRepo, updateRepoLocal } = useRepoContext();
+  const initialData = Route.useLoaderData();
+  const router = useRouter();
 
   // General form state
-  const [name, setName] = useState(repo.name)
-  const [description, setDescription] = useState(repo.description)
-  const [website, setWebsite] = useState(repo.website)
-  const [defaultBranch, setDefaultBranch] = useState(repo.default_branch)
-  const [isPrivate, setIsPrivate] = useState(repo.is_private)
-  const [generalSaving, setGeneralSaving] = useState(false)
-  const [generalMessage, setGeneralMessage] = useState<string | null>(null)
-  const [generalError, setGeneralError] = useState<string | null>(null)
+  const [name, setName] = useState(repo.name);
+  const [description, setDescription] = useState(repo.description);
+  const [website, setWebsite] = useState(repo.website);
+  const [defaultBranch, setDefaultBranch] = useState(repo.default_branch);
+  const [isPrivate, setIsPrivate] = useState(repo.is_private);
+  const [generalSaving, setGeneralSaving] = useState(false);
+  const [generalMessage, setGeneralMessage] = useState<string | null>(null);
+  const [generalError, setGeneralError] = useState<string | null>(null);
 
   // Pull request approvals state
-  const [requireApprovals, setRequireApprovals] = useState(repo.require_approvals)
-  const [approvalPct, setApprovalPct] = useState(String(repo.required_approval_pct))
+  const [requireApprovals, setRequireApprovals] = useState(
+    repo.require_approvals,
+  );
+  const [approvalPct, setApprovalPct] = useState(
+    String(repo.required_approval_pct),
+  );
   const [allowAuthorReview, setAllowAuthorReview] = useState(
     repo.allow_author_review,
-  )
-  const [recordBypass, setRecordBypass] = useState(repo.record_approval_bypass)
-  const [approvalsSaving, setApprovalsSaving] = useState(false)
-  const [approvalsMessage, setApprovalsMessage] = useState<string | null>(null)
-  const [approvalsError, setApprovalsError] = useState<string | null>(null)
+  );
+  const [recordBypass, setRecordBypass] = useState(repo.record_approval_bypass);
+  const [approvalsSaving, setApprovalsSaving] = useState(false);
+  const [approvalsMessage, setApprovalsMessage] = useState<string | null>(null);
+  const [approvalsError, setApprovalsError] = useState<string | null>(null);
 
   // Collaborators state
   const [collaborators, setCollaborators] = useState<Collaborator[]>(
     initialData.collaborators,
-  )
-  const [collabQuery, setCollabQuery] = useState('')
-  const [collabResults, setCollabResults] = useState<User[]>([])
-  const [collabSearching, setCollabSearching] = useState(false)
-  const [selectedUsername, setSelectedUsername] = useState('')
+  );
+  const [collabQuery, setCollabQuery] = useState("");
+  const [collabResults, setCollabResults] = useState<User[]>([]);
+  const [collabSearching, setCollabSearching] = useState(false);
+  const [selectedUsername, setSelectedUsername] = useState("");
   const [collabPermission, setCollabPermission] =
-    useState<CollaboratorPermission>('write')
-  const [collabBusy, setCollabBusy] = useState(false)
-  const [collabError, setCollabError] = useState<string | null>(null)
+    useState<CollaboratorPermission>("write");
+  const [collabBusy, setCollabBusy] = useState(false);
+  const [collabError, setCollabError] = useState<string | null>(null);
 
   // Labels state
-  const [labels, setLabels] = useState<Label[]>(initialData.labels)
-  const [newLabelName, setNewLabelName] = useState('')
-  const [newLabelColor, setNewLabelColor] = useState('5750f1')
-  const [newLabelDesc, setNewLabelDesc] = useState('')
-  const [labelBusy, setLabelBusy] = useState(false)
-  const [labelError, setLabelError] = useState<string | null>(null)
+  const [labels, setLabels] = useState<Label[]>(initialData.labels);
+  const [newLabelName, setNewLabelName] = useState("");
+  const [newLabelColor, setNewLabelColor] = useState("5750f1");
+  const [newLabelDesc, setNewLabelDesc] = useState("");
+  const [labelBusy, setLabelBusy] = useState(false);
+  const [labelError, setLabelError] = useState<string | null>(null);
 
-  const [editingLabelId, setEditingLabelId] = useState<number | null>(null)
-  const [editLabelName, setEditLabelName] = useState('')
-  const [editLabelColor, setEditLabelColor] = useState('5750f1')
-  const [editLabelDesc, setEditLabelDesc] = useState('')
+  const [editingLabelId, setEditingLabelId] = useState<number | null>(null);
+  const [editLabelName, setEditLabelName] = useState("");
+  const [editLabelColor, setEditLabelColor] = useState("5750f1");
+  const [editLabelDesc, setEditLabelDesc] = useState("");
 
   // Danger Zone delete state
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [deleteConfirm, setDeleteConfirm] = useState('')
-  const [deleteBusy, setDeleteBusy] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
-    setName(repo.name)
-    setDescription(repo.description)
-    setWebsite(repo.website)
-    setDefaultBranch(repo.default_branch)
-    setIsPrivate(repo.is_private)
-  }, [repo])
+    setName(repo.name);
+    setDescription(repo.description);
+    setWebsite(repo.website);
+    setDefaultBranch(repo.default_branch);
+    setIsPrivate(repo.is_private);
+  }, [repo]);
 
   useEffect(() => {
-    setCollaborators(initialData.collaborators)
-    setLabels(initialData.labels)
-  }, [initialData.collaborators, initialData.labels])
+    setCollaborators(initialData.collaborators);
+    setLabels(initialData.labels);
+  }, [initialData.collaborators, initialData.labels]);
 
   useEffect(() => {
-    const q = collabQuery.trim()
+    const q = collabQuery.trim();
     if (q.length < 1 || q === selectedUsername) {
-      setCollabResults([])
-      return
+      setCollabResults([]);
+      return;
     }
-    let cancelled = false
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
-      setCollabSearching(true)
+      setCollabSearching(true);
       try {
-        const res = await api.user.searchUsers(q)
+        const res = await api.user.searchUsers(q);
         if (!cancelled) {
           const existing = new Set([
             repo.owner.username.toLowerCase(),
             ...collaborators.map((c) => c.user.username.toLowerCase()),
-          ])
+          ]);
           setCollabResults(
             (res.users ?? []).filter(
               (u) => !existing.has(u.username.toLowerCase()),
             ),
-          )
+          );
         }
       } catch {
-        if (!cancelled) setCollabResults([])
+        if (!cancelled) setCollabResults([]);
       } finally {
-        if (!cancelled) setCollabSearching(false)
+        if (!cancelled) setCollabSearching(false);
       }
-    }, 200)
+    }, 200);
 
     return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [collabQuery, selectedUsername, collaborators, repo.owner.username])
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [collabQuery, selectedUsername, collaborators, repo.owner.username]);
 
   if (!repo.viewer_is_owner) {
     return (
@@ -193,21 +197,21 @@ function RepoSettingsPage() {
           <Link
             to="/$owner/$repo"
             params={{ owner, repo: repoName }}
-            className={buttonVariants({ variant: 'default', size: 'sm' })}
+            className={buttonVariants({ variant: "default", size: "sm" })}
           >
             Back to overview
           </Link>
         </div>
       </div>
-    )
+    );
   }
 
   const handleSaveGeneral = async (e: FormEvent) => {
-    e.preventDefault()
-    if (generalSaving) return
-    setGeneralSaving(true)
-    setGeneralError(null)
-    setGeneralMessage(null)
+    e.preventDefault();
+    if (generalSaving) return;
+    setGeneralSaving(true);
+    setGeneralError(null);
+    setGeneralMessage(null);
 
     try {
       const res = await api.repos.update(owner, repoName, {
@@ -216,15 +220,15 @@ function RepoSettingsPage() {
         website: website.trim(),
         default_branch: defaultBranch || undefined,
         is_private: isPrivate,
-      })
-      updateRepoLocal(() => res.repo)
-      setGeneralMessage('Repository settings saved.')
+      });
+      updateRepoLocal(() => res.repo);
+      setGeneralMessage("Repository settings saved.");
       if (res.repo.name !== repoName) {
         router.history.push(
           `/${encodeURIComponent(owner)}/${encodeURIComponent(res.repo.name)}/settings`,
-        )
+        );
       } else {
-        await refreshRepo()
+        await refreshRepo();
       }
     } catch (err) {
       setGeneralError(
@@ -232,211 +236,215 @@ function RepoSettingsPage() {
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to save repository settings',
-      )
+            : "Failed to save repository settings",
+      );
     } finally {
-      setGeneralSaving(false)
+      setGeneralSaving(false);
     }
-  }
+  };
 
-  const pctNumber = Number(approvalPct)
+  const pctNumber = Number(approvalPct);
   const pctValid =
-    approvalPct.trim() !== '' &&
+    approvalPct.trim() !== "" &&
     Number.isInteger(pctNumber) &&
     pctNumber >= 1 &&
-    pctNumber <= 100
+    pctNumber <= 100;
 
   const handleSaveApprovals = async (e: FormEvent) => {
-    e.preventDefault()
-    if (approvalsSaving) return
+    e.preventDefault();
+    if (approvalsSaving) return;
     if (!pctValid) {
-      setApprovalsError('Required approval percentage must be a whole number from 1 to 100.')
-      setApprovalsMessage(null)
-      return
+      setApprovalsError(
+        "Required approval percentage must be a whole number from 1 to 100.",
+      );
+      setApprovalsMessage(null);
+      return;
     }
-    setApprovalsSaving(true)
-    setApprovalsError(null)
-    setApprovalsMessage(null)
+    setApprovalsSaving(true);
+    setApprovalsError(null);
+    setApprovalsMessage(null);
     try {
       const res = await api.repos.update(owner, repoName, {
         require_approvals: requireApprovals,
         required_approval_pct: pctNumber,
         allow_author_review: allowAuthorReview,
         record_approval_bypass: recordBypass,
-      })
-      updateRepoLocal(() => res.repo)
-      setApprovalsMessage('Pull request approval settings saved.')
-      await refreshRepo()
+      });
+      updateRepoLocal(() => res.repo);
+      setApprovalsMessage("Pull request approval settings saved.");
+      await refreshRepo();
     } catch (err) {
       setApprovalsError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to save approval settings',
-      )
+            : "Failed to save approval settings",
+      );
     } finally {
-      setApprovalsSaving(false)
+      setApprovalsSaving(false);
     }
-  }
+  };
 
   const handleAddCollaborator = async (e: FormEvent) => {
-    e.preventDefault()
-    const username = (selectedUsername || collabQuery).trim()
-    if (!username || collabBusy) return
-    setCollabBusy(true)
-    setCollabError(null)
+    e.preventDefault();
+    const username = (selectedUsername || collabQuery).trim();
+    if (!username || collabBusy) return;
+    setCollabBusy(true);
+    setCollabError(null);
     try {
       const res = await api.repos.addCollaborator(owner, repoName, {
         username,
         permission: collabPermission,
-      })
+      });
       setCollaborators((prev) => [
-        ...prev.filter((c) => c.user.username !== res.collaborator.user.username),
+        ...prev.filter(
+          (c) => c.user.username !== res.collaborator.user.username,
+        ),
         res.collaborator,
-      ])
-      setCollabQuery('')
-      setSelectedUsername('')
-      setCollabResults([])
+      ]);
+      setCollabQuery("");
+      setSelectedUsername("");
+      setCollabResults([]);
     } catch (err) {
       setCollabError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to add collaborator',
-      )
+            : "Failed to add collaborator",
+      );
     } finally {
-      setCollabBusy(false)
+      setCollabBusy(false);
     }
-  }
+  };
 
   const handleRemoveCollaborator = async (username: string) => {
-    setCollabError(null)
+    setCollabError(null);
     try {
-      await api.repos.removeCollaborator(owner, repoName, username)
+      await api.repos.removeCollaborator(owner, repoName, username);
       setCollaborators((prev) =>
         prev.filter((c) => c.user.username !== username),
-      )
+      );
     } catch (err) {
       setCollabError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to remove collaborator',
-      )
+            : "Failed to remove collaborator",
+      );
     }
-  }
+  };
 
   const handleCreateLabel = async (e: FormEvent) => {
-    e.preventDefault()
-    const trimmedName = newLabelName.trim()
-    if (!trimmedName || labelBusy) return
-    setLabelBusy(true)
-    setLabelError(null)
+    e.preventDefault();
+    const trimmedName = newLabelName.trim();
+    if (!trimmedName || labelBusy) return;
+    setLabelBusy(true);
+    setLabelError(null);
     try {
       const res = await api.labels.create(owner, repoName, {
         name: trimmedName,
         color: sanitizeHexColor(newLabelColor),
         description: newLabelDesc.trim(),
-      })
-      setLabels((prev) => [...prev, res.label])
-      setNewLabelName('')
-      setNewLabelDesc('')
+      });
+      setLabels((prev) => [...prev, res.label]);
+      setNewLabelName("");
+      setNewLabelDesc("");
     } catch (err) {
       setLabelError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to create label',
-      )
+            : "Failed to create label",
+      );
     } finally {
-      setLabelBusy(false)
+      setLabelBusy(false);
     }
-  }
+  };
 
   const startEditLabel = (label: Label) => {
-    setEditingLabelId(label.id)
-    setEditLabelName(label.name)
-    setEditLabelColor(label.color)
-    setEditLabelDesc(label.description)
-    setLabelError(null)
-  }
+    setEditingLabelId(label.id);
+    setEditLabelName(label.name);
+    setEditLabelColor(label.color);
+    setEditLabelDesc(label.description);
+    setLabelError(null);
+  };
 
   const handleSaveEditLabel = async (id: number) => {
-    const trimmedName = editLabelName.trim()
-    if (!trimmedName || labelBusy) return
-    setLabelBusy(true)
-    setLabelError(null)
+    const trimmedName = editLabelName.trim();
+    if (!trimmedName || labelBusy) return;
+    setLabelBusy(true);
+    setLabelError(null);
     try {
       const res = await api.labels.update(owner, repoName, id, {
         name: trimmedName,
         color: sanitizeHexColor(editLabelColor),
         description: editLabelDesc.trim(),
-      })
-      setLabels((prev) => prev.map((l) => (l.id === id ? res.label : l)))
-      setEditingLabelId(null)
+      });
+      setLabels((prev) => prev.map((l) => (l.id === id ? res.label : l)));
+      setEditingLabelId(null);
     } catch (err) {
       setLabelError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to update label',
-      )
+            : "Failed to update label",
+      );
     } finally {
-      setLabelBusy(false)
+      setLabelBusy(false);
     }
-  }
+  };
 
   const handleDeleteLabel = async (id: number) => {
-    setLabelError(null)
+    setLabelError(null);
     try {
-      await api.labels.delete(owner, repoName, id)
-      setLabels((prev) => prev.filter((l) => l.id !== id))
-      if (editingLabelId === id) setEditingLabelId(null)
+      await api.labels.delete(owner, repoName, id);
+      setLabels((prev) => prev.filter((l) => l.id !== id));
+      if (editingLabelId === id) setEditingLabelId(null);
     } catch (err) {
       setLabelError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to delete label',
-      )
+            : "Failed to delete label",
+      );
     }
-  }
+  };
 
-  const expectedDeleteText = `${owner}/${repoName}`
+  const expectedDeleteText = `${owner}/${repoName}`;
 
   const handleDeleteRepo = async () => {
-    if (deleteConfirm !== expectedDeleteText || deleteBusy) return
-    setDeleteBusy(true)
-    setDeleteError(null)
+    if (deleteConfirm !== expectedDeleteText || deleteBusy) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
     try {
-      await api.repos.delete(owner, repoName)
-      setDeleteOpen(false)
-      router.history.push(`/${encodeURIComponent(owner)}`)
+      await api.repos.delete(owner, repoName);
+      setDeleteOpen(false);
+      router.history.push(`/${encodeURIComponent(owner)}`);
     } catch (err) {
       setDeleteError(
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Failed to delete repository',
-      )
+            : "Failed to delete repository",
+      );
     } finally {
-      setDeleteBusy(false)
+      setDeleteBusy(false);
     }
-  }
+  };
 
   const branchOptions =
     initialData.branches.length > 0
       ? initialData.branches.map((b) => b.name)
       : defaultBranch
         ? [defaultBranch]
-        : ['main']
+        : ["main"];
 
   return (
     <div className="space-y-5">
@@ -532,11 +540,11 @@ function RepoSettingsPage() {
                 type="button"
                 onClick={() => setIsPrivate(false)}
                 className={[
-                  'flex items-start gap-2.5 rounded-md border p-3 text-left transition-colors cursor-pointer',
+                  "flex items-start gap-2.5 rounded-md border p-3 text-left transition-colors cursor-pointer",
                   !isPrivate
-                    ? 'border-border-focus bg-background-info-subtle/40'
-                    : 'border-border-default bg-background-default hover:bg-background-subtle',
-                ].join(' ')}
+                    ? "border-border-focus bg-background-info-subtle/40"
+                    : "border-border-default bg-background-default hover:bg-background-subtle",
+                ].join(" ")}
               >
                 <Globe className="mt-0.5 size-4 shrink-0 text-foreground-muted" />
                 <div>
@@ -553,11 +561,11 @@ function RepoSettingsPage() {
                 type="button"
                 onClick={() => setIsPrivate(true)}
                 className={[
-                  'flex items-start gap-2.5 rounded-md border p-3 text-left transition-colors cursor-pointer',
+                  "flex items-start gap-2.5 rounded-md border p-3 text-left transition-colors cursor-pointer",
                   isPrivate
-                    ? 'border-border-focus bg-background-info-subtle/40'
-                    : 'border-border-default bg-background-default hover:bg-background-subtle',
-                ].join(' ')}
+                    ? "border-border-focus bg-background-info-subtle/40"
+                    : "border-border-default bg-background-default hover:bg-background-subtle",
+                ].join(" ")}
               >
                 <Lock className="mt-0.5 size-4 shrink-0 text-foreground-muted" />
                 <div>
@@ -592,7 +600,7 @@ function RepoSettingsPage() {
               size="sm"
               disabled={generalSaving || !name.trim()}
             >
-              {generalSaving ? 'Saving...' : 'Save changes'}
+              {generalSaving ? "Saving..." : "Save changes"}
             </Button>
           </div>
         </form>
@@ -651,10 +659,13 @@ function RepoSettingsPage() {
               <p className="mt-1.5 text-[11px] text-foreground-subtle">
                 {[1, 2, 4, 5]
                   .map((n) => {
-                    const needed = Math.max(1, Math.ceil((n * pctNumber) / 100))
-                    return `With ${n} reviewer${n === 1 ? '' : 's'}, ${needed} approval${needed === 1 ? ' is' : 's are'} needed`
+                    const needed = Math.max(
+                      1,
+                      Math.ceil((n * pctNumber) / 100),
+                    );
+                    return `With ${n} reviewer${n === 1 ? "" : "s"}, ${needed} approval${needed === 1 ? " is" : "s are"} needed`;
                   })
-                  .join('. ')}
+                  .join(". ")}
                 .
               </p>
             ) : (
@@ -710,7 +721,7 @@ function RepoSettingsPage() {
               size="sm"
               disabled={approvalsSaving || !pctValid}
             >
-              {approvalsSaving ? 'Saving...' : 'Save approval settings'}
+              {approvalsSaving ? "Saving..." : "Save approval settings"}
             </Button>
           </div>
         </form>
@@ -744,8 +755,8 @@ function RepoSettingsPage() {
               <Input
                 value={collabQuery}
                 onChange={(e) => {
-                  setCollabQuery(e.target.value)
-                  setSelectedUsername('')
+                  setCollabQuery(e.target.value);
+                  setSelectedUsername("");
                 }}
                 placeholder="Search by username..."
                 className="pl-8"
@@ -757,9 +768,9 @@ function RepoSettingsPage() {
                       key={user.id}
                       type="button"
                       onClick={() => {
-                        setSelectedUsername(user.username)
-                        setCollabQuery(user.username)
-                        setCollabResults([])
+                        setSelectedUsername(user.username);
+                        setCollabQuery(user.username);
+                        setCollabResults([]);
                       }}
                       className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-background-subtle cursor-pointer"
                     >
@@ -771,7 +782,8 @@ function RepoSettingsPage() {
                       <span className="font-medium text-foreground-default">
                         {user.username}
                       </span>
-                      {user.display_name && user.display_name !== user.username ? (
+                      {user.display_name &&
+                      user.display_name !== user.username ? (
                         <span className="truncate text-foreground-muted">
                           {user.display_name}
                         </span>
@@ -849,7 +861,9 @@ function RepoSettingsPage() {
 
                   <div className="flex shrink-0 items-center gap-2">
                     <Badge
-                      variant={collab.permission === 'write' ? 'info' : 'default'}
+                      variant={
+                        collab.permission === "write" ? "info" : "default"
+                      }
                     >
                       {collab.permission}
                     </Badge>
@@ -899,7 +913,7 @@ function RepoSettingsPage() {
                 New label
               </span>
               <LabelChip
-                name={newLabelName.trim() || 'Label preview'}
+                name={newLabelName.trim() || "Label preview"}
                 color={sanitizeHexColor(newLabelColor)}
                 size="md"
               />
@@ -922,7 +936,7 @@ function RepoSettingsPage() {
                   type="color"
                   value={`#${sanitizeHexColor(newLabelColor)}`}
                   onChange={(e) =>
-                    setNewLabelColor(e.target.value.replace(/^#/, ''))
+                    setNewLabelColor(e.target.value.replace(/^#/, ""))
                   }
                   aria-label="Pick label color"
                   className="h-8 w-9 shrink-0 cursor-pointer rounded border border-border-default bg-background-default p-0.5"
@@ -930,7 +944,7 @@ function RepoSettingsPage() {
                 <Input
                   value={newLabelColor}
                   onChange={(e) =>
-                    setNewLabelColor(e.target.value.replace(/^#/, ''))
+                    setNewLabelColor(e.target.value.replace(/^#/, ""))
                   }
                   placeholder="5750f1"
                   maxLength={7}
@@ -948,11 +962,11 @@ function RepoSettingsPage() {
                     onClick={() => setNewLabelColor(hex)}
                     aria-label={`Use color #${hex}`}
                     className={[
-                      'size-5 rounded-full border transition-transform hover:scale-110 cursor-pointer',
+                      "size-5 rounded-full border transition-transform hover:scale-110 cursor-pointer",
                       sanitizeHexColor(newLabelColor) === hex
-                        ? 'ring-2 ring-border-focus ring-offset-1 ring-offset-background-subtle border-white'
-                        : 'border-black/15',
-                    ].join(' ')}
+                        ? "ring-2 ring-border-focus ring-offset-1 ring-offset-background-subtle border-white"
+                        : "border-black/15",
+                    ].join(" ")}
                     style={{ backgroundColor: `#${hex}` }}
                   />
                 ))}
@@ -984,7 +998,7 @@ function RepoSettingsPage() {
           ) : (
             <div className="divide-y divide-border-subtle rounded-md border border-border-default">
               {labels.map((label) => {
-                const isEditing = editingLabelId === label.id
+                const isEditing = editingLabelId === label.id;
                 if (isEditing) {
                   return (
                     <div
@@ -1007,14 +1021,18 @@ function RepoSettingsPage() {
                             type="color"
                             value={`#${sanitizeHexColor(editLabelColor)}`}
                             onChange={(e) =>
-                              setEditLabelColor(e.target.value.replace(/^#/, ''))
+                              setEditLabelColor(
+                                e.target.value.replace(/^#/, ""),
+                              )
                             }
                             className="h-8 w-9 shrink-0 cursor-pointer rounded border border-border-default bg-background-default p-0.5"
                           />
                           <Input
                             value={editLabelColor}
                             onChange={(e) =>
-                              setEditLabelColor(e.target.value.replace(/^#/, ''))
+                              setEditLabelColor(
+                                e.target.value.replace(/^#/, ""),
+                              )
                             }
                             maxLength={7}
                             className="font-mono text-xs"
@@ -1048,7 +1066,7 @@ function RepoSettingsPage() {
                         </div>
                       </div>
                     </div>
-                  )
+                  );
                 }
 
                 return (
@@ -1089,7 +1107,7 @@ function RepoSettingsPage() {
                       </Button>
                     </div>
                   </div>
-                )
+                );
               })}
             </div>
           )}
@@ -1111,12 +1129,12 @@ function RepoSettingsPage() {
               Delete this repository
             </div>
             <p className="mt-0.5 text-xs text-foreground-muted">
-              Permanently delete{' '}
+              Permanently delete{" "}
               <span className="font-mono font-medium text-foreground-default">
                 {expectedDeleteText}
               </span>
-              , its git data, issues, pull requests, and collaborators. This cannot
-              be undone.
+              , its git data, issues, pull requests, and collaborators. This
+              cannot be undone.
             </p>
           </div>
 
@@ -1125,9 +1143,9 @@ function RepoSettingsPage() {
             size="sm"
             className="shrink-0 self-start sm:self-center"
             onClick={() => {
-              setDeleteConfirm('')
-              setDeleteError(null)
-              setDeleteOpen(true)
+              setDeleteConfirm("");
+              setDeleteError(null);
+              setDeleteOpen(true);
             }}
           >
             Delete repository
@@ -1158,17 +1176,17 @@ function RepoSettingsPage() {
               disabled={deleteBusy || deleteConfirm !== expectedDeleteText}
               onClick={() => void handleDeleteRepo()}
             >
-              {deleteBusy ? 'Deleting...' : 'Delete permanently'}
+              {deleteBusy ? "Deleting..." : "Delete permanently"}
             </Button>
           </>
         }
       >
         <div className="space-y-3">
           <p className="text-xs text-foreground-muted">
-            To confirm, type{' '}
+            To confirm, type{" "}
             <code className="rounded border border-border-default bg-background-subtle px-1.5 py-0.5 font-mono text-foreground-default">
               {expectedDeleteText}
-            </code>{' '}
+            </code>{" "}
             below:
           </p>
           <Input
@@ -1187,5 +1205,5 @@ function RepoSettingsPage() {
         </div>
       </Modal>
     </div>
-  )
+  );
 }

@@ -1,5 +1,5 @@
-import { useMemo, useState, type MouseEvent, type ReactNode } from 'react'
-import { createFileRoute, Link, useRouter } from '@tanstack/react-router'
+import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import {
   BookMarked,
   Calendar,
@@ -12,21 +12,21 @@ import {
   Settings,
   Shield,
   Star,
-} from 'lucide-react'
-import { PageContainer } from '~/components/shell'
+} from "lucide-react";
+import { PageContainer } from "~/components/shell";
 import {
   Avatar,
   Badge,
   buttonVariants,
   Input,
   RelativeTime,
-} from '~/components/ui'
-import { getUserProfileFn } from '~/lib/auth-server'
-import type { Repo } from '~/lib/types'
+} from "~/components/ui";
+import { getUserProfileFn } from "~/lib/auth-server";
+import type { Repo } from "~/lib/types";
 
-export const Route = createFileRoute('/$owner/')({
+export const Route = createFileRoute("/$owner/")({
   loader: async ({ params }) => {
-    return getUserProfileFn({ data: { username: params.owner } })
+    return getUserProfileFn({ data: { username: params.owner } });
   },
   head: ({ loaderData, params }) => ({
     meta: [
@@ -38,18 +38,18 @@ export const Route = createFileRoute('/$owner/')({
     ],
   }),
   component: UserProfilePage,
-})
+});
 
 function DynamicLink({
   href,
-  className = '',
+  className = "",
   children,
 }: {
-  href: string
-  className?: string
-  children: ReactNode
+  href: string;
+  className?: string;
+  children: ReactNode;
 }) {
-  const router = useRouter()
+  const router = useRouter();
 
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (
@@ -60,44 +60,48 @@ function DynamicLink({
       event.shiftKey ||
       event.altKey
     ) {
-      return
+      return;
     }
-    event.preventDefault()
-    router.history.push(href)
-  }
+    event.preventDefault();
+    router.history.push(href);
+  };
 
   return (
     <a href={href} onClick={handleClick} className={className}>
       {children}
     </a>
-  )
+  );
 }
 
 function UserProfilePage() {
-  const { owner } = Route.useParams()
-  const { currentUser } = Route.useRouteContext()
-  const profile = Route.useLoaderData()
+  const { owner } = Route.useParams();
+  const { currentUser } = Route.useRouteContext();
+  const profile = Route.useLoaderData();
 
-  const [query, setQuery] = useState('')
-  const [visibility, setVisibility] = useState<'all' | 'public' | 'private'>('all')
+  const [query, setQuery] = useState("");
+  const [visibility, setVisibility] = useState<"all" | "public" | "private">(
+    "all",
+  );
 
-  const isSelf = Boolean(profile && currentUser && currentUser.id === profile.user.id)
+  const isSelf = Boolean(
+    profile && currentUser && currentUser.id === profile.user.id,
+  );
 
   const filteredRepos = useMemo(() => {
-    if (!profile) return []
-    const q = query.trim().toLowerCase()
+    if (!profile) return [];
+    const q = query.trim().toLowerCase();
     return profile.repos.filter((repo) => {
       if (isSelf) {
-        if (visibility === 'public' && repo.is_private) return false
-        if (visibility === 'private' && !repo.is_private) return false
+        if (visibility === "public" && repo.is_private) return false;
+        if (visibility === "private" && !repo.is_private) return false;
       }
-      if (!q) return true
+      if (!q) return true;
       return (
         repo.name.toLowerCase().includes(q) ||
         repo.description.toLowerCase().includes(q)
-      )
-    })
-  }, [profile, query, visibility, isSelf])
+      );
+    });
+  }, [profile, query, visibility, isSelf]);
 
   if (!profile) {
     return (
@@ -110,29 +114,35 @@ function UserProfilePage() {
             User not found
           </h1>
           <p className="mt-1.5 text-[13px] text-foreground-muted">
-            No account matching <span className="font-mono text-foreground-default">@{owner}</span> exists on this server.
+            No account matching{" "}
+            <span className="font-mono text-foreground-default">@{owner}</span>{" "}
+            exists on this server.
           </p>
           <div className="mt-5 flex items-center justify-center gap-2">
             <Link
-              to={currentUser ? '/' : '/login'}
-              className={buttonVariants({ variant: 'primary', size: 'md' })}
+              to={currentUser ? "/" : "/login"}
+              className={buttonVariants({ variant: "primary", size: "md" })}
             >
-              {currentUser ? 'Back to repositories' : 'Sign in'}
+              {currentUser ? "Back to repositories" : "Sign in"}
             </Link>
           </div>
         </div>
       </PageContainer>
-    )
+    );
   }
 
-  const { user, repos } = profile
+  const { user, repos } = profile;
 
   return (
     <PageContainer wide>
       <div className="grid grid-cols-1 gap-6 md:grid-cols-[260px_1fr] items-start">
         <aside className="tngl-card p-5">
           <div className="flex flex-row items-center gap-3.5 md:flex-col md:items-start">
-            <Avatar username={user.username} name={user.display_name} size="xl" />
+            <Avatar
+              username={user.username}
+              name={user.display_name}
+              size="xl"
+            />
             <div className="min-w-0">
               <h1 className="truncate text-base font-semibold tracking-tight text-foreground-default">
                 {user.display_name || user.username}
@@ -141,7 +151,7 @@ function UserProfilePage() {
                 <span className="font-mono text-xs text-foreground-muted">
                   @{user.username}
                 </span>
-                {user.role === 'admin' ? (
+                {user.role === "admin" ? (
                   <Badge variant="info">
                     <Shield className="size-2.5" />
                     <span>Admin</span>
@@ -157,8 +167,8 @@ function UserProfilePage() {
               <span>
                 <strong className="font-mono font-medium text-foreground-default">
                   {repos.length}
-                </strong>{' '}
-                {repos.length === 1 ? 'repository' : 'repositories'}
+                </strong>{" "}
+                {repos.length === 1 ? "repository" : "repositories"}
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -174,9 +184,9 @@ function UserProfilePage() {
               <Link
                 to="/settings"
                 className={buttonVariants({
-                  variant: 'default',
-                  size: 'sm',
-                  className: 'w-full',
+                  variant: "default",
+                  size: "sm",
+                  className: "w-full",
                 })}
               >
                 <Settings className="size-3.5" />
@@ -192,7 +202,7 @@ function UserProfilePage() {
               <h2 className="text-sm font-semibold text-foreground-default">
                 Repositories
               </h2>
-              <span className="rounded-full bg-background-inset px-1.5 py-0 text-[11px] font-mono text-foreground-muted">
+              <span className="rounded-full bg-background-inset leading-none px-1.5 py-0 text-[11px] font-mono text-foreground-muted">
                 {repos.length}
               </span>
             </div>
@@ -200,7 +210,7 @@ function UserProfilePage() {
             {isSelf ? (
               <Link
                 to="/new"
-                className={buttonVariants({ variant: 'primary', size: 'sm' })}
+                className={buttonVariants({ variant: "primary", size: "sm" })}
               >
                 <Plus className="size-3.5" />
                 <span>New repository</span>
@@ -227,17 +237,17 @@ function UserProfilePage() {
                   aria-label="Filter by visibility"
                   className="inline-flex items-center rounded-md border border-border-default bg-background-default p-0.5 text-xs"
                 >
-                  {(['all', 'public', 'private'] as const).map((option) => (
+                  {(["all", "public", "private"] as const).map((option) => (
                     <button
                       key={option}
                       type="button"
                       onClick={() => setVisibility(option)}
                       className={[
-                        'rounded px-2 py-1 font-medium capitalize transition-colors cursor-pointer',
+                        "rounded px-2 py-1 font-medium capitalize transition-colors cursor-pointer",
                         visibility === option
-                          ? 'bg-background-inset text-foreground-default'
-                          : 'text-foreground-muted hover:text-foreground-default',
-                      ].join(' ')}
+                          ? "bg-background-inset text-foreground-default"
+                          : "text-foreground-muted hover:text-foreground-default",
+                      ].join(" ")}
                     >
                       {option}
                     </button>
@@ -250,17 +260,20 @@ function UserProfilePage() {
               <div className="px-6 py-12 text-center">
                 <BookMarked className="mx-auto size-7 text-foreground-subtle/70" />
                 <p className="mt-2.5 text-sm font-medium text-foreground-default">
-                  {query || visibility !== 'all'
-                    ? 'No matching repositories'
+                  {query || visibility !== "all"
+                    ? "No matching repositories"
                     : isSelf
-                      ? 'You have no repositories yet'
+                      ? "You have no repositories yet"
                       : `@${user.username} has no public repositories`}
                 </p>
-                {isSelf && !query && visibility === 'all' ? (
+                {isSelf && !query && visibility === "all" ? (
                   <div className="mt-4">
                     <Link
                       to="/new"
-                      className={buttonVariants({ variant: 'primary', size: 'sm' })}
+                      className={buttonVariants({
+                        variant: "primary",
+                        size: "sm",
+                      })}
                     >
                       <Plus className="size-3.5" />
                       <span>Create repository</span>
@@ -279,11 +292,11 @@ function UserProfilePage() {
         </section>
       </div>
     </PageContainer>
-  )
+  );
 }
 
 function ProfileRepoRow({ repo }: { repo: Repo }) {
-  const repoHref = `/${repo.owner.username}/${repo.name}`
+  const repoHref = `/${repo.owner.username}/${repo.name}`;
 
   return (
     <li className="px-4 py-3.5 transition-colors hover:bg-background-subtle/70">
@@ -304,7 +317,7 @@ function ProfileRepoRow({ repo }: { repo: Repo }) {
 
         {repo.forked_from ? (
           <span className="text-[11px] text-foreground-subtle">
-            forked from{' '}
+            forked from{" "}
             <DynamicLink
               href={`/${repo.forked_from.owner_username}/${repo.forked_from.name}`}
               className="hover:text-foreground-default hover:underline"
@@ -357,5 +370,5 @@ function ProfileRepoRow({ repo }: { repo: Repo }) {
         </span>
       </div>
     </li>
-  )
+  );
 }

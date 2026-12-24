@@ -1,23 +1,23 @@
-import { useEffect, useId, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
+import { useEffect, useId, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { X } from "lucide-react";
 
-export type ModalSize = 'sm' | 'md' | 'lg'
+export type ModalSize = "sm" | "md" | "lg";
 
 const MODAL_SIZES: Record<ModalSize, string> = {
-  sm: 'max-w-sm',
-  md: 'max-w-lg',
-  lg: 'max-w-2xl',
-}
+  sm: "max-w-sm",
+  md: "max-w-lg",
+  lg: "max-w-2xl",
+};
 
 export interface ModalProps {
-  open: boolean
-  onClose: () => void
-  title?: string
-  description?: string
-  size?: ModalSize
-  children: ReactNode
-  footer?: ReactNode
+  open: boolean;
+  onClose: () => void;
+  title?: string;
+  description?: string;
+  size?: ModalSize;
+  children: ReactNode;
+  footer?: ReactNode;
 }
 
 export function Modal({
@@ -25,35 +25,35 @@ export function Modal({
   onClose,
   title,
   description,
-  size = 'md',
+  size = "md",
   children,
   footer,
 }: ModalProps) {
-  const titleId = useId()
-  const descId = useId()
+  const titleId = useId();
+  const descId = useId();
 
   useEffect(() => {
-    if (!open) return
+    if (!open) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        onClose()
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
       }
-    }
+    };
 
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    document.addEventListener('keydown', handleKeyDown)
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.addEventListener("keydown", handleKeyDown);
 
     return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open, onClose])
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open, onClose]);
 
-  if (!open || typeof document === 'undefined') {
-    return null
+  if (!open || typeof document === "undefined") {
+    return null;
   }
 
   return createPortal(
@@ -71,11 +71,11 @@ export function Modal({
       />
       <div
         className={[
-          'tngl-card relative z-10 w-full shadow-xl overflow-hidden',
+          "tngl-card relative z-10 w-full shadow-xl overflow-hidden",
           MODAL_SIZES[size],
-        ].join(' ')}
+        ].join(" ")}
       >
-        {(title || description) ? (
+        {title || description ? (
           <div className="flex items-start justify-between gap-3 border-b border-border-default px-4 py-3">
             <div className="min-w-0">
               {title ? (
@@ -103,7 +103,9 @@ export function Modal({
           </div>
         ) : null}
 
-        <div className="px-4 py-3.5 max-h-[75vh] overflow-y-auto">{children}</div>
+        <div className="px-4 py-3.5 max-h-[75vh] overflow-y-auto">
+          {children}
+        </div>
 
         {footer ? (
           <div className="flex items-center justify-end gap-2 border-t border-border-default bg-background-subtle px-4 py-2.5">
@@ -113,5 +115,5 @@ export function Modal({
       </div>
     </div>,
     document.body,
-  )
+  );
 }

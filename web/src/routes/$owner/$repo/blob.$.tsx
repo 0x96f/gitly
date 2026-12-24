@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { useState } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   Check,
   Code2,
@@ -9,9 +9,9 @@ import {
   FileCode2,
   FileWarning,
   History,
-} from 'lucide-react'
-import { CodeFileViewer } from '~/components/code'
-import { MarkdownView } from '~/components/markdown'
+} from "lucide-react";
+import { CodeFileViewer } from "~/components/code";
+import { MarkdownView } from "~/components/markdown";
 import {
   encodeRefSplat,
   formatBytes,
@@ -19,20 +19,20 @@ import {
   PathBreadcrumb,
   RefSelector,
   useRepo,
-} from '~/components/repo'
-import { Avatar, buttonVariants, RelativeTime } from '~/components/ui'
-import { api } from '~/lib/api'
-import { getRepoBlobFn } from '~/lib/repo-server'
-import { useTheme } from '~/lib/theme'
+} from "~/components/repo";
+import { Avatar, buttonVariants, RelativeTime } from "~/components/ui";
+import { api } from "~/lib/api";
+import { getRepoBlobFn } from "~/lib/repo-server";
+import { useTheme } from "~/lib/theme";
 
 interface BlobSearch {
-  ref?: string
+  ref?: string;
 }
 
-export const Route = createFileRoute('/$owner/$repo/blob/$')({
+export const Route = createFileRoute("/$owner/$repo/blob/$")({
   validateSearch: (search: Record<string, unknown>): BlobSearch => ({
     ref:
-      typeof search.ref === 'string' && search.ref.trim().length > 0
+      typeof search.ref === "string" && search.ref.trim().length > 0
         ? search.ref.trim()
         : undefined,
   }),
@@ -45,14 +45,14 @@ export const Route = createFileRoute('/$owner/$repo/blob/$')({
         splat: params._splat,
         ref: deps.ref,
       },
-    })
+    });
   },
   component: RepoBlobPage,
-})
+});
 
 function RepoBlobPage() {
-  const repo = useRepo()
-  const { owner, repo: repoName } = Route.useParams()
+  const repo = useRepo();
+  const { owner, repo: repoName } = Route.useParams();
   const {
     blob,
     prerenderedHTML,
@@ -62,27 +62,29 @@ function RepoBlobPage() {
     resolvedPath,
     notFound,
     error,
-  } = Route.useLoaderData()
-  const navigate = useNavigate()
-  const { resolved: resolvedTheme } = useTheme()
+  } = Route.useLoaderData();
+  const navigate = useNavigate();
+  const { resolved: resolvedTheme } = useTheme();
 
-  const isMarkdown = blob ? !blob.is_binary && isMarkdownPath(blob.path || blob.name) : false
-  const [viewMode, setViewMode] = useState<'preview' | 'code'>('preview')
-  const [copied, setCopied] = useState(false)
+  const isMarkdown = blob
+    ? !blob.is_binary && isMarkdownPath(blob.path || blob.name)
+    : false;
+  const [viewMode, setViewMode] = useState<"preview" | "code">("preview");
+  const [copied, setCopied] = useState(false);
 
-  const defaultBranch = repo.default_branch || 'main'
-  const activeRef = resolvedRef || defaultBranch
+  const defaultBranch = repo.default_branch || "main";
+  const activeRef = resolvedRef || defaultBranch;
 
   const handleSelectRef = (nextRef: string) => {
     void navigate({
-      to: '/$owner/$repo/blob/$',
+      to: "/$owner/$repo/blob/$",
       params: {
         owner,
         repo: repoName,
         _splat: encodeRefSplat(nextRef, resolvedPath),
       },
-    })
-  }
+    });
+  };
 
   if (notFound || !blob) {
     return (
@@ -91,37 +93,38 @@ function RepoBlobPage() {
           File not found
         </h2>
         <p className="mt-1 text-xs text-foreground-muted">
-          {error || `The file "${resolvedPath}" does not exist at ${activeRef}.`}
+          {error ||
+            `The file "${resolvedPath}" does not exist at ${activeRef}.`}
         </p>
         <div className="mt-4">
           <Link
             to="/$owner/$repo"
             params={{ owner, repo: repoName }}
-            className={buttonVariants({ variant: 'default', size: 'sm' })}
+            className={buttonVariants({ variant: "default", size: "sm" })}
           >
             Back to overview
           </Link>
         </div>
       </div>
-    )
+    );
   }
 
   const rawUrl = api.git.rawUrl(owner, repoName, {
     ref: activeRef,
     path: blob.path || resolvedPath,
-  })
+  });
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(blob.content)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1600)
+      await navigator.clipboard.writeText(blob.content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
     } catch {
       // Clipboard unavailable
     }
-  }
+  };
 
-  const showMarkdownPreview = isMarkdown && viewMode === 'preview'
+  const showMarkdownPreview = isMarkdown && viewMode === "preview";
 
   return (
     <div className="tngl-card overflow-hidden">
@@ -153,7 +156,9 @@ function RepoBlobPage() {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-default bg-background-default px-3.5 py-2 text-xs">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <Avatar
-              username={blob.last_commit.author_username || blob.last_commit.author_name}
+              username={
+                blob.last_commit.author_username || blob.last_commit.author_name
+              }
               name={blob.last_commit.author_name}
               size="sm"
             />
@@ -192,13 +197,16 @@ function RepoBlobPage() {
             <>
               <span className="text-border-strong">·</span>
               <span className="tabular-nums">
-                {blob.lines} {blob.lines === 1 ? 'line' : 'lines'}
+                {blob.lines} {blob.lines === 1 ? "line" : "lines"}
               </span>
             </>
           ) : null}
           <span className="text-border-strong">·</span>
           <span>
-            at <code className="font-mono text-[11px] text-foreground-default">{activeRef}</code>
+            at{" "}
+            <code className="font-mono text-[11px] text-foreground-default">
+              {activeRef}
+            </code>
           </span>
         </div>
 
@@ -208,26 +216,26 @@ function RepoBlobPage() {
             <div className="inline-flex overflow-hidden rounded-md border border-border-default bg-background-default text-xs font-medium">
               <button
                 type="button"
-                onClick={() => setViewMode('preview')}
+                onClick={() => setViewMode("preview")}
                 className={[
-                  'inline-flex h-7 items-center gap-1.5 px-2.5 transition-colors cursor-pointer',
-                  viewMode === 'preview'
-                    ? 'bg-background-inset text-foreground-default'
-                    : 'text-foreground-muted hover:bg-background-subtle hover:text-foreground-default',
-                ].join(' ')}
+                  "inline-flex h-7 items-center gap-1.5 px-2.5 transition-colors cursor-pointer",
+                  viewMode === "preview"
+                    ? "bg-background-inset text-foreground-default"
+                    : "text-foreground-muted hover:bg-background-subtle hover:text-foreground-default",
+                ].join(" ")}
               >
                 <Eye className="size-3.5" />
                 <span>Preview</span>
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('code')}
+                onClick={() => setViewMode("code")}
                 className={[
-                  'inline-flex h-7 items-center gap-1.5 border-l border-border-default px-2.5 transition-colors cursor-pointer',
-                  viewMode === 'code'
-                    ? 'bg-background-inset text-foreground-default'
-                    : 'text-foreground-muted hover:bg-background-subtle hover:text-foreground-default',
-                ].join(' ')}
+                  "inline-flex h-7 items-center gap-1.5 border-l border-border-default px-2.5 transition-colors cursor-pointer",
+                  viewMode === "code"
+                    ? "bg-background-inset text-foreground-default"
+                    : "text-foreground-muted hover:bg-background-subtle hover:text-foreground-default",
+                ].join(" ")}
               >
                 <Code2 className="size-3.5" />
                 <span>Code</span>
@@ -298,7 +306,7 @@ function RepoBlobPage() {
             <a
               href={rawUrl}
               download={blob.name}
-              className={buttonVariants({ variant: 'default', size: 'sm' })}
+              className={buttonVariants({ variant: "default", size: "sm" })}
             >
               <Download className="size-3.5" />
               <span>Download raw file</span>
@@ -320,5 +328,5 @@ function RepoBlobPage() {
         />
       )}
     </div>
-  )
+  );
 }

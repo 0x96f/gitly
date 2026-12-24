@@ -1,20 +1,20 @@
-import { createFileRoute, Link } from '@tanstack/react-router'
-import { GitFork, Lock, Star } from 'lucide-react'
-import { formatCount } from '~/components/repo'
-import { Avatar, Badge, RelativeTime } from '~/components/ui'
-import { getRepoForksFn } from '~/lib/repo-server'
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { GitFork, Lock, Star } from "lucide-react";
+import { formatCount } from "~/components/repo";
+import { Avatar, Badge, RelativeTime } from "~/components/ui";
+import { getRepoForksFn } from "~/lib/repo-server";
 
-export const Route = createFileRoute('/$owner/$repo/forks')({
+export const Route = createFileRoute("/$owner/$repo/forks")({
   loader: async ({ params }) => {
     return getRepoForksFn({
       data: { owner: params.owner, repo: params.repo },
-    })
+    });
   },
   component: RepoForksPage,
-})
+});
 
 function RepoForksPage() {
-  const { forks } = Route.useLoaderData()
+  const { forks } = Route.useLoaderData();
 
   return (
     <div className="tngl-card overflow-hidden">
@@ -22,7 +22,7 @@ function RepoForksPage() {
         <div className="flex items-center gap-2 text-xs font-semibold text-foreground-default">
           <GitFork className="size-3.5 text-foreground-muted" />
           <span>Forks</span>
-          <span className="rounded-full bg-background-inset px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
+          <span className="rounded-full bg-background-inset leading-none px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted tabular-nums">
             {forks.length}
           </span>
         </div>
@@ -81,5 +81,5 @@ function RepoForksPage() {
         </div>
       )}
     </div>
-  )
+  );
 }

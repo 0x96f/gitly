@@ -1,5 +1,10 @@
-import { useMemo, useState, type MouseEvent, type ReactNode } from 'react'
-import { createFileRoute, Link, redirect, useRouter } from '@tanstack/react-router'
+import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  createFileRoute,
+  Link,
+  redirect,
+  useRouter,
+} from "@tanstack/react-router";
 import {
   BookMarked,
   CircleDot,
@@ -10,37 +15,45 @@ import {
   Plus,
   Search,
   Star,
-} from 'lucide-react'
-import { PageContainer } from '~/components/shell'
-import { Badge, buttonVariants, Input, LabelChip, RelativeTime } from '~/components/ui'
-import { getDashboardFn } from '~/lib/auth-server'
-import type { DashboardIssue, DashboardPR, Repo } from '~/lib/types'
+} from "lucide-react";
+import { PageContainer } from "~/components/shell";
+import {
+  Badge,
+  buttonVariants,
+  FolderTab,
+  FolderTabs,
+  Input,
+  LabelChip,
+  RelativeTime,
+} from "~/components/ui";
+import { getDashboardFn } from "~/lib/auth-server";
+import type { DashboardIssue, DashboardPR, Repo } from "~/lib/types";
 
-export const Route = createFileRoute('/')({
+export const Route = createFileRoute("/")({
   beforeLoad: ({ context }) => {
     if (!context.currentUser) {
-      throw redirect({ to: '/login' })
+      throw redirect({ to: "/login" });
     }
   },
   loader: async () => {
-    return getDashboardFn()
+    return getDashboardFn();
   },
   head: () => ({
-    meta: [{ title: 'Repositories — Gitly' }],
+    meta: [{ title: "Repositories — Gitly" }],
   }),
   component: DashboardPage,
-})
+});
 
 function DynamicLink({
   href,
-  className = '',
+  className = "",
   children,
 }: {
-  href: string
-  className?: string
-  children: ReactNode
+  href: string;
+  className?: string;
+  children: ReactNode;
 }) {
-  const router = useRouter()
+  const router = useRouter();
 
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (
@@ -51,44 +64,43 @@ function DynamicLink({
       event.shiftKey ||
       event.altKey
     ) {
-      return
+      return;
     }
-    event.preventDefault()
-    router.history.push(href)
-  }
+    event.preventDefault();
+    router.history.push(href);
+  };
 
   return (
     <a href={href} onClick={handleClick} className={className}>
       {children}
     </a>
-  )
+  );
 }
 
 function DashboardPage() {
-  const { currentUser } = Route.useRouteContext()
-  const { repos, starred, recent_issues, recent_prs } = Route.useLoaderData()
+  const { currentUser } = Route.useRouteContext();
+  const { repos, starred, recent_issues, recent_prs } = Route.useLoaderData();
 
-  const [activeTab, setActiveTab] = useState<'mine' | 'starred'>('mine')
-  const [query, setQuery] = useState('')
-  const [visibility, setVisibility] = useState<'all' | 'public' | 'private'>('all')
+  const [activeTab, setActiveTab] = useState<"mine" | "starred">("mine");
+  const [query, setQuery] = useState("");
+  const [visibility, setVisibility] = useState<"all" | "public" | "private">(
+    "all",
+  );
 
   const displayedRepos = useMemo(() => {
-    const source = activeTab === 'mine' ? repos : starred
-    const q = query.trim().toLowerCase()
+    const source = activeTab === "mine" ? repos : starred;
+    const q = query.trim().toLowerCase();
 
     return source.filter((repo) => {
-      if (activeTab === 'mine') {
-        if (visibility === 'public' && repo.is_private) return false
-        if (visibility === 'private' && !repo.is_private) return false
+      if (activeTab === "mine") {
+        if (visibility === "public" && repo.is_private) return false;
+        if (visibility === "private" && !repo.is_private) return false;
       }
-      if (!q) return true
-      const fullName = `${repo.owner.username}/${repo.name}`.toLowerCase()
-      return (
-        fullName.includes(q) ||
-        repo.description.toLowerCase().includes(q)
-      )
-    })
-  }, [activeTab, repos, starred, query, visibility])
+      if (!q) return true;
+      const fullName = `${repo.owner.username}/${repo.name}`.toLowerCase();
+      return fullName.includes(q) || repo.description.toLowerCase().includes(q);
+    });
+  }, [activeTab, repos, starred, query, visibility]);
 
   return (
     <PageContainer wide>
@@ -99,7 +111,7 @@ function DashboardPage() {
           </h1>
           {currentUser ? (
             <p className="mt-0.5 text-xs text-foreground-muted">
-              Signed in as{' '}
+              Signed in as{" "}
               <Link
                 to="/$owner"
                 params={{ owner: currentUser.username }}
@@ -113,7 +125,7 @@ function DashboardPage() {
 
         <Link
           to="/new"
-          className={buttonVariants({ variant: 'primary', size: 'md' })}
+          className={buttonVariants({ variant: "primary", size: "md" })}
         >
           <Plus className="size-3.5" />
           <span>New repository</span>
@@ -122,45 +134,24 @@ function DashboardPage() {
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[2fr_1fr] items-start">
         <section className="min-w-0">
-          <div className="tngl-folder-tabs" role="tablist" aria-label="Repository collections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'mine'}
-              onClick={() => setActiveTab('mine')}
-              className={[
-                'tngl-folder-tab',
-                activeTab === 'mine' ? 'tngl-folder-tab-active' : '',
-              ]
-                .filter(Boolean)
-                .join(' ')}
+          <FolderTabs label="Repository collections">
+            <FolderTab
+              active={activeTab === "mine"}
+              onClick={() => setActiveTab("mine")}
+              icon={BookMarked}
+              count={repos.length}
             >
-              <BookMarked className="size-3.5" />
-              <span>Your repositories</span>
-              <span className="rounded-full bg-background-inset px-1.5 py-0 text-[11px] font-mono text-foreground-muted">
-                {repos.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'starred'}
-              onClick={() => setActiveTab('starred')}
-              className={[
-                'tngl-folder-tab',
-                activeTab === 'starred' ? 'tngl-folder-tab-active' : '',
-              ]
-                .filter(Boolean)
-                .join(' ')}
+              Your repositories
+            </FolderTab>
+            <FolderTab
+              active={activeTab === "starred"}
+              onClick={() => setActiveTab("starred")}
+              icon={Star}
+              count={starred.length}
             >
-              <Star className="size-3.5" />
-              <span>Starred</span>
-              <span className="rounded-full bg-background-inset px-1.5 py-0 text-[11px] font-mono text-foreground-muted">
-                {starred.length}
-              </span>
-            </button>
-          </div>
+              Starred
+            </FolderTab>
+          </FolderTabs>
 
           <div className="tngl-card overflow-hidden">
             <div className="flex flex-wrap items-center gap-2 border-b border-border-default bg-background-subtle px-3.5 py-2.5">
@@ -170,32 +161,32 @@ function DashboardPage() {
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={
-                    activeTab === 'mine'
-                      ? 'Filter your repositories…'
-                      : 'Filter starred repositories…'
+                    activeTab === "mine"
+                      ? "Filter your repositories…"
+                      : "Filter starred repositories…"
                   }
                   aria-label="Filter repositories"
                   className="pl-8"
                 />
               </div>
 
-              {activeTab === 'mine' ? (
+              {activeTab === "mine" ? (
                 <div
                   role="group"
                   aria-label="Filter by visibility"
                   className="inline-flex items-center rounded-md border border-border-default bg-background-default p-0.5 text-xs"
                 >
-                  {(['all', 'public', 'private'] as const).map((option) => (
+                  {(["all", "public", "private"] as const).map((option) => (
                     <button
                       key={option}
                       type="button"
                       onClick={() => setVisibility(option)}
                       className={[
-                        'rounded px-2 py-1 font-medium capitalize transition-colors cursor-pointer',
+                        "rounded px-2 py-1 font-medium capitalize transition-colors cursor-pointer",
                         visibility === option
-                          ? 'bg-background-inset text-foreground-default'
-                          : 'text-foreground-muted hover:text-foreground-default',
-                      ].join(' ')}
+                          ? "bg-background-inset text-foreground-default"
+                          : "text-foreground-muted hover:text-foreground-default",
+                      ].join(" ")}
                     >
                       {option}
                     </button>
@@ -208,24 +199,27 @@ function DashboardPage() {
               <div className="px-6 py-12 text-center">
                 <BookMarked className="mx-auto size-7 text-foreground-subtle/70" />
                 <p className="mt-2.5 text-sm font-medium text-foreground-default">
-                  {query || visibility !== 'all'
-                    ? 'No matching repositories'
-                    : activeTab === 'mine'
-                      ? 'No repositories yet'
-                      : 'No starred repositories'}
+                  {query || visibility !== "all"
+                    ? "No matching repositories"
+                    : activeTab === "mine"
+                      ? "No repositories yet"
+                      : "No starred repositories"}
                 </p>
                 <p className="mt-1 text-xs text-foreground-muted">
-                  {query || visibility !== 'all'
-                    ? 'Try adjusting your search query or visibility filter.'
-                    : activeTab === 'mine'
-                      ? 'Create a repository to start pushing code, tracking issues, and reviewing pull requests.'
-                      : 'Star repositories you want to keep close at hand.'}
+                  {query || visibility !== "all"
+                    ? "Try adjusting your search query or visibility filter."
+                    : activeTab === "mine"
+                      ? "Create a repository to start pushing code, tracking issues, and reviewing pull requests."
+                      : "Star repositories you want to keep close at hand."}
                 </p>
-                {activeTab === 'mine' && !query && visibility === 'all' ? (
+                {activeTab === "mine" && !query && visibility === "all" ? (
                   <div className="mt-4">
                     <Link
                       to="/new"
-                      className={buttonVariants({ variant: 'primary', size: 'sm' })}
+                      className={buttonVariants({
+                        variant: "primary",
+                        size: "sm",
+                      })}
                     >
                       <Plus className="size-3.5" />
                       <span>Create repository</span>
@@ -294,11 +288,11 @@ function DashboardPage() {
         </aside>
       </div>
     </PageContainer>
-  )
+  );
 }
 
 function RepoRow({ repo }: { repo: Repo }) {
-  const repoHref = `/${repo.owner.username}/${repo.name}`
+  const repoHref = `/${repo.owner.username}/${repo.name}`;
 
   return (
     <li className="px-4 py-3.5 transition-colors hover:bg-background-subtle/70">
@@ -327,7 +321,7 @@ function RepoRow({ repo }: { repo: Repo }) {
 
             {repo.forked_from ? (
               <span className="text-[11px] text-foreground-subtle">
-                forked from{' '}
+                forked from{" "}
                 <DynamicLink
                   href={`/${repo.forked_from.owner_username}/${repo.forked_from.name}`}
                   className="hover:text-foreground-default hover:underline"
@@ -382,11 +376,11 @@ function RepoRow({ repo }: { repo: Repo }) {
         </div>
       </div>
     </li>
-  )
+  );
 }
 
 function RecentIssueRow({ issue }: { issue: DashboardIssue }) {
-  const href = `/${issue.repo_owner}/${issue.repo_name}/issues/${issue.number}`
+  const href = `/${issue.repo_owner}/${issue.repo_name}/issues/${issue.number}`;
 
   return (
     <li className="px-3.5 py-2.5 transition-colors hover:bg-background-subtle/70">
@@ -412,7 +406,11 @@ function RecentIssueRow({ issue }: { issue: DashboardIssue }) {
             {issue.labels.length > 0 ? (
               <div className="mt-1.5 flex flex-wrap gap-1">
                 {issue.labels.slice(0, 2).map((label) => (
-                  <LabelChip key={label.id} name={label.name} color={label.color} />
+                  <LabelChip
+                    key={label.id}
+                    name={label.name}
+                    color={label.color}
+                  />
                 ))}
               </div>
             ) : null}
@@ -420,11 +418,11 @@ function RecentIssueRow({ issue }: { issue: DashboardIssue }) {
         </div>
       </DynamicLink>
     </li>
-  )
+  );
 }
 
 function RecentPRRow({ pr }: { pr: DashboardPR }) {
-  const href = `/${pr.repo_owner}/${pr.repo_name}/pulls/${pr.number}`
+  const href = `/${pr.repo_owner}/${pr.repo_name}/pulls/${pr.number}`;
 
   return (
     <li className="px-3.5 py-2.5 transition-colors hover:bg-background-subtle/70">
@@ -432,13 +430,13 @@ function RecentPRRow({ pr }: { pr: DashboardPR }) {
         <div className="flex items-start gap-2">
           <GitPullRequest
             className={[
-              'mt-0.5 size-3.5 shrink-0',
-              pr.state === 'merged'
-                ? 'text-foreground-pull-branch'
-                : pr.state === 'closed'
-                  ? 'text-foreground-danger'
-                  : 'text-foreground-success',
-            ].join(' ')}
+              "mt-0.5 size-3.5 shrink-0",
+              pr.state === "merged"
+                ? "text-foreground-pull-branch"
+                : pr.state === "closed"
+                  ? "text-foreground-danger"
+                  : "text-foreground-success",
+            ].join(" ")}
           />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] font-medium text-foreground-default group-hover:text-foreground-info">
@@ -459,7 +457,11 @@ function RecentPRRow({ pr }: { pr: DashboardPR }) {
             {pr.labels.length > 0 ? (
               <div className="mt-1.5 flex flex-wrap gap-1">
                 {pr.labels.slice(0, 2).map((label) => (
-                  <LabelChip key={label.id} name={label.name} color={label.color} />
+                  <LabelChip
+                    key={label.id}
+                    name={label.name}
+                    color={label.color}
+                  />
                 ))}
               </div>
             ) : null}
@@ -467,5 +469,5 @@ function RecentPRRow({ pr }: { pr: DashboardPR }) {
         </div>
       </DynamicLink>
     </li>
-  )
+  );
 }
