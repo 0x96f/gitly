@@ -13,12 +13,12 @@ A self-hosted Git forge with a single Go backend (REST API, Git Smart HTTP, buil
 
 ## Stack
 
-- **Backend**: Go 1.24, SQLite in WAL mode (`modernc.org/sqlite`, zero CGO), `golang.org/x/crypto` (SSH + password hashing), native `git` CLI
+- **Backend**: Go 1.26, SQLite in WAL mode (`modernc.org/sqlite`, zero CGO), `golang.org/x/crypto` (SSH + password hashing), native `git` CLI
 - **Frontend**: TanStack Start, TanStack Router, TanStack Query, React 19, Tailwind CSS v4, `@pierre/diffs` + `@pierre/highlights`, Tangled-inspired light/dark UI
 
 ## Prerequisites
 
-- **Local development**: Go 1.24+, Git 2.38+ (for `git merge-tree --write-tree`), Bun, and Node.js 22+ (for running the production web server `web/server.mjs`)
+- **Local development**: Go 1.26+, Git 2.38+ (for `git merge-tree --write-tree`), Bun, and Node.js 22+ (for running the production web server `web/server.mjs`)
 - **Container deployment**: Docker with Compose v2
 
 ## Quick Start

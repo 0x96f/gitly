@@ -4,7 +4,7 @@ How to build, run, and reset the backend on its own. For the full stack (web UI,
 
 ## Prerequisites
 
-- Go 1.24 or newer (`backend/go.mod` says `go 1.24`).
+- Go 1.26 or newer (`backend/go.mod` says `go 1.26.0`).
 - Git 2.38 or newer on `PATH`. The backend runs the `git` CLI for everything, and needs `git merge-tree --write-tree` (added in 2.38).
 - No C compiler. The SQLite driver (`modernc.org/sqlite`) is pure Go, and release builds use `CGO_ENABLED=0`.
 
@@ -141,7 +141,7 @@ The variable names, defaults, and meanings are in the [root README](../../README
 
 `Dockerfile.backend` has two stages.
 
-- **Build stage:** `golang:1.24-alpine`. Downloads modules, runs `go tool templ generate`, then builds `./cmd/gitly` with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` into `/out/gitly`.
+- **Build stage:** `golang:1.26-alpine`. Downloads modules, runs `go tool templ generate`, then builds `./cmd/gitly` with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` into `/out/gitly`.
 - **Run stage:** `alpine:3.21` with `git`, `ca-certificates`, and `tzdata` installed. The binary is at `/usr/local/bin/gitly`.
 - **User:** a non-root user `gitly` (uid 10001, home `/var/lib/gitly`). The data directory `/var/lib/gitly/data` is created and owned by it.
 - **Environment defaults:** `GITLY_HTTP_ADDR=0.0.0.0:8080`, `GITLY_SSH_ADDR=0.0.0.0:2222`, `GITLY_DATA_DIR=/var/lib/gitly/data`.

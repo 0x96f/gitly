@@ -1,0 +1,8 @@
+scan:
+  skip-dirs:
+    - node_modules
+    - vendor
+    - data
+    - "**/node_modules"
+    - "**/.git"
+    - "**/target"
