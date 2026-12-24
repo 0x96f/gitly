@@ -1,4 +1,10 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import {
   AlertCircle,
@@ -92,6 +98,17 @@ function SettingsPage() {
     type: "ok" | "error";
     message: string;
   } | null>(null);
+  // Object URL for the picked file, so the avatar shows it before upload.
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  useEffect(() => {
+    if (!avatarFile) {
+      setAvatarPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(avatarFile);
+    setAvatarPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [avatarFile]);
 
   // Password state
   const [currentPassword, setCurrentPassword] = useState("");
@@ -561,7 +578,7 @@ function SettingsPage() {
                 <div className="flex items-center gap-4">
                   <Avatar
                     username={currentUser.username}
-                    src={currentUser.avatar_url}
+                    src={avatarPreview ?? currentUser.avatar_url}
                     name={currentUser.display_name}
                     size="xl"
                   />
@@ -572,11 +589,24 @@ function SettingsPage() {
                     aria-label="Avatar image"
                     onChange={handleAvatarPick}
                     disabled={avatarBusy !== null}
-                    className="min-w-0 text-xs text-foreground-muted"
+                    className="hidden"
                   />
+                  {avatarFile ? (
+                    <span className="min-w-0 truncate text-xs text-foreground-muted">
+                      {avatarFile.name}
+                    </span>
+                  ) : null}
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="md"
+                    onClick={() => avatarInputRef.current?.click()}
+                    disabled={avatarBusy !== null}
+                  >
+                    Choose file
+                  </Button>
                   <Button
                     type="button"
                     variant="primary"
