@@ -40,6 +40,7 @@ import type {
   TwoFactorStatus,
   TreeResponse,
   User,
+  PinnedReposResponse,
   UserDashboardResponse,
   UserProfileResponse,
   UserRole,
@@ -353,6 +354,12 @@ export const api = {
       return apiFetch<{ user: User }>(
         "/user/profile",
         jsonRequest("PATCH", body),
+      );
+    },
+    setPinnedRepos(repoIds: number[]) {
+      return apiFetch<PinnedReposResponse>(
+        "/user/pinned-repos",
+        jsonRequest("PUT", { repo_ids: repoIds }),
       );
     },
     uploadAvatar(file: File) {

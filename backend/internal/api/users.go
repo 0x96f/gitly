@@ -1,11 +1,13 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"gitly/internal/auth"
+	"gitly/internal/store"
 )
 
 func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
@@ -268,8 +270,59 @@ func (s *Server) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.populateReposCloneURLs(repos)
 
+	pinned, err := s.store.ListPinnedRepos(r.Context(), target.ID, isSelf, viewerIDPtr(viewer))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.populateReposCloneURLs(pinned)
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":  target,
-		"repos": repos,
+		"user":         target,
+		"repos":        repos,
+		"pinned_repos": pinned,
 	})
+}
+
+// handleSetPinnedRepos replaces the signed-in user's pinned repositories.
+// The order of repo_ids is the order shown on the profile. An empty or missing
+// list removes all pins. Repos the user does not own get 404, so other users'
+// private repos stay hidden.
+func (s *Server) handleSetPinnedRepos(w http.ResponseWriter, r *http.Request) {
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		RepoIDs []int64 `json:"repo_ids"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.RepoIDs) > store.MaxPinnedRepos {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("you can pin at most %d repositories", store.MaxPinnedRepos))
+		return
+	}
+	seen := make(map[int64]bool, len(req.RepoIDs))
+	for _, id := range req.RepoIDs {
+		if seen[id] {
+			writeError(w, http.StatusBadRequest, "duplicate repository in pinned list")
+			return
+		}
+		seen[id] = true
+	}
+
+	if err := s.store.SetPinnedRepos(r.Context(), user.ID, req.RepoIDs); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	pinned, err := s.store.ListPinnedRepos(r.Context(), user.ID, true, &user.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.populateReposCloneURLs(pinned)
+	writeJSON(w, http.StatusOK, map[string]any{"pinned_repos": pinned})
 }

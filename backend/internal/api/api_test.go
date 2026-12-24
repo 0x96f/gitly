@@ -1251,3 +1251,141 @@ func TestPRReviewersIneligibleKeepRemoveAndSatisfiedBypass(t *testing.T) {
 		t.Fatalf("satisfied merge must not record a bypass: %s", data)
 	}
 }
+
+func TestPinnedRepos(t *testing.T) {
+	env := newTestEnv(t)
+	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
+	boss := env.newClient()
+	boss.login("boss", "AdminPass123!")
+
+	createUserViaAdmin(t, boss, "alice", "alice@example.com", "AlicePass123!", "user")
+	createUserViaAdmin(t, boss, "bob", "bob@example.com", "BobPass123!", "user")
+	alice := env.newClient()
+	alice.login("alice", "AlicePass123!")
+	bob := env.newClient()
+	bob.login("bob", "BobPass123!")
+	anon := env.newClient()
+
+	createRepo := func(c *apiClient, name string, private bool) int64 {
+		t.Helper()
+		resp, data := c.do(http.MethodPost, "/api/v1/repos", map[string]any{"name": name, "is_private": private}, nil)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create repo %s: %d %s", name, resp.StatusCode, data)
+		}
+		return int64(decodeMap(t, data)["repo"].(map[string]any)["id"].(float64))
+	}
+	aPub := createRepo(alice, "a-public", false)
+	aPub2 := createRepo(alice, "a-public-two", false)
+	aPriv := createRepo(alice, "a-private", true)
+	bPub := createRepo(bob, "b-public", false)
+	bPriv := createRepo(bob, "b-private", true)
+
+	pinnedNames := func(data []byte) []string {
+		t.Helper()
+		raw, ok := decodeMap(t, data)["pinned_repos"].([]any)
+		if !ok {
+			t.Fatalf("pinned_repos is not a JSON array: %s", data)
+		}
+		names := make([]string, 0, len(raw))
+		for _, item := range raw {
+			names = append(names, item.(map[string]any)["name"].(string))
+		}
+		return names
+	}
+	profilePins := func(c *apiClient) []string {
+		t.Helper()
+		resp, data := c.do(http.MethodGet, "/api/v1/users/alice", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("get profile: %d %s", resp.StatusCode, data)
+		}
+		return pinnedNames(data)
+	}
+	put := func(c *apiClient, body any) (*http.Response, []byte) {
+		t.Helper()
+		return c.do(http.MethodPut, "/api/v1/user/pinned-repos", body, nil)
+	}
+
+	// A profile with no pins returns an empty array, not null.
+	resp, data := anon.do(http.MethodGet, "/api/v1/users/alice", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"pinned_repos":[]`) {
+		t.Fatalf("profile without pins: %d %s", resp.StatusCode, data)
+	}
+
+	if resp, data := put(anon, map[string]any{"repo_ids": []int64{aPub}}); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous PUT: %d %s, want 401", resp.StatusCode, data)
+	}
+
+	// Pinning a repo you do not own gets 404, public or private, so private repos stay hidden.
+	for _, ids := range [][]int64{{bPub}, {bPriv}, {aPub, bPriv}, {999999}} {
+		if resp, data := put(alice, map[string]any{"repo_ids": ids}); resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("pin %v: %d %s, want 404", ids, resp.StatusCode, data)
+		}
+	}
+
+	tooMany := make([]int64, store.MaxPinnedRepos+1)
+	for i := range tooMany {
+		tooMany[i] = int64(i + 1)
+	}
+	if resp, data := put(alice, map[string]any{"repo_ids": tooMany}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("pin %d repos: %d %s, want 400", len(tooMany), resp.StatusCode, data)
+	}
+	if resp, data := put(alice, map[string]any{"repo_ids": []int64{aPub, aPub}}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("duplicate pin: %d %s, want 400", resp.StatusCode, data)
+	}
+
+	// A read-only token cannot change pins.
+	resp, data = alice.do(http.MethodPost, "/api/v1/user/tokens", map[string]any{"name": "ro", "scopes": []string{"repo:read"}}, nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create PAT: %d %s", resp.StatusCode, data)
+	}
+	ro := env.newClient()
+	ro.bearer = decodeMap(t, data)["plaintext_token"].(string)
+	if resp, data := put(ro, map[string]any{"repo_ids": []int64{aPub}}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("repo:read PAT PUT: %d %s, want 403", resp.StatusCode, data)
+	}
+
+	// None of the rejected requests pinned anything.
+	if got := profilePins(alice); len(got) != 0 {
+		t.Fatalf("pins after rejected requests: %v", got)
+	}
+
+	resp, data = put(alice, map[string]any{"repo_ids": []int64{aPriv, aPub2, aPub}})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("set pins: %d %s", resp.StatusCode, data)
+	}
+	if got := strings.Join(pinnedNames(data), ","); got != "a-private,a-public-two,a-public" {
+		t.Fatalf("PUT response pins: %s", got)
+	}
+	first := decodeMap(t, data)["pinned_repos"].([]any)[0].(map[string]any)
+	if first["clone_https_url"] == "" || first["clone_https_url"] == nil {
+		t.Fatalf("pinned repo has no clone URL: %v", first)
+	}
+
+	// The private pin shows only on your own profile, not to guests, other users, or admins.
+	if got := strings.Join(profilePins(alice), ","); got != "a-private,a-public-two,a-public" {
+		t.Fatalf("own profile pins: %s", got)
+	}
+	for name, c := range map[string]*apiClient{"anonymous": anon, "bob": bob, "admin": boss} {
+		if got := strings.Join(profilePins(c), ","); got != "a-public-two,a-public" {
+			t.Fatalf("%s sees pins %s", name, got)
+		}
+	}
+
+	// An empty list clears the pins.
+	resp, data = put(alice, map[string]any{"repo_ids": []int64{}})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"pinned_repos":[]`) {
+		t.Fatalf("clear pins: %d %s", resp.StatusCode, data)
+	}
+	if got := profilePins(alice); len(got) != 0 {
+		t.Fatalf("pins after clear: %v", got)
+	}
+
+	// A body without repo_ids clears the pins too.
+	if resp, data := put(alice, map[string]any{"repo_ids": []int64{aPub}}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-pin: %d %s", resp.StatusCode, data)
+	}
+	resp, data = put(alice, map[string]any{})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"pinned_repos":[]`) {
+		t.Fatalf("clear pins with missing repo_ids: %d %s", resp.StatusCode, data)
+	}
+}

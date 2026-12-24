@@ -13,10 +13,12 @@ import {
   Shield,
   Star,
 } from "lucide-react";
+import { PinnedRepoCard, PinReposModal } from "~/components/profile";
 import { PageContainer } from "~/components/shell";
 import {
   Avatar,
   Badge,
+  Button,
   buttonVariants,
   Input,
   RelativeTime,
@@ -78,6 +80,7 @@ function UserProfilePage() {
   const { currentUser } = Route.useRouteContext();
   const profile = Route.useLoaderData();
 
+  const [pinModalOpen, setPinModalOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [visibility, setVisibility] = useState<"all" | "public" | "private">(
     "all",
@@ -132,6 +135,10 @@ function UserProfilePage() {
   }
 
   const { user, repos } = profile;
+  const pinnedRepos = profile.pinned_repos ?? [];
+  // Visitors only see the section when something is pinned. The owner also
+  // sees a prompt, but only if they have a repo to pin.
+  const showPinned = pinnedRepos.length > 0 || (isSelf && repos.length > 0);
 
   return (
     <PageContainer wide>
@@ -198,6 +205,48 @@ function UserProfilePage() {
         </aside>
 
         <section className="min-w-0">
+          {showPinned ? (
+            <div className="mb-6">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-foreground-default">
+                  Pinned
+                </h2>
+                {isSelf ? (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => setPinModalOpen(true)}
+                  >
+                    Customize your pins
+                  </Button>
+                ) : null}
+              </div>
+
+              {pinnedRepos.length > 0 ? (
+                <ul className="grid auto-rows-fr grid-cols-1 gap-3 sm:grid-cols-2">
+                  {pinnedRepos.map((repo) => (
+                    <li key={repo.id}>
+                      <PinnedRepoCard repo={repo} />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="rounded-md border border-dashed border-border-default px-4 py-6 text-center text-[13px] text-foreground-muted">
+                  Pin up to 6 repositories to show them here.
+                </div>
+              )}
+
+              {isSelf ? (
+                <PinReposModal
+                  open={pinModalOpen}
+                  onClose={() => setPinModalOpen(false)}
+                  repos={repos}
+                  pinned={pinnedRepos}
+                />
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-foreground-default">

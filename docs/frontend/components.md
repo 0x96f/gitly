@@ -38,6 +38,13 @@ Each folder under `web/src/components` has an `index.ts` barrel. Import from the
 | `EmptyRepoCard` | Push instructions for an empty repo, using the repo's clone URLs. |
 | helpers (`utils.ts`) | `formatCount`, `formatBytes`, `encodePathSegments`, `encodeRefSplat`, `isMarkdownPath`, `normalizeWebsiteUrl`, `displayWebsiteUrl`. |
 
+## `components/profile`
+
+| Component | What it does |
+| --- | --- |
+| `PinnedRepoCard` | Card for one pinned repo on a user profile: name link, Private badge, "forked from" line, two-line description, and star and fork counts. Props: `repo`. |
+| `PinReposModal` | Modal where the profile owner picks up to `MAX_PINNED_REPOS` (6) repos. Props: `open`, `onClose`, `repos`, `pinned`. Checking a repo appends it, so selection order is display order. Save calls `api.user.setPinnedRepos`, then `router.invalidate()`. |
+
 ## `components/code`
 
 | Component | What it does |

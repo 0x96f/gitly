@@ -1041,3 +1041,106 @@ func TestSetPRReviewersKeepsAndRemovesIneligibleReviewer(t *testing.T) {
 		t.Fatalf("remove ineligible reviewer: %+v", revs)
 	}
 }
+
+func TestPinnedRepos(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+
+	alice := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+	bob := mustCreateUser(t, st, "bob", "bob@example.com", "Bob", "user")
+
+	mustRepo := func(owner *store.User, name string, private bool) *store.Repo {
+		t.Helper()
+		r, err := st.CreateRepo(ctx, owner.ID, name, "", "", private, "main", nil)
+		if err != nil {
+			t.Fatalf("create repo %s: %v", name, err)
+		}
+		return r
+	}
+	a1 := mustRepo(alice, "a1", false)
+	a2 := mustRepo(alice, "a2", false)
+	a3 := mustRepo(alice, "a3", false)
+	aPriv := mustRepo(alice, "a-private", true)
+	bPub := mustRepo(bob, "b-public", false)
+	bPriv := mustRepo(bob, "b-private", true)
+
+	pinnedIDs := func(includePrivate bool, viewerID *int64) []int64 {
+		t.Helper()
+		repos, err := st.ListPinnedRepos(ctx, alice.ID, includePrivate, viewerID)
+		if err != nil {
+			t.Fatalf("list pinned repos: %v", err)
+		}
+		if repos == nil {
+			t.Fatal("list pinned repos returned nil, want empty slice")
+		}
+		ids := make([]int64, 0, len(repos))
+		for _, r := range repos {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+	assertIDs := func(label string, got []int64, want ...int64) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: got %v, want %v", label, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s: got %v, want %v", label, got, want)
+			}
+		}
+	}
+
+	assertIDs("no pins", pinnedIDs(true, &alice.ID))
+
+	// Order is kept as given, not by ID or update time.
+	if err := st.SetPinnedRepos(ctx, alice.ID, []int64{a3.ID, a1.ID, aPriv.ID}); err != nil {
+		t.Fatalf("set pinned repos: %v", err)
+	}
+	assertIDs("first set", pinnedIDs(true, &alice.ID), a3.ID, a1.ID, aPriv.ID)
+
+	// The private pin is hidden from anyone who is not looking at their own profile.
+	assertIDs("public view", pinnedIDs(false, &bob.ID), a3.ID, a1.ID)
+	assertIDs("anonymous view", pinnedIDs(false, nil), a3.ID, a1.ID)
+
+	// A second call replaces the whole list.
+	if err := st.SetPinnedRepos(ctx, alice.ID, []int64{a2.ID, a3.ID}); err != nil {
+		t.Fatalf("replace pinned repos: %v", err)
+	}
+	assertIDs("replaced", pinnedIDs(true, &alice.ID), a2.ID, a3.ID)
+
+	// Another user's repos, public or private, and unknown IDs are not found,
+	// and the existing pins stay as they were.
+	for _, bad := range [][]int64{
+		{a1.ID, bPub.ID},
+		{bPriv.ID},
+		{999999},
+	} {
+		if err := st.SetPinnedRepos(ctx, alice.ID, bad); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("pin %v: expected ErrNotFound, got %v", bad, err)
+		}
+		assertIDs("after rejected pin", pinnedIDs(true, &alice.ID), a2.ID, a3.ID)
+	}
+
+	// Duplicates and too many IDs are rejected without changing anything.
+	if err := st.SetPinnedRepos(ctx, alice.ID, []int64{a1.ID, a1.ID}); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("duplicate pin: expected ErrInvalidInput, got %v", err)
+	}
+	tooMany := make([]int64, store.MaxPinnedRepos+1)
+	if err := st.SetPinnedRepos(ctx, alice.ID, tooMany); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("too many pins: expected ErrInvalidInput, got %v", err)
+	}
+	assertIDs("after invalid input", pinnedIDs(true, &alice.ID), a2.ID, a3.ID)
+
+	// Deleting a pinned repo removes its pin.
+	if err := st.DeleteRepo(ctx, a2.ID); err != nil {
+		t.Fatalf("delete repo: %v", err)
+	}
+	assertIDs("after delete", pinnedIDs(true, &alice.ID), a3.ID)
+
+	// An empty list clears all pins.
+	if err := st.SetPinnedRepos(ctx, alice.ID, nil); err != nil {
+		t.Fatalf("clear pinned repos: %v", err)
+	}
+	assertIDs("cleared", pinnedIDs(true, &alice.ID))
+}

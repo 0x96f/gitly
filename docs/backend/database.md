@@ -29,7 +29,7 @@ Rules for new migrations:
 
 ## Schema overview
 
-Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. `003_pr_approvals.sql` adds the PR approval settings. `004_two_factor.sql` adds the two-factor tables. `005_user_avatars.sql` adds `users.avatar_key`. Timestamps are `TEXT` (see conventions below).
+Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. `003_pr_approvals.sql` adds the PR approval settings. `004_two_factor.sql` adds the two-factor tables. `005_user_avatars.sql` adds `users.avatar_key`. `006_pinned_repos.sql` adds `pinned_repos`. Timestamps are `TEXT` (see conventions below).
 
 **Accounts and credentials**
 
@@ -51,6 +51,7 @@ Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and
 | `repositories` | Repos | `UNIQUE(owner_id, name)`, `name` is `NOCASE`. `owner_id` cascades on user delete. `forked_from_id` is `ON DELETE SET NULL`. `next_item_number` is the shared issue/PR counter. `require_approvals`, `required_approval_pct` (`CHECK` 1 to 100), `allow_author_review`, and `record_approval_bypass` hold the PR approval settings. `stars_count` and `forks_count` are denormalized counters kept in sync by the store. |
 | `repo_collaborators` | Per-repo access | Primary key `(repo_id, user_id)`. `permission` is `CHECK` in (`read`, `write`). |
 | `stars` | Stars | Primary key `(user_id, repo_id)`. |
+| `pinned_repos` | Repos a user pins to their profile | Primary key `(user_id, repo_id)`, `UNIQUE(user_id, position)`. `position` starts at 0 and sets the display order. Cascade on user and repo delete. `SetPinnedRepos` replaces all of a user's pins in one transaction, allows at most `MaxPinnedRepos` (6), and accepts only repos the user owns. `ListPinnedRepos` also filters on `owner_id`, so a pin for a repo the user no longer owns is not shown. |
 | `watches` | Who gets email about a repo | Primary key `(user_id, repo_id)`. Cascade on user and repo delete. A repo's creator watches it from the start (`CreateRepo`, including forks). The migration made every existing owner watch their repos. |
 | `labels` | Per-repo labels | `UNIQUE(repo_id, name)`, `NOCASE`. `color` is 6 hex digits without `#`. |
 | `attachments` | Uploaded files metadata | `id` is a TEXT UUID. Cascade on repo delete (the file on disk is not removed, see [known-issues.md](known-issues.md)). |
@@ -67,7 +68,7 @@ Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and
 
 Delete behavior to remember:
 
-- Deleting a repository row cascades to collaborators, stars, labels, issues (and their children), PRs where `repo_id` is that repo, and attachments rows.
+- Deleting a repository row cascades to collaborators, stars, pins, labels, issues (and their children), PRs where `repo_id` is that repo, and attachments rows.
 - `Store.DeleteRepo` does extra work in one transaction. First it repoints PRs in other repos whose `head_repo_id` is the deleted repo to their own base repo (`head_repo_id = repo_id`), because `head_repo_id` is `NOT NULL` with no cascade. Then it deletes the repo's own PRs, then the repo row. Finally it decrements the upstream `forks_count` (never below 0).
 - Nothing in the code deletes users. The `ON DELETE CASCADE` on `users` exists in the schema and is exercised only by `db_test.go`.
 

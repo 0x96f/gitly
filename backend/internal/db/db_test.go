@@ -73,6 +73,7 @@ func TestOpenAndMigrate(t *testing.T) {
 		"pr_labels",
 		"pr_assignees",
 		"attachments",
+		"pinned_repos",
 	}
 	for _, tbl := range expectedTables {
 		var name string
@@ -122,9 +123,27 @@ func TestConstraintsAndCascades(t *testing.T) {
 		userID, "hash1", now, now, now); err != nil {
 		t.Fatalf("insert session error = %v", err)
 	}
-	if _, err := conn.Exec(`INSERT INTO repositories (owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)`,
-		userID, "demo", now, now); err != nil {
+	repoRes, err := conn.Exec(`INSERT INTO repositories (owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+		userID, "demo", now, now)
+	if err != nil {
 		t.Fatalf("insert repo error = %v", err)
+	}
+	repoID, _ := repoRes.LastInsertId()
+
+	// A user cannot have two pins at the same position.
+	if _, err := conn.Exec(`INSERT INTO pinned_repos (user_id, repo_id, position, created_at) VALUES (?, ?, ?, ?)`,
+		userID, repoID, 0, now); err != nil {
+		t.Fatalf("insert pinned repo error = %v", err)
+	}
+	otherRes, err := conn.Exec(`INSERT INTO repositories (owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+		userID, "other", now, now)
+	if err != nil {
+		t.Fatalf("insert second repo error = %v", err)
+	}
+	otherID, _ := otherRes.LastInsertId()
+	if _, err := conn.Exec(`INSERT INTO pinned_repos (user_id, repo_id, position, created_at) VALUES (?, ?, ?, ?)`,
+		userID, otherID, 0, now); err == nil {
+		t.Fatalf("expected UNIQUE(user_id, position) error for pinned_repos")
 	}
 
 	if _, err := conn.Exec(`DELETE FROM users WHERE id = ?`, userID); err != nil {
@@ -137,5 +156,8 @@ func TestConstraintsAndCascades(t *testing.T) {
 	}
 	if err := conn.QueryRow(`SELECT COUNT(*) FROM repositories`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("repositories count = %d, err = %v; want 0", count, err)
+	}
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM pinned_repos`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("pinned_repos count = %d, err = %v; want 0", count, err)
 	}
 }

@@ -439,6 +439,90 @@ func (s *Store) ListStarredRepos(ctx context.Context, userID int64, viewerID *in
 	return repos, nil
 }
 
+// MaxPinnedRepos is the most repositories a user can pin to their profile.
+const MaxPinnedRepos = 6
+
+// ListPinnedRepos returns the repositories userID pinned to their profile, in pin
+// order. Only repos userID still owns are returned. Private repos follow the same
+// rule as ListUserRepos: they are hidden unless includePrivate is true and viewerID
+// can read them.
+func (s *Store) ListPinnedRepos(ctx context.Context, userID int64, includePrivate bool, viewerID *int64) ([]Repo, error) {
+	prefix, args := repoSelectPrefix(viewerID)
+	query := prefix + `
+		JOIN pinned_repos p ON p.repo_id = r.id AND p.user_id = ?`
+	args = append(args, userID)
+
+	if !includePrivate || viewerID == nil {
+		query += ` WHERE r.owner_id = ? AND r.is_private = 0`
+		args = append(args, userID)
+	} else {
+		query += ` WHERE r.owner_id = ? AND (
+			r.is_private = 0 OR r.owner_id = ? OR EXISTS(
+				SELECT 1 FROM repo_collaborators vc WHERE vc.repo_id = r.id AND vc.user_id = ?
+			)
+		)`
+		args = append(args, userID, *viewerID, *viewerID)
+	}
+	query += ` ORDER BY p.position`
+
+	repos, err := s.queryRepos(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list pinned repos: %w", err)
+	}
+	return repos, nil
+}
+
+// SetPinnedRepos replaces userID's pinned repositories with repoIDs, in that order.
+// Every ID must be a repo that userID owns. If one is not, it returns ErrNotFound
+// and leaves the existing pins unchanged. An empty list removes all pins.
+func (s *Store) SetPinnedRepos(ctx context.Context, userID int64, repoIDs []int64) error {
+	if len(repoIDs) > MaxPinnedRepos {
+		return fmt.Errorf("%w: you can pin at most %d repositories", ErrInvalidInput, MaxPinnedRepos)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin set pinned repos: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Check each ID on its own, so a duplicate ID cannot make the check pass.
+	for _, repoID := range repoIDs {
+		var owned int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM repositories WHERE id = ? AND owner_id = ?)`,
+			repoID, userID,
+		).Scan(&owned); err != nil {
+			return fmt.Errorf("check pinned repo owner: %w", err)
+		}
+		if owned == 0 {
+			return ErrNotFound
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pinned_repos WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("delete pinned repos: %w", err)
+	}
+
+	now := nowUTC()
+	for i, repoID := range repoIDs {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO pinned_repos (user_id, repo_id, position, created_at) VALUES (?, ?, ?, ?)`,
+			userID, repoID, i, now,
+		); err != nil {
+			if isUniqueConstraintErr(err) {
+				return fmt.Errorf("%w: duplicate repository in pinned list", ErrInvalidInput)
+			}
+			return fmt.Errorf("insert pinned repo: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit set pinned repos: %w", err)
+	}
+	return nil
+}
+
 // ListForks lists direct forks of repoID, filtering out private forks that viewerID cannot read.
 func (s *Store) ListForks(ctx context.Context, repoID int64, viewerID *int64) ([]Repo, error) {
 	prefix, args := repoSelectPrefix(viewerID)

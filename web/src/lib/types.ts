@@ -419,6 +419,11 @@ export interface UserDashboardResponse {
 export interface UserProfileResponse {
   user: User;
   repos: Repo[];
+  pinned_repos: Repo[];
+}
+
+export interface PinnedReposResponse {
+  pinned_repos: Repo[];
 }
 
 export interface StarResponse {

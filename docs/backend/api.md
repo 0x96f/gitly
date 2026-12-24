@@ -74,6 +74,7 @@ All of these need a session cookie. A personal access token gets 403 `two-factor
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
 | PATCH | `/user/profile` | login | Body `{display_name}`. `{"user"}`. |
+| PUT | `/user/pinned-repos` | login | Body `{repo_ids: [id, ...]}`. Replaces your pinned repos, in the given order. At most 6 IDs, no duplicates (400). Every ID must be a repo you own, or the request gets 404 and nothing changes; this includes other users' private repos. An empty or missing `repo_ids` removes all pins. 200 `{"pinned_repos": [...]}`, including your private pins. |
 | PUT | `/user/avatar` | login, rate limited | `multipart/form-data` with a `file` field. PNG or JPEG only, at most 1 MiB and 4096x4096 pixels. 200 `{"user"}` with the new `avatar_url`. 413 when the file is too large. 400 for any other rejected file. The old avatar object is deleted. See [security.md](security.md#avatars). |
 | DELETE | `/user/avatar` | login, rate limited | Clears the avatar and deletes its object. 200 `{"user"}` without `avatar_url`. Also 200 when there is no avatar. |
 | GET | `/user/dashboard` | login | `{repos, starred, recent_issues, recent_prs}`. See [issues-and-pulls.md](issues-and-pulls.md#dashboard). |
@@ -85,7 +86,7 @@ All of these need a session cookie. A personal access token gets 403 `two-factor
 | DELETE | `/user/tokens/{id}` | login | Only your own tokens. |
 | GET | `/users/search?q=` | login | Up to 20 active users, matching username or display name. Public fields only. |
 | GET | `/avatars/{key}` | public | Streams an avatar image. 404 unless `key` looks like `avatar-<uuid>.png` or `.jpg` and a user has that avatar. Cached for a year as `immutable`, because each upload gets a new key. |
-| GET | `/users/{username}` | public | `{user, repos}`. `repos` is the user's public repos. When you view your own profile it also includes your private repos. A user object has `avatar_url` (`/api/v1/avatars/<key>`) only when the user has an avatar. The user object includes `email` only for yourself or when the viewer is an admin. |
+| GET | `/users/{username}` | public | `{user, repos, pinned_repos}`. `repos` is the user's public repos. When you view your own profile it also includes your private repos. `pinned_repos` is the repos the user pinned, in pin order, always an array (`[]` when there are none). It follows the same visibility rule as `repos`: private pins show only on your own profile, not to other users or admins. A user object has `avatar_url` (`/api/v1/avatars/<key>`) only when the user has an avatar. The user object includes `email` only for yourself or when the viewer is an admin. |
 
 ## Repositories, collaborators, stars, forks
 
