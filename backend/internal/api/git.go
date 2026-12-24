@@ -2,10 +2,12 @@ package api
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 
@@ -224,28 +226,204 @@ func (s *Server) handleRepoRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rc.Close()
 
-	var sniffBuf [512]byte
+	var sniffBuf [4096]byte
 	n, readErr := io.ReadFull(rc, sniffBuf[:])
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 		writeError(w, http.StatusInternalServerError, "failed to read file")
 		return
 	}
 	head := sniffBuf[:n]
+	ct, csp := detectRawContentType(relPath, head)
+
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", csp)
+	if size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, io.MultiReader(bytes.NewReader(head), rc))
+}
+
+const (
+	rawDefaultCSP = "sandbox"
+	rawSVGCSP     = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+)
+
+// detectRawContentType chooses the Content-Type and Content-Security-Policy for
+// raw blob responses. SVG and AVIF require both a matching file extension and a
+// verified header so spoofed files cannot be served as images.
+func detectRawContentType(relPath string, head []byte) (contentType, csp string) {
+	ext := strings.ToLower(path.Ext(relPath))
+	if ext == ".svg" && looksLikeSVG(head) {
+		return "image/svg+xml", rawSVGCSP
+	}
+	if ext == ".avif" && looksLikeAVIF(head) {
+		return "image/avif", rawDefaultCSP
+	}
+
 	ct := http.DetectContentType(head)
 	// Never serve active HTML/SVG/XML scripts inline from raw blob URLs.
 	lowerCT := strings.ToLower(ct)
 	if strings.Contains(lowerCT, "html") || strings.Contains(lowerCT, "xml") || strings.Contains(lowerCT, "svg") {
 		ct = "text/plain; charset=utf-8"
 	}
+	return ct, rawDefaultCSP
+}
 
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "sandbox")
-	if size >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+// looksLikeSVG reports whether data starts with an optional XML prolog (UTF-8
+// BOM, <?xml ...?>, XML comments, and <!DOCTYPE svg ...>) followed by an <svg
+// root element.
+func looksLikeSVG(data []byte) bool {
+	if len(data) == 0 || bytes.IndexByte(data, 0) >= 0 {
+		return false
 	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, io.MultiReader(bytes.NewReader(head), rc))
+	s := bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+
+	seenXML := false
+	seenDoctype := false
+	for i := 0; i < 64; i++ {
+		s = trimLeadingASCIIWhitespace(s)
+		if len(s) == 0 {
+			return false
+		}
+		if !seenXML && len(s) > 5 && hasPrefixASCIIFold(s, "<?xml") && isASCIIWhitespace(s[5]) {
+			end := bytes.Index(s[5:], []byte("?>"))
+			if end < 0 {
+				return false
+			}
+			s = s[5+end+2:]
+			seenXML = true
+			continue
+		}
+		if bytes.HasPrefix(s, []byte("<!--")) {
+			end := bytes.Index(s[4:], []byte("-->"))
+			if end < 0 {
+				return false
+			}
+			s = s[4+end+3:]
+			continue
+		}
+		if !seenDoctype && hasPrefixASCIIFold(s, "<!doctype") {
+			rest := s[len("<!doctype"):]
+			if len(rest) == 0 || !isASCIIWhitespace(rest[0]) {
+				return false
+			}
+			rest = trimLeadingASCIIWhitespace(rest)
+			if len(rest) < 4 || !hasPrefixASCIIFold(rest, "svg") {
+				return false
+			}
+			next := rest[3]
+			if !isASCIIWhitespace(next) && next != '>' && next != '[' {
+				return false
+			}
+			rest = rest[3:]
+			end := findDoctypeEnd(rest)
+			if end < 0 {
+				return false
+			}
+			s = rest[end+1:]
+			seenDoctype = true
+			continue
+		}
+		break
+	}
+
+	s = trimLeadingASCIIWhitespace(s)
+	if len(s) < 5 || !hasPrefixASCIIFold(s, "<svg") {
+		return false
+	}
+	b := s[4]
+	return isASCIIWhitespace(b) || b == '>' || b == '/'
+}
+
+func findDoctypeEnd(b []byte) int {
+	var quote byte
+	inBracket := false
+	for i, c := range b {
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '[':
+			inBracket = true
+		case ']':
+			inBracket = false
+		case '>':
+			if !inBracket {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func trimLeadingASCIIWhitespace(b []byte) []byte {
+	i := 0
+	for i < len(b) && isASCIIWhitespace(b[i]) {
+		i++
+	}
+	return b[i:]
+}
+
+func hasPrefixASCIIFold(b []byte, prefix string) bool {
+	if len(b) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		p := prefix[i]
+		if p >= 'A' && p <= 'Z' {
+			p += 'a' - 'A'
+		}
+		if c != p {
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeAVIF reports whether data begins with an ISO BMFF ftyp box whose
+// major brand is avif/avis, or whose major brand is mif1/msf1 with avif/avis
+// in its compatible brands.
+func looksLikeAVIF(data []byte) bool {
+	if len(data) < 12 || string(data[4:8]) != "ftyp" {
+		return false
+	}
+	boxSize := binary.BigEndian.Uint32(data[0:4])
+	if boxSize < 12 {
+		return false
+	}
+	boxEnd := len(data)
+	if uint64(boxSize) < uint64(boxEnd) {
+		boxEnd = int(boxSize)
+	}
+	major := string(data[8:12])
+	if major == "avif" || major == "avis" {
+		return true
+	}
+	if major != "mif1" && major != "msf1" {
+		return false
+	}
+	for i := 16; i+4 <= boxEnd; i += 4 {
+		brand := string(data[i : i+4])
+		if brand == "avif" || brand == "avis" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleRepoCommits(w http.ResponseWriter, r *http.Request) {

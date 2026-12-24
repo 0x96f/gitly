@@ -5,3 +5,4 @@ export {
   useMentionedUsers,
   useMentions,
 } from "./MentionsContext";
+export type { MarkdownRepoContext } from "~/lib/markdown";

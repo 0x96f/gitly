@@ -38,7 +38,15 @@ export function ReadmeCard({
         </div>
       </div>
       <div className="tngl-card p-5 sm:p-6">
-        <MarkdownView content={readme.content} />
+        <MarkdownView
+          content={readme.content}
+          repoContext={{
+            owner,
+            repo,
+            ref: activeRef,
+            filePath: readme.path || readme.name,
+          }}
+        />
       </div>
     </section>
   );

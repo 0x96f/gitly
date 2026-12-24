@@ -315,7 +315,15 @@ function RepoBlobPage() {
         </div>
       ) : showMarkdownPreview ? (
         <div className="bg-background-default p-5 sm:p-6">
-          <MarkdownView content={blob.content} />
+          <MarkdownView
+            content={blob.content}
+            repoContext={{
+              owner,
+              repo: repoName,
+              ref: activeRef,
+              filePath: blob.path || resolvedPath,
+            }}
+          />
         </div>
       ) : (
         <CodeFileViewer

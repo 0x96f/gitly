@@ -2,15 +2,18 @@
 
 ## Rendering: `web/src/lib/markdown.ts`
 
-`renderMarkdownToHtml(md, mentions?)` runs `unified` with `remark-parse`, `remark-gfm`, `remarkMentions` (`web/src/lib/mentions.ts`), `remark-rehype`, `rehype-sanitize` and `rehype-stringify`. Raw HTML in the source is not enabled (the `remark-rehype` default). The output is also sanitized with a custom schema on top of the default one.
+`renderMarkdownToHtml(md, mentions?, repoContext?)` runs `unified` with `remark-parse`, `remark-gfm`, `remarkMentions` (`web/src/lib/mentions.ts`), `remark-rehype` (with `allowDangerousHtml: true`), `rehype-raw`, `rehypeRepoImages` (`web/src/lib/markdown-images.ts`), `rehype-sanitize`, and `rehype-stringify`. Raw HTML in the Markdown source is parsed so tags like `<img>` and `<picture>` work, then cleaned by `rehype-sanitize` using a custom schema on top of the default one.
 
 Schema changes:
 
 - Link `href`: `http`, `https`, `mailto`.
-- Image `src`: `https://...` or `/api/v1/attachments/<id>`. Images keep `alt`, `title`, `width`, `height`, `loading`.
+- Image `src`: `https://...`, `/api/v1/attachments/<id>`, or `/api/v1/repos/<owner>/<repo>/raw?...`. Images keep `alt`, `title`, `width`, `height`, `loading`.
+- `<source>` keeps `media`, `type`, and `srcSet` candidates using those same three URL forms (with optional width or pixel-density descriptors).
 - `code` keeps a `language-*` class.
 - Task lists keep disabled checkboxes and the `task-list-item` and `contains-task-list` classes.
 - Links keep the `mention` class, and the GFM footnote class `data-footnote-backref`. Only one `className` rule per tag counts, so both are in one rule.
+
+**Repo-relative images.** When `repoContext` (`owner`, `repo`, `ref`, `filePath`) is passed, `rehypeRepoImages` reads it from `file.data.repoContext` before sanitization. It resolves relative `img[src]` and `source[srcSet]` paths against `filePath`'s directory (or the repo root for leading `/`) into `/api/v1/repos/<owner>/<repo>/raw?...` URLs. Paths that try to escape above the repo root, use backslashes, or use disallowed schemes are left untouched so `rehype-sanitize` strips them. `ReadmeCard` and the blob Markdown preview pass `repoContext`.
 
 **Mentions.** `remarkMentions` turns `@username` into a link to `/username` with the `mention` class, but only when the name is in `mentions`: the set of users the backend confirmed exist. Any other `@name`, such as an unknown or inactive user, stays plain text. The link shows the name as written and lowercases the URL. The plugin reads the set from the vfile's `data.mentions`, so one frozen processor serves every call. It matches the backend rules in `backend/internal/mention`; change both parsers together. It changes only text nodes, so code blocks, inline code, and text inside links are never linked.
 
@@ -20,7 +23,7 @@ The same renderer runs on the server during SSR and in the browser.
 
 ## `MarkdownView`
 
-Props: `content`, `className`, `emptyText`. It memoizes the HTML and renders it with `dangerouslySetInnerHTML` inside `<article class="markup">`. Safety depends on the sanitizer, so do not render other HTML this way. The `.markup` styles are in `app.css` ([styling.md](styling.md)). Code blocks are styled only. `@pierre/diffs` does not highlight them. `ReadmeCard`, `CommentCard` and the blob page's Markdown preview use it.
+Props: `content`, `className`, `emptyText`, `repoContext`. It memoizes the HTML and renders it with `dangerouslySetInnerHTML` inside `<article class="markup">`. Safety depends on the sanitizer, so do not render other HTML this way. The `.markup` styles are in `app.css` ([styling.md](styling.md)). Code blocks are styled only. `@pierre/diffs` does not highlight them. `ReadmeCard`, `CommentCard` and the blob page's Markdown preview use it. `ReadmeCard` and the blob page pass `repoContext` so relative images load.
 
 ## `MarkdownEditor`
 
