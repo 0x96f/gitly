@@ -1,0 +1,20 @@
+package templates
+
+// twoFactorHTML is the HTML part of the sign-in code email.
+templ twoFactorHTML(d TwoFactorData) {
+	@layout() {
+		@heading() {
+			Your sign-in code
+		}
+		@paragraph() {
+			Use this code to finish signing in to the Gitly account { d.Username }:
+		}
+		@codeBlock(d.Code)
+		@paragraph() {
+			The code expires in { d.ValidFor }.
+		}
+		@footer() {
+			If you did not try to sign in, change your password.
+		}
+	}
+}

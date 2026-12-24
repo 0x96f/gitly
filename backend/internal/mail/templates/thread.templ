@@ -1,0 +1,84 @@
+package templates
+
+import "strconv"
+
+// threadHTML is the HTML part of an issue or pull request notification.
+templ threadHTML(d ThreadData) {
+	@layout() {
+		@heading() {
+			{ d.Repo } #{ strconv.Itoa(d.Number) }: { d.Title }
+		}
+		@paragraph() {
+			@threadLine(d)
+		}
+		@quoteBlock(d.Quote)
+		@button(d.ButtonURL, threadButtonLabel(d))
+		@footer() {
+			@threadFooter(d)
+		}
+	}
+}
+
+// threadButtonLabel names the thread type on the button.
+func threadButtonLabel(d ThreadData) string {
+	if d.IsPull {
+		return "View pull request"
+	}
+	return "View issue"
+}
+
+// threadLine says what happened. A mention replaces the event wording.
+templ threadLine(d ThreadData) {
+	if d.Mentioned {
+		{ d.Actor } mentioned you in
+		if d.IsPull {
+			pull request
+		} else {
+			issue
+		}
+		#{ strconv.Itoa(d.Number) }.
+	} else {
+		switch d.Kind {
+			case "issue_opened":
+				{ d.Actor } opened issue #{ strconv.Itoa(d.Number) }.
+			case "issue_commented", "pr_commented":
+				{ d.Actor } commented on #{ strconv.Itoa(d.Number) }.
+			case "issue_closed":
+				{ d.Actor } closed issue #{ strconv.Itoa(d.Number) }.
+			case "issue_reopened":
+				{ d.Actor } reopened issue #{ strconv.Itoa(d.Number) }.
+			case "pr_opened":
+				{ d.Actor } opened pull request #{ strconv.Itoa(d.Number) } to merge { d.HeadBranch } into { d.BaseBranch }.
+			case "pr_reviewed":
+				switch d.ReviewState {
+					case "approved":
+						{ d.Actor } approved pull request #{ strconv.Itoa(d.Number) }.
+					case "changes_requested":
+						{ d.Actor } requested changes on pull request #{ strconv.Itoa(d.Number) }.
+					default:
+						{ d.Actor } reviewed pull request #{ strconv.Itoa(d.Number) }.
+				}
+			case "pr_merged":
+				{ d.Actor } merged pull request #{ strconv.Itoa(d.Number) } into { d.BaseBranch }.
+			case "pr_closed":
+				{ d.Actor } closed pull request #{ strconv.Itoa(d.Number) }.
+			case "pr_pushed":
+				{ d.Actor } pushed to { d.HeadBranch }. The pull request head is now { d.ShortSHA }.
+			case "pr_review_requested":
+				{ d.Actor } requested your review on pull request #{ strconv.Itoa(d.Number) }.
+			default:
+				{ d.Actor } updated #{ strconv.Itoa(d.Number) }.
+		}
+	}
+}
+
+// threadFooter says why the reader got the email.
+templ threadFooter(d ThreadData) {
+	if d.Mentioned {
+		You are receiving this because you were mentioned.
+	} else if d.Kind == "pr_review_requested" {
+		You are receiving this because your review was requested.
+	} else {
+		You are receiving this because you watch { d.Repo } or take part in this thread.
+	}
+}

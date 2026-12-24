@@ -1,0 +1,24 @@
+package templates
+
+// resetHTML is the HTML part of the password reset email.
+templ resetHTML(d ResetData) {
+	@layout() {
+		@heading() {
+			Reset your password
+		}
+		@paragraph() {
+			if d.ByAdmin {
+				An administrator reset the password for the Gitly account { d.Username }.
+			} else {
+				Someone asked to reset the password for the Gitly account { d.Username }.
+			}
+		}
+		@paragraph() {
+			Open the link below to choose a new password. The link works once and expires in { d.ValidFor }. If you open it and leave without saving, it stops working.
+		}
+		@button(d.ButtonURL, "Choose a new password")
+		@footer() {
+			If you did not ask for this, ignore this email. Your password stays the same.
+		}
+	}
+}

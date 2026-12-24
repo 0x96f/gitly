@@ -1,0 +1,18 @@
+{{- /*
+Shared frame for plain-text emails. Each email file defines "heading",
+"body", "button_label" and "footer". Keep the wording in step with the
+matching .templ file.
+*/ -}}
+{{define "layout" -}}
+{{template "heading" .}}
+
+{{template "body" .}}
+{{- with .Quote}}
+{{.}}
+{{end}}
+{{- with .ButtonURL}}
+{{template "button_label" $}}: {{.}}
+{{end}}
+--
+{{template "footer" .}}
+{{end}}

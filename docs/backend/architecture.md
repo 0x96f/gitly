@@ -49,7 +49,7 @@ All packages are under `backend/internal/` unless noted.
 | `githttp` | Git Smart HTTP handler (`info/refs`, `git-upload-pack`, `git-receive-pack`) | `handler.go` |
 | `gitssh` | Built-in SSH server for Git commands | `server.go` |
 | `storage` | `Storage` interface (Put, Open, Delete, List) for attachment bytes. A local-disk version and an S3 version | `storage.go`, `local.go`, `s3.go` |
-| `mail` | Cloudflare Email Service client, background send queue, email templates | `mail.go`, `cloudflare.go`, `templates.go` |
+| `mail` | Cloudflare Email Service client, background send queue, email templates (HTML with [templ](https://templ.guide/), text with embedded `.txt.tmpl` files) | `mail.go`, `cloudflare.go`, `templates.go`; wording and markup live in the subpackage `mail/templates/` (`*.templ`, generated `*_templ.go` that is committed, `*.txt.tmpl`) |
 | `api` | REST handlers, middleware, route table, transport adapter, email notifications | `server.go`, `middleware.go`, `auth.go`, `admin.go`, `users.go`, `repos.go`, `git.go`, `issues.go`, `pulls.go`, `attachments.go`, `transport_adapter.go`, `notify.go` |
 
 ### Dependency direction
@@ -63,7 +63,8 @@ api      -> auth, config, git, githttp, gitssh, mail, store
 store    -> auth        (name validation only)
 githttp  -> git
 gitssh   -> git
-git, auth, config, db, mail -> (no internal imports)
+git, auth, config, db -> (no internal imports)
+mail -> mail/templates (which imports no internal packages)
 ```
 
 Two design points to keep:

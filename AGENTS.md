@@ -56,6 +56,8 @@ Run targeted checks while iterating, and run the full checks before marking work
 
 ## Parallel subagents
 
+- Implement changes in appropriate subagents instead of editing directly in the main conversation. Keep the main agent focused on planning, dividing work, reviewing diffs, and running final checks
+- Skip a subagent only for a small standalone single-file request (for example, updating `AGENTS.md`) that is not part of a larger change. When implementing a feature or a larger set of changes, use subagents even for small chunks
 - Assign each parallel subagent disjoint files or packages so two subagents never edit the same file at once.
 - When isolating parallel agents in separate git worktrees, create them with `scripts/worktree-init.sh` when present so untracked local env files stay linked.
 - Finish shared type, interface, or module changes before fanning out dependent work in parallel.

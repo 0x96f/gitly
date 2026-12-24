@@ -1,14 +1,13 @@
 package mail
 
 import (
-	"bytes"
 	"fmt"
-	htmltemplate "html/template"
 	"net/url"
 	"strings"
-	texttemplate "text/template"
 	"time"
 	"unicode/utf8"
+
+	"gitly/internal/mail/templates"
 )
 
 // maxQuoteRunes caps how much of an issue body or comment is copied into an email.
@@ -20,104 +19,46 @@ type Recipient struct {
 	Name  string
 }
 
-// content is the shared shape of every email: a heading, a few short
-// paragraphs, an optional quoted body, and an optional button.
-type content struct {
-	Heading     string
-	Paragraphs  []string
-	Quote       string
-	ButtonURL   string
-	ButtonLabel string
-	Footer      string
-}
-
-var htmlLayout = htmltemplate.Must(htmltemplate.New("email").Parse(`<!DOCTYPE html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
-<body style="margin:0;padding:24px;background:#f6f8fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#1f2328;">
-<div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #d1d9e0;border-radius:6px;padding:24px;">
-<h1 style="font-size:18px;margin:0 0 16px;">{{.Heading}}</h1>
-{{range .Paragraphs}}<p style="font-size:14px;line-height:1.5;margin:0 0 12px;">{{.}}</p>
-{{end}}{{if .Quote}}<div style="font-size:14px;line-height:1.5;margin:0 0 16px;padding:12px;border-left:3px solid #d1d9e0;background:#f6f8fa;white-space:pre-wrap;word-break:break-word;">{{.Quote}}</div>
-{{end}}{{if .ButtonURL}}<p style="margin:16px 0;"><a href="{{.ButtonURL}}" style="display:inline-block;padding:8px 16px;background:#1f883d;color:#ffffff;text-decoration:none;border-radius:6px;font-size:14px;">{{.ButtonLabel}}</a></p>
-<p style="font-size:12px;color:#59636e;margin:0 0 12px;word-break:break-all;">{{.ButtonURL}}</p>
-{{end}}{{if .Footer}}<p style="font-size:12px;color:#59636e;margin:16px 0 0;">{{.Footer}}</p>
-{{end}}</div>
-</body></html>
-`))
-
-var textLayout = texttemplate.Must(texttemplate.New("email").Parse(`{{.Heading}}
-{{range .Paragraphs}}
-{{.}}
-{{end}}{{if .Quote}}
-{{.Quote}}
-{{end}}{{if .ButtonURL}}
-{{.ButtonLabel}}: {{.ButtonURL}}
-{{end}}{{if .Footer}}
---
-{{.Footer}}
-{{end}}`))
-
-func render(to Recipient, subject string, c content) Message {
-	var h, t bytes.Buffer
-	// The templates are fixed and the data is plain strings, so Execute cannot fail.
-	_ = htmlLayout.Execute(&h, c)
-	_ = textLayout.Execute(&t, c)
-	return Message{
-		To:      to.Email,
-		ToName:  to.Name,
-		Subject: subject,
-		Text:    t.String(),
-		HTML:    h.String(),
-	}
+func newMessage(to Recipient, subject, html, text string) Message {
+	return Message{To: to.Email, ToName: to.Name, Subject: subject, Text: text, HTML: html}
 }
 
 // InviteEmail tells a new user their username and links to the page where
 // they choose a password.
 func InviteEmail(to Recipient, username, setupURL, forgotURL string, validFor time.Duration) Message {
-	return render(to, "Your Gitly account is ready", content{
-		Heading: "Welcome to Gitly",
-		Paragraphs: []string{
-			fmt.Sprintf("An administrator created a Gitly account for you. Your username is %s.", username),
-			fmt.Sprintf("Open the link below to choose your password. The link works once and expires in %s. If you open it and leave without saving, it stops working.", humanDuration(validFor)),
-			fmt.Sprintf("If the link no longer works, ask your administrator for a new one, or reset your password at %s.", forgotURL),
-		},
-		ButtonURL:   setupURL,
-		ButtonLabel: "Set your password",
-		Footer:      "If you did not expect this email, you can ignore it.",
-	})
+	d := templates.InviteData{
+		Common:    templates.Common{ButtonURL: setupURL},
+		Username:  username,
+		ForgotURL: forgotURL,
+		ValidFor:  humanDuration(validFor),
+	}
+	h, t := templates.Invite(d)
+	return newMessage(to, "Your Gitly account is ready", h, t)
 }
 
 // ResetEmail links to the page where a user chooses a new password. byAdmin
 // says whether an administrator started the reset rather than the forgot
 // password form.
 func ResetEmail(to Recipient, username, resetURL string, validFor time.Duration, byAdmin bool) Message {
-	who := "Someone asked to reset"
-	if byAdmin {
-		who = "An administrator reset"
+	d := templates.ResetData{
+		Common:   templates.Common{ButtonURL: resetURL},
+		Username: username,
+		ValidFor: humanDuration(validFor),
+		ByAdmin:  byAdmin,
 	}
-	return render(to, "Reset your Gitly password", content{
-		Heading: "Reset your password",
-		Paragraphs: []string{
-			fmt.Sprintf("%s the password for the Gitly account %s.", who, username),
-			fmt.Sprintf("Open the link below to choose a new password. The link works once and expires in %s. If you open it and leave without saving, it stops working.", humanDuration(validFor)),
-		},
-		ButtonURL:   resetURL,
-		ButtonLabel: "Choose a new password",
-		Footer:      "If you did not ask for this, ignore this email. Your password stays the same.",
-	})
+	h, t := templates.Reset(d)
+	return newMessage(to, "Reset your Gitly password", h, t)
 }
 
 // TwoFactorEmail sends a one-time sign-in code.
 func TwoFactorEmail(to Recipient, username, code string, validFor time.Duration) Message {
-	return render(to, "Your Gitly sign-in code", content{
-		Heading: "Your sign-in code",
-		Paragraphs: []string{
-			fmt.Sprintf("Use this code to finish signing in to the Gitly account %s:", username),
-			code,
-			fmt.Sprintf("The code expires in %s.", humanDuration(validFor)),
-		},
-		Footer: "If you did not try to sign in, change your password.",
-	})
+	d := templates.TwoFactorData{
+		Username: username,
+		Code:     code,
+		ValidFor: humanDuration(validFor),
+	}
+	h, t := templates.TwoFactor(d)
+	return newMessage(to, "Your Gitly sign-in code", h, t)
 }
 
 // EventKind names an issue or pull request event that triggers email.
@@ -179,67 +120,32 @@ func ThreadEmail(to Recipient, ev ThreadEvent) Message {
 	repo := ev.RepoOwner + "/" + ev.RepoName
 	subject := fmt.Sprintf("[%s] %s (#%d)", repo, ev.Title, ev.Number)
 
-	var line string
+	// Only some events quote the body. A mention always quotes it.
 	quote := ""
 	switch ev.Kind {
-	case IssueOpened:
-		line, quote = fmt.Sprintf("%s opened issue #%d.", ev.Actor, ev.Number), ev.Body
-	case IssueCommented, PRCommented:
-		line, quote = fmt.Sprintf("%s commented on #%d.", ev.Actor, ev.Number), ev.Body
-	case IssueClosed:
-		line = fmt.Sprintf("%s closed issue #%d.", ev.Actor, ev.Number)
-	case IssueReopened:
-		line = fmt.Sprintf("%s reopened issue #%d.", ev.Actor, ev.Number)
-	case PROpened:
-		line = fmt.Sprintf("%s opened pull request #%d to merge %s into %s.", ev.Actor, ev.Number, ev.HeadBranch, ev.BaseBranch)
+	case IssueOpened, IssueCommented, PRCommented, PROpened, PRReviewed:
 		quote = ev.Body
-	case PRReviewed:
-		switch ev.ReviewState {
-		case "approved":
-			line = fmt.Sprintf("%s approved pull request #%d.", ev.Actor, ev.Number)
-		case "changes_requested":
-			line = fmt.Sprintf("%s requested changes on pull request #%d.", ev.Actor, ev.Number)
-		default:
-			line = fmt.Sprintf("%s reviewed pull request #%d.", ev.Actor, ev.Number)
-		}
-		quote = ev.Body
-	case PRMerged:
-		line = fmt.Sprintf("%s merged pull request #%d into %s.", ev.Actor, ev.Number, ev.BaseBranch)
-	case PRClosed:
-		line = fmt.Sprintf("%s closed pull request #%d.", ev.Actor, ev.Number)
-	case PRPushed:
-		line = fmt.Sprintf("%s pushed to %s. The pull request head is now %s.", ev.Actor, ev.HeadBranch, shortSHA(ev.HeadSHA))
-	case PRReviewRequested:
-		line = fmt.Sprintf("%s requested your review on pull request #%d.", ev.Actor, ev.Number)
-	default:
-		line = fmt.Sprintf("%s updated #%d.", ev.Actor, ev.Number)
-	}
-
-	footer := fmt.Sprintf("You are receiving this because you watch %s or take part in this thread.", repo)
-	if ev.Kind == PRReviewRequested {
-		footer = "You are receiving this because your review was requested."
 	}
 	if ev.Mentioned {
-		thread := "issue"
-		if ev.IsPull() {
-			thread = "pull request"
-		}
-		line = fmt.Sprintf("%s mentioned you in %s #%d.", ev.Actor, thread, ev.Number)
 		quote = ev.Body
-		footer = "You are receiving this because you were mentioned."
 	}
-	label := "View issue"
-	if ev.IsPull() {
-		label = "View pull request"
+
+	d := templates.ThreadData{
+		Common:      templates.Common{Quote: truncate(strings.TrimSpace(quote), maxQuoteRunes), ButtonURL: ev.URL()},
+		Kind:        string(ev.Kind),
+		Repo:        repo,
+		Number:      ev.Number,
+		Title:       ev.Title,
+		Actor:       ev.Actor,
+		BaseBranch:  ev.BaseBranch,
+		HeadBranch:  ev.HeadBranch,
+		ShortSHA:    shortSHA(ev.HeadSHA),
+		ReviewState: ev.ReviewState,
+		IsPull:      ev.IsPull(),
+		Mentioned:   ev.Mentioned,
 	}
-	msg := render(to, subject, content{
-		Heading:     fmt.Sprintf("%s #%d: %s", repo, ev.Number, ev.Title),
-		Paragraphs:  []string{line},
-		Quote:       truncate(strings.TrimSpace(quote), maxQuoteRunes),
-		ButtonURL:   ev.URL(),
-		ButtonLabel: label,
-		Footer:      footer,
-	})
+	h, t := templates.Thread(d)
+	msg := newMessage(to, subject, h, t)
 	threadID := threadMessageID(ev)
 	msg.Headers = map[string]string{
 		"In-Reply-To": threadID,

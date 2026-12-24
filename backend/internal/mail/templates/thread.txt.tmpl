@@ -1,0 +1,41 @@
+{{define "heading"}}{{.Repo}} #{{.Number}}: {{.Title}}{{end}}
+{{define "body" -}}
+{{if .Mentioned -}}
+{{.Actor}} mentioned you in {{if .IsPull}}pull request{{else}}issue{{end}} #{{.Number}}.
+{{- else if eq .Kind "issue_opened" -}}
+{{.Actor}} opened issue #{{.Number}}.
+{{- else if or (eq .Kind "issue_commented") (eq .Kind "pr_commented") -}}
+{{.Actor}} commented on #{{.Number}}.
+{{- else if eq .Kind "issue_closed" -}}
+{{.Actor}} closed issue #{{.Number}}.
+{{- else if eq .Kind "issue_reopened" -}}
+{{.Actor}} reopened issue #{{.Number}}.
+{{- else if eq .Kind "pr_opened" -}}
+{{.Actor}} opened pull request #{{.Number}} to merge {{.HeadBranch}} into {{.BaseBranch}}.
+{{- else if eq .Kind "pr_reviewed" -}}
+{{- if eq .ReviewState "approved" -}}
+{{.Actor}} approved pull request #{{.Number}}.
+{{- else if eq .ReviewState "changes_requested" -}}
+{{.Actor}} requested changes on pull request #{{.Number}}.
+{{- else -}}
+{{.Actor}} reviewed pull request #{{.Number}}.
+{{- end -}}
+{{- else if eq .Kind "pr_merged" -}}
+{{.Actor}} merged pull request #{{.Number}} into {{.BaseBranch}}.
+{{- else if eq .Kind "pr_closed" -}}
+{{.Actor}} closed pull request #{{.Number}}.
+{{- else if eq .Kind "pr_pushed" -}}
+{{.Actor}} pushed to {{.HeadBranch}}. The pull request head is now {{.ShortSHA}}.
+{{- else if eq .Kind "pr_review_requested" -}}
+{{.Actor}} requested your review on pull request #{{.Number}}.
+{{- else -}}
+{{.Actor}} updated #{{.Number}}.
+{{- end}}
+{{end}}
+{{define "button_label"}}{{if .IsPull}}View pull request{{else}}View issue{{end}}{{end}}
+{{define "footer" -}}
+{{if .Mentioned}}You are receiving this because you were mentioned.
+{{- else if eq .Kind "pr_review_requested"}}You are receiving this because your review was requested.
+{{- else}}You are receiving this because you watch {{.Repo}} or take part in this thread.
+{{- end}}
+{{- end}}

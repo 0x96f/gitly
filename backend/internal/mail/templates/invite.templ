@@ -1,0 +1,23 @@
+package templates
+
+// inviteHTML is the HTML part of the invite email.
+templ inviteHTML(d InviteData) {
+	@layout() {
+		@heading() {
+			Welcome to Gitly
+		}
+		@paragraph() {
+			An administrator created a Gitly account for you. Your username is { d.Username }.
+		}
+		@paragraph() {
+			Open the link below to choose your password. The link works once and expires in { d.ValidFor }. If you open it and leave without saving, it stops working.
+		}
+		@paragraph() {
+			If the link no longer works, ask your administrator for a new one, or reset your password at { d.ForgotURL }.
+		}
+		@button(d.ButtonURL, "Set your password")
+		@footer() {
+			If you did not expect this email, you can ignore it.
+		}
+	}
+}

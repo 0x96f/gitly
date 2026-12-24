@@ -34,7 +34,7 @@ The web UI is not needed to work on the backend. Any HTTP client works. Note tha
 make build-backend
 ```
 
-This runs `cd backend && mkdir -p bin && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/gitly ./cmd/gitly`. The output is `backend/bin/gitly` (ignored by Git). It is a single static binary. Migrations are embedded in it.
+This first runs `make generate-backend` (`go tool templ generate`) to refresh the email templates. Then it runs `cd backend && mkdir -p bin && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/gitly ./cmd/gitly`. The output is `backend/bin/gitly` (ignored by Git). It is a single static binary. Migrations are embedded in it.
 
 ## Migrations
 
@@ -141,7 +141,7 @@ The variable names, defaults, and meanings are in the [root README](../../README
 
 `Dockerfile.backend` has two stages.
 
-- **Build stage:** `golang:1.24-alpine`. Downloads modules, then builds `./cmd/gitly` with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` into `/out/gitly`.
+- **Build stage:** `golang:1.24-alpine`. Downloads modules, runs `go tool templ generate`, then builds `./cmd/gitly` with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` into `/out/gitly`.
 - **Run stage:** `alpine:3.21` with `git`, `ca-certificates`, and `tzdata` installed. The binary is at `/usr/local/bin/gitly`.
 - **User:** a non-root user `gitly` (uid 10001, home `/var/lib/gitly`). The data directory `/var/lib/gitly/data` is created and owned by it.
 - **Environment defaults:** `GITLY_HTTP_ADDR=0.0.0.0:8080`, `GITLY_SSH_ADDR=0.0.0.0:2222`, `GITLY_DATA_DIR=/var/lib/gitly/data`.

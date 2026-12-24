@@ -1,0 +1,8 @@
+{{define "heading"}}Reset your password{{end}}
+{{define "body" -}}
+{{if .ByAdmin}}An administrator reset{{else}}Someone asked to reset{{end}} the password for the Gitly account {{.Username}}.
+
+Open the link below to choose a new password. The link works once and expires in {{.ValidFor}}. If you open it and leave without saving, it stops working.
+{{end}}
+{{define "button_label"}}Choose a new password{{end}}
+{{define "footer"}}If you did not ask for this, ignore this email. Your password stays the same.{{end}}

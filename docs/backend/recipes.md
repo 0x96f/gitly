@@ -37,6 +37,16 @@
 4. Run `make migrate` against a scratch `DATA_DIR`, or run `go test ./internal/db ./internal/store`. The file is embedded at build time, so rebuild after adding it.
 5. Remember that existing databases run only the new file, while fresh databases run all files in order. SQLite's `ALTER TABLE` is limited, so changes to constraints may need a table rebuild in SQL.
 
+## Changing email wording
+
+Each email has an HTML part and a plain-text part. They are written twice, so edit both.
+
+1. **Edit the HTML** in `backend/internal/mail/templates/<email>.templ` (`invite`, `reset`, `two_factor`, `thread`). Shared page parts (frame, paragraph, button, footer) are in `layout.templ`.
+2. **Edit the text** in `backend/internal/mail/templates/<email>.txt.tmpl`. It defines `heading`, `body`, `button_label`, and `footer`. The shared frame is `templates/layout.txt.tmpl`.
+3. **Keep logic in Go.** `mail/templates.go` builds the data (subject, URL, short SHA, formatted duration, which events quote the body). Only wording and markup go in `mail/templates/`. That package must not import `mail`. A new field means a change in the data struct in `mail/templates/templates.go` and in `mail/templates.go`.
+4. **Regenerate** with `make generate-backend`. It writes the `*_templ.go` files. Commit them. `make check-generate` fails if they are stale, and `make build-backend` and `make test-backend` regenerate them first.
+5. **Test it.** `mail_test.go` checks that every event line appears in both the HTML and the text, and that user input is escaped in HTML and literal in text. Add a case there for a new event or line.
+
 ## Add a Git engine operation
 
 1. Add a method on `*Engine` in the file that matches its area (`browse.go` for reads, `merge.go` for PR and merge work, `engine.go` for lifecycle).

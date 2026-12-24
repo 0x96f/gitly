@@ -1,0 +1,10 @@
+{{define "heading"}}Welcome to Gitly{{end}}
+{{define "body" -}}
+An administrator created a Gitly account for you. Your username is {{.Username}}.
+
+Open the link below to choose your password. The link works once and expires in {{.ValidFor}}. If you open it and leave without saving, it stops working.
+
+If the link no longer works, ask your administrator for a new one, or reset your password at {{.ForgotURL}}.
+{{end}}
+{{define "button_label"}}Set your password{{end}}
+{{define "footer"}}If you did not expect this email, you can ignore it.{{end}}
