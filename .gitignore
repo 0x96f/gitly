@@ -16,6 +16,13 @@ web/.tanstack/
 web/dist/
 web/src/routeTree.gen.ts
 
+# Infrastructure / Deployment
+infra/node_modules/
+infra/.sst/
+infra/.env
+infra/.env.local
+deploy/__pycache__/
+
 # OS / Editor
 .DS_Store
 .env

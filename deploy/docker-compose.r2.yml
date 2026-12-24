@@ -1,0 +1,61 @@
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: Dockerfile.backend
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "${GITLY_SSH_PORT:-2222}:2222"
+    volumes:
+      - ${GITLY_HOST_DATA_DIR:-/opt/gitly/data}:/var/lib/gitly/data
+      - ${GITLY_HOST_DB_DIR:-/opt/gitly/db}:/var/lib/gitly/db
+    environment:
+      GITLY_HTTP_ADDR: 0.0.0.0:8080
+      GITLY_SSH_ADDR: 0.0.0.0:2222
+      GITLY_DATA_DIR: /var/lib/gitly/data
+      GITLY_DB_PATH: /var/lib/gitly/db/gitly.db
+      GITLY_STORAGE_TYPE: s3
+      GITLY_S3_ENDPOINT: ${GITLY_S3_ENDPOINT:?set GITLY_S3_ENDPOINT in .env}
+      GITLY_S3_REGION: ${GITLY_S3_REGION:-auto}
+      GITLY_S3_BUCKET: ${GITLY_S3_BUCKET:?set GITLY_S3_BUCKET in .env}
+      GITLY_S3_BASE_PATH: ${GITLY_S3_BASE_PATH:-attachments/}
+      GITLY_S3_ACCESS_KEY: ${GITLY_S3_ACCESS_KEY:?set GITLY_S3_ACCESS_KEY in .env}
+      GITLY_S3_SECRET_KEY: ${GITLY_S3_SECRET_KEY:?set GITLY_S3_SECRET_KEY in .env}
+      GITLY_PUBLIC_URL: ${GITLY_PUBLIC_URL:?set GITLY_PUBLIC_URL in .env}
+      GITLY_GIT_HTTP_URL: ${GITLY_GIT_HTTP_URL:?set GITLY_GIT_HTTP_URL in .env}
+      GITLY_SSH_HOST: ${GITLY_SSH_HOST:?set GITLY_SSH_HOST in .env}
+      GITLY_SSH_PORT: ${GITLY_SSH_PORT:-2222}
+      GITLY_SECURE_COOKIES: ${GITLY_SECURE_COOKIES:-true}
+      # Optional: bootstrap the initial admin user on startup when no admin exists yet
+      GITLY_ADMIN_USERNAME: ${GITLY_ADMIN_USERNAME:-}
+      GITLY_ADMIN_EMAIL: ${GITLY_ADMIN_EMAIL:-}
+      GITLY_ADMIN_PASSWORD: ${GITLY_ADMIN_PASSWORD:-}
+      # Optional: send email through Cloudflare Email Service. Set all three of the
+      # first three, or none (email stays off).
+      GITLY_CF_ACCOUNT_ID: ${GITLY_CF_ACCOUNT_ID:-}
+      GITLY_CF_API_TOKEN: ${GITLY_CF_API_TOKEN:-}
+      GITLY_MAIL_FROM: ${GITLY_MAIL_FROM:-}
+      GITLY_MAIL_FROM_NAME: ${GITLY_MAIL_FROM_NAME:-Gitly}
+      GITLY_SECRET_KEY: ${GITLY_SECRET_KEY:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: Dockerfile.web
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      GITLY_API_URL: http://backend:8080
+    restart: unless-stopped

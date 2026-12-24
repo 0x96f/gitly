@@ -1,4 +1,4 @@
-.PHONY: generate-backend check-generate dev-backend dev-web build build-backend build-web test test-backend typecheck-web migrate admin
+.PHONY: generate-backend check-generate dev-backend dev-web build build-backend build-web test test-backend typecheck-web migrate admin deploy deploy-diff deploy-destroy
 
 DATA_DIR ?= $(CURDIR)/data
 
@@ -42,3 +42,12 @@ admin:
 		$(if $(PASSWORD),--password "$(PASSWORD)") \
 		$(if $(DISPLAY_NAME),--display-name "$(DISPLAY_NAME)") \
 		$(ARGS)
+
+deploy:
+	./infra/scripts/deploy.sh deploy
+
+deploy-diff:
+	./infra/scripts/deploy.sh diff
+
+deploy-destroy:
+	./infra/scripts/deploy.sh remove
