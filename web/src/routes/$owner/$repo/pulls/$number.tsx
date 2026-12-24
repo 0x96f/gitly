@@ -123,7 +123,7 @@ function PullDetailPage() {
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const loaderData = Route.useLoaderData();
-  const { resolved: resolvedTheme } = useTheme();
+  const { mode: themeMode } = useTheme();
 
   const {
     currentUser,
@@ -1189,7 +1189,7 @@ function PullDetailPage() {
             <DiffWorkerProvider>
               <DiffViewer
                 patch={diff?.patch ?? ""}
-                theme={resolvedTheme}
+                theme={themeMode}
                 showFileTree
                 prerenderedByFile={prerenderedByFile}
                 inlineComments={inlineComments}

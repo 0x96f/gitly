@@ -11,6 +11,7 @@ import {
   type ParsePatchOptions,
   type SupportedLanguages,
   type ThemesType,
+  type ThemeTypes,
 } from "@pierre/diffs";
 import {
   WorkerPoolContextProvider,
@@ -20,7 +21,7 @@ import {
   type WorkerPoolOptions,
 } from "@pierre/diffs/react";
 
-export type ResolvedTheme = "light" | "dark";
+export type DiffTheme = ThemeTypes;
 export type DiffCommentSide = "left" | "right";
 
 /**
@@ -51,7 +52,7 @@ registerCustomTheme(
 );
 
 /**
- * Dual-theme configuration synced with Gitly's light/dark theme mode.
+ * Dual-theme configuration synced with Gitly's system/light/dark theme mode.
  * Light uses the bundled pierre-light theme. Dark uses 0x96f Darker.
  */
 export const DIFFS_THEME: ThemesType = {
@@ -95,7 +96,7 @@ export const DEFAULT_DIFF_OPTIONS: Omit<BaseDiffOptions, "hunkSeparators"> & {
 };
 
 export function buildFileOptions<LAnnotation = undefined>(
-  theme: ResolvedTheme,
+  theme: DiffTheme,
   overrides?: Partial<FileOptions<LAnnotation, undefined>>,
 ): FileOptions<LAnnotation, undefined> {
   return {
@@ -108,7 +109,7 @@ export function buildFileOptions<LAnnotation = undefined>(
 }
 
 export function buildDiffOptions<LAnnotation = undefined>(
-  theme: ResolvedTheme,
+  theme: DiffTheme,
   overrides?: Partial<FileDiffOptions<LAnnotation, undefined>>,
 ): FileDiffOptions<LAnnotation, undefined> {
   return {
@@ -180,7 +181,7 @@ function getUtf8ByteLength(text: string): number {
 export interface PreloadHighlightedFileInput {
   name: string;
   contents: string;
-  theme?: ResolvedTheme;
+  theme?: DiffTheme;
   disableFileHeader?: boolean;
   lang?: SupportedLanguages;
   maxBytes?: number;
@@ -194,7 +195,7 @@ export interface PreloadHighlightedFileInput {
 export async function preloadHighlightedFile({
   name,
   contents,
-  theme = "light",
+  theme = "system",
   disableFileHeader = false,
   lang,
   maxBytes = MAX_SSR_PRELOAD_BYTES,
@@ -216,7 +217,7 @@ export async function preloadHighlightedFile({
 
 export interface PreloadHighlightedFileDiffInput {
   fileDiff: FileDiffMetadata;
-  theme?: ResolvedTheme;
+  theme?: DiffTheme;
   diffStyle?: "unified" | "split";
   disableFileHeader?: boolean;
   maxBytes?: number;
@@ -227,7 +228,7 @@ export interface PreloadHighlightedFileDiffInput {
  */
 export async function preloadHighlightedFileDiff({
   fileDiff,
-  theme = "light",
+  theme = "system",
   diffStyle = "unified",
   disableFileHeader = true,
   maxBytes = MAX_SSR_PRELOAD_BYTES,
@@ -251,7 +252,7 @@ export async function preloadHighlightedFileDiff({
 
 export interface PreloadHighlightedPatchInput {
   patch: string;
-  theme?: ResolvedTheme;
+  theme?: DiffTheme;
   diffStyle?: "unified" | "split";
   disableFileHeader?: boolean;
   maxBytes?: number;
@@ -271,7 +272,7 @@ export interface PreloadedPatchResult {
  */
 export async function preloadHighlightedPatch({
   patch,
-  theme = "light",
+  theme = "system",
   diffStyle = "unified",
   disableFileHeader = true,
   maxBytes = MAX_SSR_PRELOAD_BYTES,

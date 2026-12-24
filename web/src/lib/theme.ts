@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
@@ -71,13 +80,31 @@ export function setThemeMode(mode: ThemeMode): void {
   }
 }
 
-export function useTheme(): {
+interface ThemeContextValue {
   mode: ThemeMode;
   resolved: ResolvedTheme;
   setMode: (mode: ThemeMode) => void;
-} {
-  const [mode, setModeState] = useState<ThemeMode>("system");
-  const [resolved, setResolved] = useState<ResolvedTheme>("light");
+}
+
+const ThemeContext = createContext<ThemeContextValue>({
+  mode: "system",
+  resolved: "light",
+  setMode: setThemeMode,
+});
+
+export interface ThemeProviderProps {
+  initialMode?: ThemeMode;
+  children: ReactNode;
+}
+
+export function ThemeProvider({
+  initialMode = "system",
+  children,
+}: ThemeProviderProps): ReactNode {
+  const [mode, setModeState] = useState<ThemeMode>(initialMode);
+  const [resolved, setResolved] = useState<ResolvedTheme>(() =>
+    initialMode === "dark" ? "dark" : "light",
+  );
 
   useEffect(() => {
     const sync = () => {
@@ -114,5 +141,14 @@ export function useTheme(): {
     setThemeMode(nextMode);
   }, []);
 
-  return { mode, resolved, setMode };
+  const value = useMemo(
+    () => ({ mode, resolved, setMode }),
+    [mode, resolved, setMode],
+  );
+
+  return createElement(ThemeContext.Provider, { value }, children);
+}
+
+export function useTheme(): ThemeContextValue {
+  return useContext(ThemeContext);
 }

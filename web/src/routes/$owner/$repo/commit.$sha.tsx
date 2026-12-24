@@ -23,7 +23,7 @@ export const Route = createFileRoute("/$owner/$repo/commit/$sha")({
 function RepoCommitDetailPage() {
   const { owner, repo: repoName, sha } = Route.useParams();
   const { detail, prerenderedByFile, notFound, error } = Route.useLoaderData();
-  const { resolved: resolvedTheme } = useTheme();
+  const { mode: themeMode } = useTheme();
   const [copiedSha, setCopiedSha] = useState(false);
 
   const stats = useMemo(() => {
@@ -190,7 +190,7 @@ function RepoCommitDetailPage() {
       {/* Diff Viewer */}
       <DiffViewer
         patch={detail.patch}
-        theme={resolvedTheme}
+        theme={themeMode}
         prerenderedByFile={prerenderedByFile}
         showFileTree
         emptyMessage="No file changes in this commit."

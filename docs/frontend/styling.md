@@ -3,15 +3,15 @@
 ## Theme mode
 
 - Mode is stored in the `gitly_theme` cookie: `system`, `light` or `dark` (`THEME_COOKIE_NAME` in `web/src/lib/theme.ts`). It lasts one year with `SameSite=Lax`.
-- `useTheme()` returns `{ mode, resolved, setMode }`. It starts as `system` and `light` so the first client render matches SSR, then syncs in an effect. It listens for OS changes and a `themechange` window event.
+- `useTheme()` returns `{ mode, resolved, setMode }`. `ThemeProvider` in `__root.tsx` initializes `mode` from the `gitly_theme` cookie (via `getThemeModeFn` on SSR) and keeps `resolved` aligned with SSR on the first render before syncing in an effect. It listens for OS changes and a `themechange` window event.
 - `setThemeMode(mode)` writes the cookie, applies the theme to `<html>` and fires the event. `ThemeToggle` cycles system, light, dark.
-- Code viewers take a `theme` prop, usually from `useTheme().resolved` ([code-and-diffs.md](code-and-diffs.md)).
+- Code viewers take `theme: DiffTheme` (`system`, `light`, or `dark`) from `useTheme().mode` ([code-and-diffs.md](code-and-diffs.md)).
 
 ## Flash prevention
 
 `__root.tsx` places `THEME_INIT_SCRIPT` inline in `<head>` before `<HeadContent />`. It runs before stylesheets and the body are evaluated. It reads the cookie, checks `prefers-color-scheme` for `system`, and sets the `dark` class, `data-theme`, and `color-scheme` on `<html>`. The `<html>` tag has `suppressHydrationWarning` because of this.
 
-`__root.tsx` imports `~/styles/app.css` as a side-effect import so TanStack Start tracks the stylesheet in its route manifest. In `web/vite.config.ts`, `tanstackStart` enables `server.build.inlineCss`. Production SSR inlines the compiled CSS into `<head>` before first paint, and dev serves it through TanStack Start's SSR dev stylesheet. Pre-highlighted code is the exception ([known-issues.md](known-issues.md)).
+`__root.tsx` imports `~/styles/app.css` as a side-effect import so TanStack Start tracks the stylesheet in its route manifest. In `web/vite.config.ts`, `tanstackStart` enables `server.build.inlineCss`. Production SSR inlines the compiled CSS into `<head>` before first paint, and dev serves it through TanStack Start's SSR dev stylesheet.
 
 ## Tailwind v4 setup
 

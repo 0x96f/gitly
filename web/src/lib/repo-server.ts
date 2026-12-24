@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { api, ApiError } from "./api";
 import { preloadHighlightedFile, preloadHighlightedPatch } from "./diffs";
-import { getThemeMode, type ResolvedTheme } from "./theme";
+import { getThemeMode } from "./theme";
 import type {
   BlobResponse,
   BranchInfo,
@@ -19,11 +19,6 @@ import type {
 
 function getCookieHeader(): string | undefined {
   return getRequestHeader("cookie") ?? undefined;
-}
-
-function getServerTheme(cookie?: string): ResolvedTheme {
-  const mode = getThemeMode(cookie);
-  return mode === "dark" ? "dark" : "light";
 }
 
 function cleanSplat(raw?: string): string {
@@ -228,7 +223,7 @@ export const getRepoBlobFn = createServerFn({ method: "GET" })
   )
   .handler(async ({ data }): Promise<RepoBlobLoaderData> => {
     const cookie = getCookieHeader();
-    const theme = getServerTheme(cookie);
+    const theme = getThemeMode(cookie);
 
     const [branchesRes, tagsRes] = await Promise.all([
       api.git
@@ -419,7 +414,7 @@ export const getRepoCommitDetailFn = createServerFn({ method: "GET" })
   .validator((input: { owner: string; repo: string; sha: string }) => input)
   .handler(async ({ data }): Promise<RepoCommitDetailLoaderData> => {
     const cookie = getCookieHeader();
-    const theme = getServerTheme(cookie);
+    const theme = getThemeMode(cookie);
     try {
       const detail = await api.git.commit(data.owner, data.repo, data.sha, {
         cookie,

@@ -64,7 +64,7 @@ function RepoBlobPage() {
     error,
   } = Route.useLoaderData();
   const navigate = useNavigate();
-  const { resolved: resolvedTheme } = useTheme();
+  const { mode: themeMode } = useTheme();
 
   const isMarkdown = blob
     ? !blob.is_binary && isMarkdownPath(blob.path || blob.name)
@@ -329,7 +329,7 @@ function RepoBlobPage() {
         <CodeFileViewer
           name={blob.path || blob.name}
           contents={blob.content}
-          theme={resolvedTheme}
+          theme={themeMode}
           prerenderedHTML={prerenderedHTML}
           disableHeader
           className="rounded-none border-0"

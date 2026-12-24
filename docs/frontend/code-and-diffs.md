@@ -22,7 +22,7 @@ Blob page: `getRepoBlobFn` fetches the file. If it is text, it runs `preloadHigh
 
 Diffs: `getRepoCommitDetailFn` and `loadPullDetailFn` pre-highlight in the unified style only and return `prerenderedByFile`. `DiffViewer` uses `prerenderedByFile` only while the current style equals `initialDiffStyle`. After the user switches to split, files render on the client. Each file card shows "Highlighting diff..." until pre-rendered HTML or hydration is available.
 
-The server picks the pre-highlight theme from the `gitly_theme` cookie. `dark` gives dark. Anything else, including `system` and no cookie, gives light ([known-issues.md](known-issues.md)).
+The server reads the `gitly_theme` cookie with `getThemeMode(cookie)` and passes the resulting mode (`system`, `light`, or `dark`) directly to `@pierre/diffs`. In `system` mode, `@pierre/diffs` omits the forced `color-scheme` rule, so its `light-dark()` CSS follows `prefers-color-scheme` on first paint without waiting for hydration.
 
 ## Inline diff comments
 

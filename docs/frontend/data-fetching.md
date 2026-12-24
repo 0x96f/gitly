@@ -33,6 +33,7 @@ Server functions use `createServerFn({ method: 'GET' })` with `.validator(...)` 
 | --- | --- |
 | `lib/auth-server.ts` | `getCurrentUserFn`, `getDashboardFn`, `getAdminUsersFn`, `getSettingsDataFn`, `getUserProfileFn` |
 | `lib/repo-server.ts` | `getRepoFn`, `getRepoOverviewFn`, `getRepoTreeFn`, `getRepoBlobFn`, `getRepoCommitsFn`, `getRepoCommitDetailFn`, `getRepoBranchesFn`, `getRepoTagsFn`, `getRepoStarsFn`, `getRepoForksFn`, `getRepoSettingsDataFn` |
+| `lib/theme-server.ts` | `getThemeModeFn` |
 | `components/issues-prs/server.ts` | `loadIssuesListFn`, `loadNewIssueDataFn`, `loadIssueDetailFn`, `loadPullsListFn`, `loadNewPullDataFn`, `loadPullDetailFn` |
 
 Patterns to copy:

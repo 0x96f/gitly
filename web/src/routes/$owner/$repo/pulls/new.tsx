@@ -84,7 +84,7 @@ function NewPullPage() {
   const { owner, repo } = Route.useParams();
   const search = Route.useSearch();
   const router = useRouter();
-  const { resolved: resolvedTheme } = useTheme();
+  const { mode: themeMode } = useTheme();
   const {
     currentUser,
     repo: repoData,
@@ -744,7 +744,7 @@ function NewPullPage() {
             <DiffWorkerProvider>
               <DiffViewer
                 patch={compare.patch}
-                theme={resolvedTheme}
+                theme={themeMode}
                 showFileTree={compare.files.length > 1}
                 emptyMessage="No textual diff between the selected branches."
               />

@@ -8,13 +8,13 @@ import {
 import {
   buildFileOptions,
   DIFFS_CONTAINER_STYLE,
-  type ResolvedTheme,
+  type DiffTheme,
 } from "~/lib/diffs";
 
 export interface CodeFileViewerProps {
   name: string;
   contents: string;
-  theme: ResolvedTheme;
+  theme: DiffTheme;
   prerenderedHTML?: string;
   selectedLines?: SelectedLineRange | null;
   onLineSelected?: (range: SelectedLineRange | null) => void;
@@ -68,7 +68,7 @@ export function CodeFileViewer({
   return (
     <div
       className={`tngl-card overflow-hidden ${className}`.trim()}
-      data-theme={theme}
+      data-theme={theme === "system" ? undefined : theme}
     >
       {showFallback ? (
         <div className="overflow-x-auto bg-background-default">

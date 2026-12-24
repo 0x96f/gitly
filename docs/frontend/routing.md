@@ -5,8 +5,9 @@ TanStack Router, file-based. Each file in `web/src/routes` calls `createFileRout
 ## Root: `__root.tsx`
 
 - `beforeLoad` calls `getCurrentUserFn()` (a server function) and puts `currentUser` in the route context. Every child route can read `context.currentUser`. On any error it returns `null`.
+- `loader` reads `themeMode` (via `getThemeModeFn` on SSR or `getThemeMode()` in the browser).
 - It renders the HTML shell, the stylesheet, Google Fonts links, and `THEME_INIT_SCRIPT` inline in `<head>` ([styling.md](styling.md)).
-- It wraps the app in `QueryClientProvider` and a `RootAuthContext`. `useCurrentUser()` and `useRootAuth()` (`currentUser`, `refreshUser`) read it. `refreshUser` calls `router.invalidate()`.
+- It wraps the app in `QueryClientProvider`, `ThemeProvider`, and `RootAuthContext`. `useCurrentUser()` and `useRootAuth()` (`currentUser`, `refreshUser`) read auth context. `refreshUser` calls `router.invalidate()`.
 - It renders `Topbar` on every page except `/login`, `/forgot-password`, and `/setup/*`.
 - `RootNotFound` is the global 404.
 - Router defaults (`web/src/router.tsx`): `scrollRestoration: true`, `defaultPreload: 'intent'`, `defaultPreloadStaleTime: 0`.

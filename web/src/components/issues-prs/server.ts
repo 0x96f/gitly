@@ -20,11 +20,6 @@ function getCookie(): string | undefined {
   return getRequestHeader("cookie") ?? undefined;
 }
 
-function getServerTheme(cookie?: string): "light" | "dark" {
-  const mode = getThemeMode(cookie ?? "");
-  return mode === "dark" ? "dark" : "light";
-}
-
 async function fetchCurrentUser(cookie?: string): Promise<User | null> {
   try {
     const res = await api.auth.me({ cookie });
@@ -389,7 +384,7 @@ export const loadPullDetailFn = createServerFn({ method: "GET" })
     if (diff?.patch) {
       const preloaded = await preloadHighlightedPatch({
         patch: diff.patch,
-        theme: getServerTheme(cookie),
+        theme: getThemeMode(cookie),
         diffStyle: "unified",
       });
       prerenderedByFile = preloaded.prerenderedByFile;

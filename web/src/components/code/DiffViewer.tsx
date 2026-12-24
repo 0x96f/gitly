@@ -43,7 +43,7 @@ import {
   parseUnifiedPatch,
   sideToAnnotationSide,
   type DiffCommentSide,
-  type ResolvedTheme,
+  type DiffTheme,
 } from "~/lib/diffs";
 
 export interface InlineCommentAuthor {
@@ -79,7 +79,7 @@ export interface CreateInlineCommentInput {
 
 export interface DiffViewerProps {
   patch: string;
-  theme: ResolvedTheme;
+  theme: DiffTheme;
   initialDiffStyle?: "unified" | "split";
   showFileTree?: boolean;
   prerenderedByFile?: Record<string, string>;
@@ -557,7 +557,7 @@ function InlineThreadCard({
 interface DiffFileCardProps {
   fileDiff: FileDiffMetadata;
   anchorId: string;
-  theme: ResolvedTheme;
+  theme: DiffTheme;
   diffStyle: "unified" | "split";
   wrapLines: boolean;
   collapsed: boolean;
@@ -1008,7 +1008,10 @@ export function DiffViewer({
   }
 
   return (
-    <div className={`space-y-3 ${className}`.trim()} data-theme={theme}>
+    <div
+      className={`space-y-3 ${className}`.trim()}
+      data-theme={theme === "system" ? undefined : theme}
+    >
       {/* Toolbar */}
       <div className="tngl-card flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-3 text-xs">
