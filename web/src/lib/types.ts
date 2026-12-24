@@ -8,6 +8,7 @@ export interface User {
   role: UserRole;
   is_active: boolean;
   must_change_password?: boolean;
+  avatar_url?: string;
   created_at: string;
 }
 

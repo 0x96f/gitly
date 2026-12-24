@@ -220,6 +220,7 @@ function PullsListPage() {
                     >
                       <Avatar
                         username={pull.author.username}
+                        src={pull.author.avatar_url}
                         name={pull.author.display_name}
                         size="xs"
                       />
@@ -286,6 +287,7 @@ function PullsListPage() {
                         >
                           <Avatar
                             username={assignee.username}
+                            src={assignee.avatar_url}
                             name={assignee.display_name}
                             size="sm"
                           />

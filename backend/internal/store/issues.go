@@ -398,28 +398,29 @@ func buildIssueFilterWhere(repoID int64, filter IssueFilter, includeState bool) 
 const issueSelectCols = `
 	i.id, i.repo_id, i.number, i.author_id, i.title, i.body, i.state,
 	i.closed_by_id, i.closed_at, i.created_at, i.updated_at,
-	a.id, a.username, a.display_name, a.role, a.is_active, a.created_at,
-	cb.id, cb.username, cb.display_name, cb.role, cb.is_active, cb.created_at,
+	a.id, a.username, a.display_name, a.role, a.is_active, a.created_at, a.avatar_key,
+	cb.id, cb.username, cb.display_name, cb.role, cb.is_active, cb.created_at, cb.avatar_key,
 	(SELECT COUNT(*) FROM issue_comments ic WHERE ic.issue_id = i.id) AS comments_count`
 
 func scanIssue(sc rowScanner, withRepoNames bool) (Issue, error) {
 	var (
-		iss            Issue
-		closedByID     sql.NullInt64
-		closedAt       sql.NullString
-		authorActive   int
-		cbID           sql.NullInt64
-		cbUsername     sql.NullString
-		cbDisplayName  sql.NullString
-		cbRole         sql.NullString
-		cbActive       sql.NullInt64
-		cbCreatedAt    sql.NullString
+		iss           Issue
+		closedByID    sql.NullInt64
+		closedAt      sql.NullString
+		authorActive  int
+		cbID          sql.NullInt64
+		cbUsername    sql.NullString
+		cbDisplayName sql.NullString
+		cbRole        sql.NullString
+		cbActive      sql.NullInt64
+		cbCreatedAt   sql.NullString
+		cbAvatar      sql.NullString
 	)
 	dest := []any{
 		&iss.ID, &iss.RepoID, &iss.Number, &iss.AuthorID, &iss.Title, &iss.Body, &iss.State,
 		&closedByID, &closedAt, &iss.CreatedAt, &iss.UpdatedAt,
-		&iss.Author.ID, &iss.Author.Username, &iss.Author.DisplayName, &iss.Author.Role, &authorActive, &iss.Author.CreatedAt,
-		&cbID, &cbUsername, &cbDisplayName, &cbRole, &cbActive, &cbCreatedAt,
+		&iss.Author.ID, &iss.Author.Username, &iss.Author.DisplayName, &iss.Author.Role, &authorActive, &iss.Author.CreatedAt, avatarDest(&iss.Author),
+		&cbID, &cbUsername, &cbDisplayName, &cbRole, &cbActive, &cbCreatedAt, &cbAvatar,
 		&iss.CommentsCount,
 	}
 	if withRepoNames {
@@ -440,6 +441,7 @@ func scanIssue(sc rowScanner, withRepoNames bool) (Issue, error) {
 			IsActive:    cbActive.Int64 != 0,
 			CreatedAt:   cbCreatedAt.String,
 		}
+		iss.ClosedBy.setAvatar(cbAvatar)
 	}
 	iss.Labels = []Label{}
 	iss.Assignees = []User{}
@@ -489,7 +491,7 @@ func (s *Store) hydrateIssues(ctx context.Context, issues []Issue) error {
 
 	// Hydrate assignees (strictly public Users)
 	aRows, err := s.db.QueryContext(ctx, `
-		SELECT ia.issue_id, u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		SELECT ia.issue_id, u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM issue_assignees ia
 		JOIN users u ON u.id = ia.user_id
 		WHERE ia.issue_id IN (`+ph+`)
@@ -506,7 +508,7 @@ func (s *Store) hydrateIssues(ctx context.Context, issues []Issue) error {
 			u        User
 			isActive int
 		)
-		if err := aRows.Scan(&issueID, &u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt); err != nil {
+		if err := aRows.Scan(&issueID, &u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt, avatarDest(&u)); err != nil {
 			return fmt.Errorf("scan issue assignee: %w", err)
 		}
 		u.IsActive = intToBool(isActive)
@@ -643,7 +645,7 @@ func (s *Store) GetIssue(ctx context.Context, repoID int64, number int) (*Issue,
 
 	cRows, err := s.db.QueryContext(ctx, `
 		SELECT c.id, c.issue_id, c.author_id, c.body, c.created_at, c.updated_at,
-		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM issue_comments c
 		JOIN users u ON u.id = c.author_id
 		WHERE c.issue_id = ?
@@ -663,7 +665,7 @@ func (s *Store) GetIssue(ctx context.Context, repoID int64, number int) (*Issue,
 		)
 		if err := cRows.Scan(
 			&c.ID, &c.IssueID, &c.AuthorID, &c.Body, &c.CreatedAt, &c.UpdatedAt,
-			&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt,
+			&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt, avatarDest(&c.Author),
 		); err != nil {
 			return nil, nil, fmt.Errorf("scan issue comment: %w", err)
 		}
@@ -840,7 +842,7 @@ func (s *Store) SetIssueAssignees(ctx context.Context, issueID int64, userIDs []
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		SELECT u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM issue_assignees ia
 		JOIN users u ON u.id = ia.user_id
 		WHERE ia.issue_id = ?
@@ -858,7 +860,7 @@ func (s *Store) SetIssueAssignees(ctx context.Context, issueID int64, userIDs []
 			u        User
 			isActive int
 		)
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt, avatarDest(&u)); err != nil {
 			return nil, fmt.Errorf("scan issue assignee: %w", err)
 		}
 		u.IsActive = intToBool(isActive)
@@ -918,14 +920,14 @@ func (s *Store) GetIssueComment(ctx context.Context, commentID int64) (*IssueCom
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT c.id, c.issue_id, c.author_id, c.body, c.created_at, c.updated_at,
-		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM issue_comments c
 		JOIN users u ON u.id = c.author_id
 		WHERE c.id = ?`,
 		commentID,
 	).Scan(
 		&c.ID, &c.IssueID, &c.AuthorID, &c.Body, &c.CreatedAt, &c.UpdatedAt,
-		&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt,
+		&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt, avatarDest(&c.Author),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

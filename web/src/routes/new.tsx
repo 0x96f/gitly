@@ -111,6 +111,7 @@ function NewRepositoryPage() {
                 <div className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border-default bg-background-subtle px-2.5 text-[13px] text-foreground-muted">
                   <Avatar
                     username={currentUser.username}
+                    src={currentUser.avatar_url}
                     name={currentUser.display_name}
                     size="xs"
                   />

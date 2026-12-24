@@ -140,8 +140,9 @@ function UserProfilePage() {
           <div className="flex flex-row items-center gap-3.5 md:flex-col md:items-start">
             <Avatar
               username={user.username}
+              src={user.avatar_url}
               name={user.display_name}
-              size="xl"
+              size="xxl"
             />
             <div className="min-w-0">
               <h1 className="truncate text-base font-semibold tracking-tight text-foreground-default">

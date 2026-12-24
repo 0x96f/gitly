@@ -115,6 +115,7 @@ Status codes used by `resolveRepo`: 404 not found or not readable, 401 `authenti
 | `forgotLimiter` | `POST /auth/forgot-password` | 10 per 15 minutes |
 | `tokenLimiter` | `POST /user/tokens` | 30 per minute |
 | `attachmentLimiter` | `POST /repos/{owner}/{repo}/attachments` | 60 per minute |
+| `avatarLimiter` | `PUT /user/avatar` and `DELETE /user/avatar` | 20 per minute |
 | `twoFactorLimiter` | `POST /auth/2fa/verify` and `POST /auth/2fa/email` | 30 per 5 minutes |
 | `twoFactorSettingsLimiter` | Every `POST /user/2fa/*` route | 30 per 5 minutes |
 
@@ -124,7 +125,28 @@ Over the limit: 429 `too many requests, please try again later`. Basic auth on G
 
 - `ServeHTTP` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: same-origin` on every response.
 - Raw file and attachment responses add `Content-Security-Policy: sandbox` and their own content-type rules ([api.md](api.md#git-browsing), [issues-and-pulls.md](issues-and-pulls.md#attachments-apiattachmentsgo)).
+- Avatar responses add `Content-Security-Policy: default-src 'none'; sandbox` ([Avatars](#avatars)).
 - No CORS headers are set. The web app talks to the API through its own origin and proxy.
+
+## Avatars
+
+Code is in `api/avatars.go`. `PUT /user/avatar` and `DELETE /user/avatar` go through the usual CSRF check and the PAT `repo:write` check in `serveAPI`.
+
+Upload rules:
+
+- The request body is capped at 1 MiB plus 64 KiB for multipart overhead. The file itself must be at most 1 MiB, else 413 `avatar exceeds 1MB limit`.
+- Only PNG and JPEG are accepted. GIF, WebP, SVG, and everything else get 400.
+- Three checks must agree. The filename extension must be `.png`, `.jpg`, or `.jpeg`. `http.DetectContentType` must report the matching type. `image.DecodeConfig` must parse the header as that format.
+- Width and height must be at most 4096 pixels.
+- The storage key is `avatar-<uuid>.png` or `avatar-<uuid>.jpg`. The server picks it, so the user's filename never reaches storage.
+- The new object is stored first, then `users.avatar_key` is updated. If the update fails, the new object is deleted. If it succeeds, the old object is deleted. A failed delete of the old object is logged and does not fail the request.
+
+Avatars share object storage with attachments. `GET /avatars/{key}` must not become a way to read attachment objects, such as files from private repos. So it serves a key only when both checks pass:
+
+1. The key matches `^avatar-[0-9a-f-]{36}\.(png|jpg)$`. Attachment keys are bare UUIDs and never match.
+2. `store.UserAvatarExists` finds a user whose `avatar_key` is that key.
+
+Anything else gets 404 before storage is opened. The response sets `Content-Type` from the key's extension, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: default-src 'none'; sandbox`. Avatars are public, like user profiles.
 
 ## Names and input validation (`auth/validate.go`)
 
@@ -141,6 +163,8 @@ Over the limit: 429 `too many requests, please try again later`. Basic auth on G
 | JSON request body | 1 MiB | `decodeJSON`, `decodeOptionalJSON`. Exceeding it gives 413 `request body too large`. |
 | Upload request body | 12 MiB | `http.MaxBytesReader` in `handleUploadAttachment` |
 | Attachment file | 10 MiB | Checked after reading. 413 `file exceeds 10MB limit`. |
+| Avatar request body | 1 MiB + 64 KiB | `http.MaxBytesReader` in `handleUploadAvatar` |
+| Avatar file | 1 MiB | Checked after reading. 413 `avatar exceeds 1MB limit`. |
 | Blob via `/blob` | 1 MiB of content | `defaultMaxBlobBytes` in the Git engine. Larger files return `truncated: true`. |
 
 Git Smart HTTP request bodies have no size limit in this code.

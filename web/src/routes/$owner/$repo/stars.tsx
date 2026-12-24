@@ -42,6 +42,7 @@ function RepoStarsPage() {
             >
               <Avatar
                 username={user.username}
+                src={user.avatar_url}
                 name={user.display_name || user.username}
                 size="lg"
               />

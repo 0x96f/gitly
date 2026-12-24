@@ -175,6 +175,7 @@ function IssuesListPage() {
                   >
                     <Avatar
                       username={issue.author.username}
+                      src={issue.author.avatar_url}
                       name={issue.author.display_name}
                       size="xs"
                     />
@@ -219,6 +220,7 @@ function IssuesListPage() {
                       >
                         <Avatar
                           username={assignee.username}
+                          src={assignee.avatar_url}
                           name={assignee.display_name}
                           size="sm"
                         />

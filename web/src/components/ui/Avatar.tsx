@@ -1,4 +1,6 @@
-export type AvatarSize = "xs" | "sm" | "md" | "lg" | "xl";
+import { useEffect, useState } from "react";
+
+export type AvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "xxl";
 
 const SIZE_CLASSES: Record<AvatarSize, string> = {
   xs: "size-4 text-[9px]",
@@ -6,6 +8,7 @@ const SIZE_CLASSES: Record<AvatarSize, string> = {
   md: "size-6 text-[11px]",
   lg: "size-8 text-xs",
   xl: "size-12 text-base",
+  xxl: "size-24 text-xl",
 };
 
 const AVATAR_PALETTES = [
@@ -42,6 +45,8 @@ export interface AvatarProps {
   name?: string;
   size?: AvatarSize;
   className?: string;
+  /** Image URL. Falls back to initials if unset or it fails to load. */
+  src?: string;
   title?: string;
 }
 
@@ -51,7 +56,12 @@ export function Avatar({
   size = "md",
   className = "",
   title,
+  src,
 }: AvatarProps) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
   const seed = (username || name || "gitly").toLowerCase();
   const palette = AVATAR_PALETTES[hashString(seed) % AVATAR_PALETTES.length];
   const initials = computeInitials(name, username);
@@ -71,7 +81,16 @@ export function Avatar({
         .filter(Boolean)
         .join(" ")}
     >
-      {initials}
+      {src && !failed ? (
+        <img
+          src={src}
+          alt={label}
+          onError={() => setFailed(true)}
+          className="size-full rounded-full object-cover"
+        />
+      ) : (
+        initials
+      )}
     </span>
   );
 }

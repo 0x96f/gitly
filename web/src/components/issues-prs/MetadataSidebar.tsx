@@ -485,6 +485,7 @@ export function MetadataSidebar({
                 >
                   <Avatar
                     username={user.username}
+                    src={user.avatar_url}
                     name={user.display_name}
                     size="sm"
                   />
@@ -576,6 +577,7 @@ export function MetadataSidebar({
                       </span>
                       <Avatar
                         username={user.username}
+                        src={user.avatar_url}
                         name={user.display_name}
                         size="xs"
                       />
@@ -652,6 +654,7 @@ export function MetadataSidebar({
                     >
                       <Avatar
                         username={user.username}
+                        src={user.avatar_url}
                         name={user.display_name}
                         size="sm"
                       />
@@ -719,6 +722,7 @@ export function MetadataSidebar({
                         </span>
                         <Avatar
                           username={user.username}
+                          src={user.avatar_url}
                           name={user.display_name}
                           size="xs"
                         />

@@ -6,7 +6,7 @@ Each folder under `web/src/components` has an `index.ts` barrel. Import from the
 
 | Component | What it does |
 | --- | --- |
-| `Avatar` | Initials avatar with a color picked by hashing `username`. Sizes `xs` to `xl`. No image support. |
+| `Avatar` | Initials avatar with a color picked by hashing `username`. Sizes `xs` to `xl`. The optional `src` prop (usually `user.avatar_url`) shows an image instead. If `src` is unset or fails to load, it shows the initials. Pass `src` wherever you have a `User` object. |
 | `Badge`, `LabelChip` | `Badge` variants: `default`, `open`, `closed`, `merged`, `info`, `warning`, `danger`. `LabelChip` takes `name`, `color`, optional `onClick` and `onRemove`. |
 | `Button`, `buttonVariants` | Variants `default`, `primary`, `emphasis`, `ghost`, `danger`, `success`. Sizes `xs`, `sm`, `md`. `asChild` copies the classes onto a child element. Use `buttonVariants(...)` to style a `Link`. |
 | `Dropdown`, `DropdownItem`, `DropdownLabel`, `DropdownSeparator` | Click-to-open menu. `trigger` can be a node or `(open) => node`. Closes on outside click and Escape. |

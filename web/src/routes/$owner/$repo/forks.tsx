@@ -43,6 +43,7 @@ function RepoForksPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <Avatar
                     username={fork.owner.username}
+                    src={fork.owner.avatar_url}
                     name={fork.owner.display_name || fork.owner.username}
                     size="sm"
                   />

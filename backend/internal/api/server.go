@@ -48,6 +48,7 @@ type Server struct {
 	setupLimiter      *auth.RateLimiter
 	tokenLimiter      *auth.RateLimiter
 	attachmentLimiter *auth.RateLimiter
+	avatarLimiter     *auth.RateLimiter
 	forgotLimiter     *auth.RateLimiter
 
 	// twoFactorLimiter guards the second sign-in step. twoFactorSettingsLimiter
@@ -112,6 +113,7 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 		setupLimiter:      auth.NewRateLimiter(30, 5*time.Minute),
 		tokenLimiter:      auth.NewRateLimiter(30, time.Minute),
 		attachmentLimiter: auth.NewRateLimiter(60, time.Minute),
+		avatarLimiter:     auth.NewRateLimiter(20, time.Minute),
 		forgotLimiter:     auth.NewRateLimiter(10, 15*time.Minute),
 		mailer:            mail.Disabled(),
 
@@ -225,6 +227,9 @@ func (s *Server) registerRoutes() {
 
 	// User settings & profiles
 	s.mux.HandleFunc("PATCH /api/v1/user/profile", s.handleUpdateProfile)
+	s.mux.HandleFunc("PUT /api/v1/user/avatar", s.rateLimit(s.avatarLimiter, s.handleUploadAvatar))
+	s.mux.HandleFunc("DELETE /api/v1/user/avatar", s.rateLimit(s.avatarLimiter, s.handleDeleteAvatar))
+	s.mux.HandleFunc("GET /api/v1/avatars/{key}", s.handleGetAvatar)
 	s.mux.HandleFunc("GET /api/v1/user/dashboard", s.handleUserDashboard)
 	s.mux.HandleFunc("GET /api/v1/user/ssh-keys", s.handleListSSHKeys)
 	s.mux.HandleFunc("POST /api/v1/user/ssh-keys", s.handleCreateSSHKey)

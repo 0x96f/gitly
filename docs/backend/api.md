@@ -74,6 +74,8 @@ All of these need a session cookie. A personal access token gets 403 `two-factor
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
 | PATCH | `/user/profile` | login | Body `{display_name}`. `{"user"}`. |
+| PUT | `/user/avatar` | login, rate limited | `multipart/form-data` with a `file` field. PNG or JPEG only, at most 1 MiB and 4096x4096 pixels. 200 `{"user"}` with the new `avatar_url`. 413 when the file is too large. 400 for any other rejected file. The old avatar object is deleted. See [security.md](security.md#avatars). |
+| DELETE | `/user/avatar` | login, rate limited | Clears the avatar and deletes its object. 200 `{"user"}` without `avatar_url`. Also 200 when there is no avatar. |
 | GET | `/user/dashboard` | login | `{repos, starred, recent_issues, recent_prs}`. See [issues-and-pulls.md](issues-and-pulls.md#dashboard). |
 | GET | `/user/ssh-keys` | login | `{"keys": [...]}`. `public_key` is blanked in responses. |
 | POST | `/user/ssh-keys` | login | Body `{title, public_key}`. 201 `{"key"}`. 409 if the fingerprint exists. |
@@ -82,7 +84,8 @@ All of these need a session cookie. A personal access token gets 403 `two-factor
 | POST | `/user/tokens` | login, rate limited | Body `{name, scopes: ["repo:read"|"repo:write"], expires_in_days?}`. 201 `{token, plaintext_token}`. The plaintext is shown only here. |
 | DELETE | `/user/tokens/{id}` | login | Only your own tokens. |
 | GET | `/users/search?q=` | login | Up to 20 active users, matching username or display name. Public fields only. |
-| GET | `/users/{username}` | public | `{user, repos}`. `repos` is the user's public repos. When you view your own profile it also includes your private repos. The user object includes `email` only for yourself or when the viewer is an admin. |
+| GET | `/avatars/{key}` | public | Streams an avatar image. 404 unless `key` looks like `avatar-<uuid>.png` or `.jpg` and a user has that avatar. Cached for a year as `immutable`, because each upload gets a new key. |
+| GET | `/users/{username}` | public | `{user, repos}`. `repos` is the user's public repos. When you view your own profile it also includes your private repos. A user object has `avatar_url` (`/api/v1/avatars/<key>`) only when the user has an avatar. The user object includes `email` only for yourself or when the viewer is an admin. |
 
 ## Repositories, collaborators, stars, forks
 

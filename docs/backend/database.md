@@ -29,13 +29,13 @@ Rules for new migrations:
 
 ## Schema overview
 
-Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. `003_pr_approvals.sql` adds the PR approval settings. `004_two_factor.sql` adds the two-factor tables. Timestamps are `TEXT` (see conventions below).
+Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. `003_pr_approvals.sql` adds the PR approval settings. `004_two_factor.sql` adds the two-factor tables. `005_user_avatars.sql` adds `users.avatar_key`. Timestamps are `TEXT` (see conventions below).
 
 **Accounts and credentials**
 
 | Table | Purpose | Notes |
 | --- | --- | --- |
-| `users` | Accounts | `username` and `email` are `UNIQUE COLLATE NOCASE`. `role` is `CHECK` in (`admin`, `user`). `password_hash` is nullable (invited users have none until setup). `is_active`, `must_change_password` are 0/1 ints. |
+| `users` | Accounts | `username` and `email` are `UNIQUE COLLATE NOCASE`. `role` is `CHECK` in (`admin`, `user`). `password_hash` is nullable (invited users have none until setup). `is_active`, `must_change_password` are 0/1 ints. `avatar_key` is the storage key of the user's avatar, or NULL for none. It is `json:"-"`; the API exposes `avatar_url` instead. |
 | `invite_tokens` | One-time invite and password reset links | `kind` is `CHECK` in (`invite`, `reset`). Stores `token_hash` only. Opening a link sets `claimed_at`, `claim_hash` (hash of the setup ticket, unique when set), and `claim_expires_at`. `used_at` is set when the password is saved, or when a newer link revokes this one. Cascade on user delete. See [security.md](security.md#invite-setup-and-reset). |
 | `sessions` | Web sessions | Stores `token_hash` only. `expires_at`, `last_seen_at`. Cascade on user delete. |
 | `ssh_keys` | User SSH public keys | `fingerprint` is globally `UNIQUE` (the same key cannot be on two accounts). |

@@ -24,6 +24,17 @@ type User struct {
 	MustChangePassword bool   `json:"must_change_password,omitempty"`
 	CreatedAt          string `json:"created_at"`
 	UpdatedAt          string `json:"-"`
+	AvatarKey          string `json:"-"`
+	AvatarURL          string `json:"avatar_url,omitempty"`
+}
+
+// setAvatar sets AvatarKey and AvatarURL together from a nullable column.
+func (u *User) setAvatar(key sql.NullString) {
+	u.AvatarKey, u.AvatarURL = "", ""
+	if key.Valid && key.String != "" {
+		u.AvatarKey = key.String
+		u.AvatarURL = "/api/v1/avatars/" + key.String
+	}
 }
 
 // Public returns a sanitized copy of u with all private fields cleared.
@@ -32,6 +43,23 @@ func (u User) Public() User {
 	u.PasswordHash = ""
 	u.MustChangePassword = false
 	return u
+}
+
+// avatarScanner scans a nullable avatar_key column into a User, setting
+// AvatarKey and AvatarURL together. It lets hand-written selects add the
+// column without extra variables.
+type avatarScanner struct{ u *User }
+
+func avatarDest(u *User) avatarScanner { return avatarScanner{u: u} }
+
+// Scan implements sql.Scanner.
+func (a avatarScanner) Scan(src any) error {
+	var key sql.NullString
+	if err := key.Scan(src); err != nil {
+		return err
+	}
+	a.u.setAvatar(key)
+	return nil
 }
 
 // InviteToken represents a one-time link token for an invite or a password reset.
@@ -91,6 +119,7 @@ func scanUser(sc rowScanner, includePrivate bool) (User, error) {
 		passwordHash sql.NullString
 		isActive     int
 		mustChange   int
+		avatarKey    sql.NullString
 	)
 	if err := sc.Scan(
 		&u.ID,
@@ -103,9 +132,11 @@ func scanUser(sc rowScanner, includePrivate bool) (User, error) {
 		&mustChange,
 		&u.CreatedAt,
 		&u.UpdatedAt,
+		&avatarKey,
 	); err != nil {
 		return User{}, err
 	}
+	u.setAvatar(avatarKey)
 	u.IsActive = intToBool(isActive)
 	if includePrivate {
 		u.Email = email
@@ -117,7 +148,7 @@ func scanUser(sc rowScanner, includePrivate bool) (User, error) {
 	return u, nil
 }
 
-const userSelectCols = `id, username, email, display_name, password_hash, role, is_active, must_change_password, created_at, updated_at`
+const userSelectCols = `id, username, email, display_name, password_hash, role, is_active, must_change_password, created_at, updated_at, avatar_key`
 
 // CreateUser creates a new user account.
 func (s *Store) CreateUser(
@@ -741,7 +772,7 @@ func (s *Store) GetSessionUser(ctx context.Context, tokenHash string) (*User, er
 	now := nowUTC()
 	var sessionID int64
 	row := s.db.QueryRowContext(ctx, `
-		SELECT s.id, u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at
+		SELECT s.id, u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at, u.avatar_key
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ?
@@ -756,10 +787,11 @@ func (s *Store) GetSessionUser(ctx context.Context, tokenHash string) (*User, er
 		passwordHash sql.NullString
 		isActive     int
 		mustChange   int
+		avatarKey    sql.NullString
 	)
 	err := row.Scan(
 		&sessionID,
-		&u.ID, &u.Username, &email, &u.DisplayName, &passwordHash, &u.Role, &isActive, &mustChange, &u.CreatedAt, &u.UpdatedAt,
+		&u.ID, &u.Username, &email, &u.DisplayName, &passwordHash, &u.Role, &isActive, &mustChange, &u.CreatedAt, &u.UpdatedAt, &avatarKey,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -767,6 +799,7 @@ func (s *Store) GetSessionUser(ctx context.Context, tokenHash string) (*User, er
 	if err != nil {
 		return nil, fmt.Errorf("get session user: %w", err)
 	}
+	u.setAvatar(avatarKey)
 	u.IsActive = intToBool(isActive)
 	u.Email = email
 	u.MustChangePassword = intToBool(mustChange)
@@ -898,9 +931,10 @@ func (s *Store) GetUserBySSHFingerprint(ctx context.Context, fingerprint string)
 		passwordHash sql.NullString
 		isActive     int
 		mustChange   int
+		avatarKey    sql.NullString
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT k.id, u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at
+		SELECT k.id, u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at, u.avatar_key
 		FROM ssh_keys k
 		JOIN users u ON u.id = k.user_id
 		WHERE k.fingerprint = ?
@@ -908,7 +942,7 @@ func (s *Store) GetUserBySSHFingerprint(ctx context.Context, fingerprint string)
 		fingerprint,
 	).Scan(
 		&keyID,
-		&u.ID, &u.Username, &email, &u.DisplayName, &passwordHash, &u.Role, &isActive, &mustChange, &u.CreatedAt, &u.UpdatedAt,
+		&u.ID, &u.Username, &email, &u.DisplayName, &passwordHash, &u.Role, &isActive, &mustChange, &u.CreatedAt, &u.UpdatedAt, &avatarKey,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -916,6 +950,7 @@ func (s *Store) GetUserBySSHFingerprint(ctx context.Context, fingerprint string)
 	if err != nil {
 		return nil, fmt.Errorf("get user by ssh fingerprint: %w", err)
 	}
+	u.setAvatar(avatarKey)
 	u.IsActive = intToBool(isActive)
 	u.Email = email
 	u.MustChangePassword = intToBool(mustChange)
@@ -1086,13 +1121,14 @@ func (s *Store) AuthenticatePAT(ctx context.Context, username, tokenHash string)
 		passwordHash sql.NullString
 		isActive     int
 		mustChange   int
+		avatarKey    sql.NullString
 		err          error
 	)
 
 	if username != "" {
 		err = s.db.QueryRowContext(ctx, `
 			SELECT p.id, p.scopes,
-			       u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at
+			       u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at, u.avatar_key
 			FROM personal_access_tokens p
 			JOIN users u ON u.id = p.user_id
 			WHERE p.token_hash = ?
@@ -1102,12 +1138,12 @@ func (s *Store) AuthenticatePAT(ctx context.Context, username, tokenHash string)
 			tokenHash, username, now,
 		).Scan(
 			&tokenID, &rawScopes,
-			&u.ID, &u.Username, &email, &u.DisplayName, &passwordHash, &u.Role, &isActive, &mustChange, &u.CreatedAt, &u.UpdatedAt,
+			&u.ID, &u.Username, &email, &u.DisplayName, &passwordHash, &u.Role, &isActive, &mustChange, &u.CreatedAt, &u.UpdatedAt, &avatarKey,
 		)
 	} else {
 		err = s.db.QueryRowContext(ctx, `
 			SELECT p.id, p.scopes,
-			       u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at
+			       u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at, u.avatar_key
 			FROM personal_access_tokens p
 			JOIN users u ON u.id = p.user_id
 			WHERE p.token_hash = ?
@@ -1116,7 +1152,7 @@ func (s *Store) AuthenticatePAT(ctx context.Context, username, tokenHash string)
 			tokenHash, now,
 		).Scan(
 			&tokenID, &rawScopes,
-			&u.ID, &u.Username, &email, &u.DisplayName, &passwordHash, &u.Role, &isActive, &mustChange, &u.CreatedAt, &u.UpdatedAt,
+			&u.ID, &u.Username, &email, &u.DisplayName, &passwordHash, &u.Role, &isActive, &mustChange, &u.CreatedAt, &u.UpdatedAt, &avatarKey,
 		)
 	}
 
@@ -1127,6 +1163,7 @@ func (s *Store) AuthenticatePAT(ctx context.Context, username, tokenHash string)
 		return nil, nil, fmt.Errorf("authenticate pat: %w", err)
 	}
 
+	u.setAvatar(avatarKey)
 	u.IsActive = intToBool(isActive)
 	u.Email = email
 	u.MustChangePassword = intToBool(mustChange)
@@ -1139,4 +1176,50 @@ func (s *Store) AuthenticatePAT(ctx context.Context, username, tokenHash string)
 	}
 
 	return &u, decodeScopes(rawScopes), nil
+}
+
+// SetUserAvatarKey sets a user's avatar key in one transaction and returns
+// the previous key ("" if none). An empty newKey clears the avatar.
+func (s *Store) SetUserAvatarKey(ctx context.Context, userID int64, newKey string) (oldKey string, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin set avatar key: %w", err)
+	}
+	defer tx.Rollback()
+
+	var old sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT avatar_key FROM users WHERE id = ?`, userID).Scan(&old)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read avatar key: %w", err)
+	}
+	var val any
+	if newKey != "" {
+		val = newKey
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE users SET avatar_key = ?, updated_at = ? WHERE id = ?`,
+		val, nowUTC(), userID,
+	); err != nil {
+		return "", fmt.Errorf("update avatar key: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit set avatar key: %w", err)
+	}
+	return old.String, nil
+}
+
+// UserAvatarExists reports whether any user currently uses the avatar key.
+func (s *Store) UserAvatarExists(ctx context.Context, key string) (bool, error) {
+	if key == "" {
+		return false, nil
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM users WHERE avatar_key = ?)`, key).Scan(&n); err != nil {
+		return false, fmt.Errorf("check avatar key: %w", err)
+	}
+	return n == 1, nil
 }

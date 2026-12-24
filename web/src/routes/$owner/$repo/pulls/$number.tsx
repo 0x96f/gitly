@@ -709,6 +709,7 @@ function PullDetailPage() {
                 >
                   <Avatar
                     username={pull.author.username}
+                    src={pull.author.avatar_url}
                     name={pull.author.display_name}
                     size="xs"
                   />
@@ -845,6 +846,7 @@ function PullDetailPage() {
                         >
                           <Avatar
                             username={review.author.username}
+                            src={review.author.avatar_url}
                             name={review.author.display_name}
                             size="sm"
                           />
@@ -938,6 +940,7 @@ function PullDetailPage() {
                   <div className="flex items-center gap-2 text-xs font-semibold text-foreground-default">
                     <Avatar
                       username={currentUser.username}
+                      src={currentUser.avatar_url}
                       name={currentUser.display_name}
                       size="xs"
                     />

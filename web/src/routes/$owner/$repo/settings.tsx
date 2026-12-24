@@ -776,6 +776,7 @@ function RepoSettingsPage() {
                     >
                       <Avatar
                         username={user.username}
+                        src={user.avatar_url}
                         name={user.display_name || user.username}
                         size="sm"
                       />
@@ -842,6 +843,7 @@ function RepoSettingsPage() {
                   <div className="flex min-w-0 items-center gap-2.5">
                     <Avatar
                       username={collab.user.username}
+                      src={collab.user.avatar_url}
                       name={collab.user.display_name || collab.user.username}
                       size="md"
                     />

@@ -394,6 +394,7 @@ export function Topbar({ user, currentPath, onLogout }: TopbarProps) {
                     >
                       <Avatar
                         username={user.username}
+                        src={user.avatar_url}
                         name={user.display_name}
                         size="md"
                       />

@@ -120,6 +120,7 @@ export function CommentCard({
           >
             <Avatar
               username={author.username}
+              src={author.avatar_url}
               name={author.display_name}
               size="sm"
             />

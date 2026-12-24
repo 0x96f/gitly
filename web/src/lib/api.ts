@@ -355,6 +355,17 @@ export const api = {
         jsonRequest("PATCH", body),
       );
     },
+    uploadAvatar(file: File) {
+      const formData = new FormData();
+      formData.append("file", file);
+      return apiFetch<{ user: User }>("/user/avatar", {
+        method: "PUT",
+        body: formData,
+      });
+    },
+    deleteAvatar() {
+      return apiFetch<{ user: User }>("/user/avatar", jsonRequest("DELETE"));
+    },
     dashboard(opts?: ApiRequestOptions) {
       return apiFetch<UserDashboardResponse>("/user/dashboard", opts);
     },

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import {
   AlertCircle,
@@ -82,6 +82,17 @@ function SettingsPage() {
     message: string;
   } | null>(null);
 
+  // Avatar state
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState<"upload" | "remove" | null>(
+    null,
+  );
+  const [avatarStatus, setAvatarStatus] = useState<{
+    type: "ok" | "error";
+    message: string;
+  } | null>(null);
+
   // Password state
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -149,6 +160,67 @@ function SettingsPage() {
       });
     } finally {
       setProfileSaving(false);
+    }
+  };
+
+  const handleAvatarPick = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    setAvatarStatus(null);
+    if (
+      file &&
+      ((file.type !== "image/png" && file.type !== "image/jpeg") ||
+        file.size > 1024 * 1024)
+    ) {
+      setAvatarFile(null);
+      event.target.value = "";
+      setAvatarStatus({
+        type: "error",
+        message: "Avatar must be a PNG or JPEG under 1 MB",
+      });
+      return;
+    }
+    setAvatarFile(file);
+  };
+
+  const handleAvatarUpload = async () => {
+    if (!avatarFile || avatarBusy) return;
+    setAvatarBusy("upload");
+    setAvatarStatus(null);
+    try {
+      await api.user.uploadAvatar(avatarFile);
+      await router.invalidate();
+      setAvatarFile(null);
+      if (avatarInputRef.current) avatarInputRef.current.value = "";
+      setAvatarStatus({ type: "ok", message: "Avatar updated." });
+    } catch (err) {
+      setAvatarStatus({
+        type: "error",
+        message:
+          err instanceof ApiError ? err.message : "Failed to upload avatar.",
+      });
+    } finally {
+      setAvatarBusy(null);
+    }
+  };
+
+  const handleAvatarRemove = async () => {
+    if (avatarBusy) return;
+    setAvatarBusy("remove");
+    setAvatarStatus(null);
+    try {
+      await api.user.deleteAvatar();
+      await router.invalidate();
+      setAvatarFile(null);
+      if (avatarInputRef.current) avatarInputRef.current.value = "";
+      setAvatarStatus({ type: "ok", message: "Avatar removed." });
+    } catch (err) {
+      setAvatarStatus({
+        type: "error",
+        message:
+          err instanceof ApiError ? err.message : "Failed to remove avatar.",
+      });
+    } finally {
+      setAvatarBusy(null);
     }
   };
 
@@ -331,6 +403,7 @@ function SettingsPage() {
       <div className="mb-5 flex items-center gap-3">
         <Avatar
           username={currentUser.username}
+          src={currentUser.avatar_url}
           name={currentUser.display_name}
           size="lg"
         />
@@ -455,6 +528,76 @@ function SettingsPage() {
                   </Button>
                 </div>
               </form>
+            </section>
+
+            <section className="p-5 sm:p-6">
+              <h2 className="text-sm font-semibold text-foreground-default">
+                Avatar
+              </h2>
+              <p className="mt-0.5 text-xs text-foreground-muted">
+                Upload a PNG or JPEG image under 1 MB.
+              </p>
+
+              <div className="mt-4 max-w-md space-y-3.5">
+                {avatarStatus ? (
+                  <div
+                    role="status"
+                    className={[
+                      "flex items-center gap-2 rounded-md border px-3 py-2 text-xs",
+                      avatarStatus.type === "ok"
+                        ? "border-foreground-success/25 bg-background-success-subtle text-foreground-success"
+                        : "border-foreground-danger/25 bg-background-danger-subtle text-foreground-danger",
+                    ].join(" ")}
+                  >
+                    {avatarStatus.type === "ok" ? (
+                      <CheckCircle2 className="size-3.5 shrink-0" />
+                    ) : (
+                      <AlertCircle className="size-3.5 shrink-0" />
+                    )}
+                    <span>{avatarStatus.message}</span>
+                  </div>
+                ) : null}
+
+                <div className="flex items-center gap-4">
+                  <Avatar
+                    username={currentUser.username}
+                    src={currentUser.avatar_url}
+                    name={currentUser.display_name}
+                    size="xl"
+                  />
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg"
+                    aria-label="Avatar image"
+                    onChange={handleAvatarPick}
+                    disabled={avatarBusy !== null}
+                    className="min-w-0 text-xs text-foreground-muted"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="md"
+                    onClick={handleAvatarUpload}
+                    disabled={!avatarFile || avatarBusy !== null}
+                  >
+                    {avatarBusy === "upload" ? "Uploading…" : "Upload"}
+                  </Button>
+                  {currentUser.avatar_url ? (
+                    <Button
+                      type="button"
+                      size="md"
+                      onClick={handleAvatarRemove}
+                      disabled={avatarBusy !== null}
+                    >
+                      {avatarBusy === "remove" ? "Removing…" : "Remove"}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
             </section>
 
             <section className="p-5 sm:p-6">

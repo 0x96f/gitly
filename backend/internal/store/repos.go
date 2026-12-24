@@ -88,7 +88,7 @@ func repoSelectPrefix(viewerID *int64) (string, []any) {
 			r.default_branch, r.forked_from_id, r.stars_count, r.forks_count,
 			r.created_at, r.updated_at,
 			r.require_approvals, r.required_approval_pct, r.allow_author_review, r.record_approval_bypass,
-			o.id, o.username, o.display_name, o.role, o.is_active, o.created_at,
+			o.id, o.username, o.display_name, o.role, o.is_active, o.created_at, o.avatar_key,
 			(SELECT COUNT(*) FROM issues i WHERE i.repo_id = r.id AND i.state = 'open') AS open_issues_count,
 			(SELECT COUNT(*) FROM pull_requests pr WHERE pr.repo_id = r.id AND pr.state = 'open') AS open_prs_count,
 			CASE WHEN ? IS NOT NULL AND EXISTS(
@@ -146,7 +146,7 @@ func scanRepo(sc rowScanner) (Repo, error) {
 		&r.DefaultBranch, &forkedFromID, &r.StarsCount, &r.ForksCount,
 		&r.CreatedAt, &r.UpdatedAt,
 		&reqApprovals, &r.RequiredApprovalPct, &allowAuthor, &recordBypass,
-		&r.Owner.ID, &r.Owner.Username, &r.Owner.DisplayName, &r.Owner.Role, &ownerIsActive, &r.Owner.CreatedAt,
+		&r.Owner.ID, &r.Owner.Username, &r.Owner.DisplayName, &r.Owner.Role, &ownerIsActive, &r.Owner.CreatedAt, avatarDest(&r.Owner),
 		&r.OpenIssuesCount, &r.OpenPRsCount,
 		&viewerStarred, &viewerWatching, &viewerIsOwner, &viewerCanWrite,
 		&forkOriginID, &forkOriginOwner, &forkOriginName,
@@ -631,7 +631,7 @@ func (s *Store) TouchRepoUpdatedAt(ctx context.Context, repoID int64) error {
 func (s *Store) ListCollaborators(ctx context.Context, repoID int64) ([]Collaborator, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT rc.repo_id, rc.user_id, rc.permission, rc.created_at,
-		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM repo_collaborators rc
 		JOIN users u ON u.id = rc.user_id
 		WHERE rc.repo_id = ?
@@ -651,7 +651,7 @@ func (s *Store) ListCollaborators(ctx context.Context, repoID int64) ([]Collabor
 		)
 		if err := rows.Scan(
 			&c.RepoID, &c.UserID, &c.Permission, &c.CreatedAt,
-			&c.User.ID, &c.User.Username, &c.User.DisplayName, &c.User.Role, &isActive, &c.User.CreatedAt,
+			&c.User.ID, &c.User.Username, &c.User.DisplayName, &c.User.Role, &isActive, &c.User.CreatedAt, avatarDest(&c.User),
 		); err != nil {
 			return nil, fmt.Errorf("scan collaborator: %w", err)
 		}
@@ -702,14 +702,14 @@ func (s *Store) UpsertCollaborator(ctx context.Context, repoID, userID int64, pe
 	)
 	err = s.db.QueryRowContext(ctx, `
 		SELECT rc.repo_id, rc.user_id, rc.permission, rc.created_at,
-		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM repo_collaborators rc
 		JOIN users u ON u.id = rc.user_id
 		WHERE rc.repo_id = ? AND rc.user_id = ?`,
 		repoID, userID,
 	).Scan(
 		&c.RepoID, &c.UserID, &c.Permission, &c.CreatedAt,
-		&c.User.ID, &c.User.Username, &c.User.DisplayName, &c.User.Role, &isActive, &c.User.CreatedAt,
+		&c.User.ID, &c.User.Username, &c.User.DisplayName, &c.User.Role, &isActive, &c.User.CreatedAt, avatarDest(&c.User),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("load upserted collaborator: %w", err)
@@ -827,7 +827,7 @@ func (s *Store) UnstarRepo(ctx context.Context, userID, repoID int64) (int, erro
 // ListStargazers returns public User records for everyone who starred repoID.
 func (s *Store) ListStargazers(ctx context.Context, repoID int64) ([]User, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		SELECT u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM stars st
 		JOIN users u ON u.id = st.user_id
 		WHERE st.repo_id = ?
@@ -845,7 +845,7 @@ func (s *Store) ListStargazers(ctx context.Context, repoID int64) ([]User, error
 			u        User
 			isActive int
 		)
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt, avatarDest(&u)); err != nil {
 			return nil, fmt.Errorf("scan stargazer: %w", err)
 		}
 		u.IsActive = intToBool(isActive)

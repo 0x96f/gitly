@@ -226,6 +226,7 @@ export function RepoFrame({
                   >
                     <Avatar
                       username={owner}
+                      src={repo.owner.avatar_url}
                       name={repo.owner.display_name || owner}
                       size="md"
                     />

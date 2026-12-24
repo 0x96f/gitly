@@ -427,6 +427,7 @@ function AdminUsersPage() {
                         <div className="flex items-center gap-2.5">
                           <Avatar
                             username={user.username}
+                            src={user.avatar_url}
                             name={user.display_name}
                             size="md"
                           />

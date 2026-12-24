@@ -41,7 +41,7 @@ Calls `api.auth.logout`, runs `onLogout` from the root route (`queryClient.clear
 
 Signed-in only. The tab is in `?tab=`.
 
-- `profile`: display name (`api.user.updateProfile`) and change password (`api.auth.changePassword`, with current and new password).
+- `profile`: avatar (`api.user.uploadAvatar` and `deleteAvatar`), display name (`api.user.updateProfile`) and change password (`api.auth.changePassword`, with current and new password). The avatar section checks the file in the browser first (PNG or JPEG, at most 1 MiB). Upload and Remove call `router.invalidate()` so the Topbar and other avatars refresh. Remove only shows when `avatar_url` is set.
 - `ssh-keys`: add (title and public key) and delete keys.
 - `tokens`: create personal access tokens with scopes `repo:read` and `repo:write` and an optional expiry in days, and delete them. The token string is returned once, in `plaintext_token`.
 

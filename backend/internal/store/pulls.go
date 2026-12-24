@@ -120,10 +120,10 @@ const prSelectCols = `
 	pr.base_branch, pr.head_repo_id, hro.username, hr.name, pr.head_branch,
 	pr.base_sha, pr.head_sha, pr.merge_commit_sha, pr.merge_strategy,
 	pr.merged_by_id, pr.merged_at, pr.closed_at, pr.created_at, pr.updated_at,
-	a.id, a.username, a.display_name, a.role, a.is_active, a.created_at,
-	mb.id, mb.username, mb.display_name, mb.role, mb.is_active, mb.created_at,
+	a.id, a.username, a.display_name, a.role, a.is_active, a.created_at, a.avatar_key,
+	mb.id, mb.username, mb.display_name, mb.role, mb.is_active, mb.created_at, mb.avatar_key,
 	pr.approvals_bypassed_by_id,
-	ab.id, ab.username, ab.display_name, ab.role, ab.is_active, ab.created_at,
+	ab.id, ab.username, ab.display_name, ab.role, ab.is_active, ab.created_at, ab.avatar_key,
 	(SELECT COUNT(*) FROM pr_comments pc WHERE pc.pr_id = pr.id) AS comments_count`
 
 func scanPullRequest(sc rowScanner, withRepoNames bool) (PullRequest, error) {
@@ -141,6 +141,7 @@ func scanPullRequest(sc rowScanner, withRepoNames bool) (PullRequest, error) {
 		mbRole         sql.NullString
 		mbActive       sql.NullInt64
 		mbCreatedAt    sql.NullString
+		mbAvatar       sql.NullString
 		abByID         sql.NullInt64
 		abID           sql.NullInt64
 		abUsername     sql.NullString
@@ -148,15 +149,16 @@ func scanPullRequest(sc rowScanner, withRepoNames bool) (PullRequest, error) {
 		abRole         sql.NullString
 		abActive       sql.NullInt64
 		abCreatedAt    sql.NullString
+		abAvatar       sql.NullString
 	)
 	dest := []any{
 		&pr.ID, &pr.RepoID, &pr.Number, &pr.AuthorID, &pr.Title, &pr.Body, &pr.State,
 		&pr.BaseBranch, &pr.HeadRepoID, &pr.HeadRepoOwner, &pr.HeadRepoName, &pr.HeadBranch,
 		&pr.BaseSHA, &pr.HeadSHA, &mergeCommitSHA, &mergeStrategy,
 		&mergedByID, &mergedAt, &closedAt, &pr.CreatedAt, &pr.UpdatedAt,
-		&pr.Author.ID, &pr.Author.Username, &pr.Author.DisplayName, &pr.Author.Role, &authorActive, &pr.Author.CreatedAt,
-		&mbID, &mbUsername, &mbDisplayName, &mbRole, &mbActive, &mbCreatedAt,
-		&abByID, &abID, &abUsername, &abDisplayName, &abRole, &abActive, &abCreatedAt,
+		&pr.Author.ID, &pr.Author.Username, &pr.Author.DisplayName, &pr.Author.Role, &authorActive, &pr.Author.CreatedAt, avatarDest(&pr.Author),
+		&mbID, &mbUsername, &mbDisplayName, &mbRole, &mbActive, &mbCreatedAt, &mbAvatar,
+		&abByID, &abID, &abUsername, &abDisplayName, &abRole, &abActive, &abCreatedAt, &abAvatar,
 		&pr.CommentsCount,
 	}
 	if withRepoNames {
@@ -180,6 +182,7 @@ func scanPullRequest(sc rowScanner, withRepoNames bool) (PullRequest, error) {
 			IsActive:    mbActive.Int64 != 0,
 			CreatedAt:   mbCreatedAt.String,
 		}
+		pr.MergedBy.setAvatar(mbAvatar)
 	}
 	pr.ApprovalsBypassedByID = nullInt64Ptr(abByID)
 	if abID.Valid {
@@ -191,6 +194,7 @@ func scanPullRequest(sc rowScanner, withRepoNames bool) (PullRequest, error) {
 			IsActive:    abActive.Int64 != 0,
 			CreatedAt:   abCreatedAt.String,
 		}
+		pr.ApprovalsBypassedBy.setAvatar(abAvatar)
 	}
 	pr.Labels = []Label{}
 	pr.Assignees = []User{}
@@ -244,7 +248,7 @@ func (s *Store) hydratePullRequests(ctx context.Context, pulls []PullRequest) er
 
 	// Assignees (strictly public Users)
 	aRows, err := s.db.QueryContext(ctx, `
-		SELECT pa.pr_id, u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		SELECT pa.pr_id, u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM pr_assignees pa
 		JOIN users u ON u.id = pa.user_id
 		WHERE pa.pr_id IN (`+ph+`)
@@ -261,7 +265,7 @@ func (s *Store) hydratePullRequests(ctx context.Context, pulls []PullRequest) er
 			u        User
 			isActive int
 		)
-		if err := aRows.Scan(&prID, &u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt); err != nil {
+		if err := aRows.Scan(&prID, &u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt, avatarDest(&u)); err != nil {
 			return fmt.Errorf("scan pr assignee: %w", err)
 		}
 		u.IsActive = intToBool(isActive)
@@ -598,7 +602,7 @@ func (s *Store) GetPullRequest(
 	// Comments
 	cRows, err := s.db.QueryContext(ctx, `
 		SELECT c.id, c.pr_id, c.author_id, c.body, c.created_at, c.updated_at,
-		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM pr_comments c
 		JOIN users u ON u.id = c.author_id
 		WHERE c.pr_id = ?
@@ -618,7 +622,7 @@ func (s *Store) GetPullRequest(
 		)
 		if err := cRows.Scan(
 			&c.ID, &c.PRID, &c.AuthorID, &c.Body, &c.CreatedAt, &c.UpdatedAt,
-			&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt,
+			&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt, avatarDest(&c.Author),
 		); err != nil {
 			return nil, nil, nil, nil, fmt.Errorf("scan pr comment: %w", err)
 		}
@@ -632,7 +636,7 @@ func (s *Store) GetPullRequest(
 	// Reviews
 	rRows, err := s.db.QueryContext(ctx, `
 		SELECT rv.id, rv.pr_id, rv.author_id, rv.state, rv.body, rv.commit_sha, rv.created_at,
-		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM pr_reviews rv
 		JOIN users u ON u.id = rv.author_id
 		WHERE rv.pr_id = ?
@@ -652,7 +656,7 @@ func (s *Store) GetPullRequest(
 		)
 		if err := rRows.Scan(
 			&rv.ID, &rv.PRID, &rv.AuthorID, &rv.State, &rv.Body, &rv.CommitSHA, &rv.CreatedAt,
-			&rv.Author.ID, &rv.Author.Username, &rv.Author.DisplayName, &rv.Author.Role, &isActive, &rv.Author.CreatedAt,
+			&rv.Author.ID, &rv.Author.Username, &rv.Author.DisplayName, &rv.Author.Role, &isActive, &rv.Author.CreatedAt, avatarDest(&rv.Author),
 		); err != nil {
 			return nil, nil, nil, nil, fmt.Errorf("scan pr review: %w", err)
 		}
@@ -948,7 +952,7 @@ func (s *Store) SetPRAssignees(ctx context.Context, prID int64, userIDs []int64)
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		SELECT u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM pr_assignees pa
 		JOIN users u ON u.id = pa.user_id
 		WHERE pa.pr_id = ?
@@ -966,7 +970,7 @@ func (s *Store) SetPRAssignees(ctx context.Context, prID int64, userIDs []int64)
 			u        User
 			isActive int
 		)
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt, avatarDest(&u)); err != nil {
 			return nil, fmt.Errorf("scan pr assignee: %w", err)
 		}
 		u.IsActive = intToBool(isActive)
@@ -1026,14 +1030,14 @@ func (s *Store) GetPRComment(ctx context.Context, commentID int64) (*PRComment, 
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT c.id, c.pr_id, c.author_id, c.body, c.created_at, c.updated_at,
-		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM pr_comments c
 		JOIN users u ON u.id = c.author_id
 		WHERE c.id = ?`,
 		commentID,
 	).Scan(
 		&c.ID, &c.PRID, &c.AuthorID, &c.Body, &c.CreatedAt, &c.UpdatedAt,
-		&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt,
+		&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt, avatarDest(&c.Author),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1116,7 +1120,7 @@ func scanPRInlineComment(sc rowScanner) (PRInlineComment, error) {
 	if err := sc.Scan(
 		&c.ID, &c.PRID, &reviewID, &c.AuthorID, &c.Path, &c.Side, &c.Line,
 		&startLine, &c.CommitSHA, &c.Body, &resolved, &replyToID, &c.CreatedAt, &c.UpdatedAt,
-		&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt,
+		&c.Author.ID, &c.Author.Username, &c.Author.DisplayName, &c.Author.Role, &isActive, &c.Author.CreatedAt, avatarDest(&c.Author),
 	); err != nil {
 		return PRInlineComment{}, err
 	}
@@ -1131,7 +1135,7 @@ func scanPRInlineComment(sc rowScanner) (PRInlineComment, error) {
 const inlineCommentSelectCols = `
 	ic.id, ic.pr_id, ic.review_id, ic.author_id, ic.path, ic.side, ic.line,
 	ic.start_line, ic.commit_sha, ic.body, ic.resolved, ic.reply_to_id, ic.created_at, ic.updated_at,
-	u.id, u.username, u.display_name, u.role, u.is_active, u.created_at`
+	u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key`
 
 // CreatePRReview transactionally inserts a PR review along with any attached inline diff comments.
 func (s *Store) CreatePRReview(
@@ -1245,14 +1249,14 @@ func (s *Store) CreatePRReview(
 	)
 	err = s.db.QueryRowContext(ctx, `
 		SELECT rv.id, rv.pr_id, rv.author_id, rv.state, rv.body, rv.commit_sha, rv.created_at,
-		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		       u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM pr_reviews rv
 		JOIN users u ON u.id = rv.author_id
 		WHERE rv.id = ?`,
 		reviewID,
 	).Scan(
 		&rv.ID, &rv.PRID, &rv.AuthorID, &rv.State, &rv.Body, &rv.CommitSHA, &rv.CreatedAt,
-		&rv.Author.ID, &rv.Author.Username, &rv.Author.DisplayName, &rv.Author.Role, &isActive, &rv.Author.CreatedAt,
+		&rv.Author.ID, &rv.Author.Username, &rv.Author.DisplayName, &rv.Author.Role, &isActive, &rv.Author.CreatedAt, avatarDest(&rv.Author),
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load created pr review: %w", err)
@@ -1665,7 +1669,7 @@ func (s *Store) hydratePRApprovals(ctx context.Context, pulls []PullRequest, ids
 	}
 
 	rRows, err := s.db.QueryContext(ctx, `
-		SELECT pv.pr_id, pv.auto_added, u.id, u.username, u.display_name, u.role, u.is_active, u.created_at
+		SELECT pv.pr_id, pv.auto_added, u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.avatar_key
 		FROM pr_reviewers pv
 		JOIN users u ON u.id = pv.user_id
 		WHERE pv.pr_id IN (`+ph+`)
@@ -1680,7 +1684,7 @@ func (s *Store) hydratePRApprovals(ctx context.Context, pulls []PullRequest, ids
 			auto, active int
 			u            User
 		)
-		if err := rRows.Scan(&prID, &auto, &u.ID, &u.Username, &u.DisplayName, &u.Role, &active, &u.CreatedAt); err != nil {
+		if err := rRows.Scan(&prID, &auto, &u.ID, &u.Username, &u.DisplayName, &u.Role, &active, &u.CreatedAt, avatarDest(&u)); err != nil {
 			return fmt.Errorf("scan pr reviewer: %w", err)
 		}
 		u.IsActive = intToBool(active)
@@ -1822,8 +1826,8 @@ func (s *Store) SetPRReviewers(ctx context.Context, repoID int64, prID int64, us
 			active int
 		)
 		if err := s.db.QueryRowContext(ctx, `
-			SELECT id, username, email, display_name, role, is_active, created_at FROM users WHERE id = ?`, uid,
-		).Scan(&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.Role, &active, &u.CreatedAt); err != nil {
+			SELECT id, username, email, display_name, role, is_active, created_at, avatar_key FROM users WHERE id = ?`, uid,
+		).Scan(&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.Role, &active, &u.CreatedAt, avatarDest(&u)); err != nil {
 			return nil, nil, fmt.Errorf("load added reviewer: %w", err)
 		}
 		u.IsActive = intToBool(active)

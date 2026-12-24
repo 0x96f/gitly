@@ -367,6 +367,7 @@ function IssueDetailPage() {
             >
               <Avatar
                 username={issue.author.username}
+                src={issue.author.avatar_url}
                 name={issue.author.display_name}
                 size="xs"
               />
@@ -445,6 +446,7 @@ function IssueDetailPage() {
                 <div className="flex items-center gap-2 text-xs font-semibold text-foreground-default">
                   <Avatar
                     username={currentUser.username}
+                    src={currentUser.avatar_url}
                     name={currentUser.display_name}
                     size="xs"
                   />
