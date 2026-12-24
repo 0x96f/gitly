@@ -8,7 +8,7 @@ const SIZE_CLASSES: Record<AvatarSize, string> = {
   md: "size-6 text-[11px]",
   lg: "size-8 text-xs",
   xl: "size-12 text-base",
-  xxl: "size-32 text-4xl",
+  xxl: "size-24 md:size-32 text-4xl",
 };
 
 const AVATAR_PALETTES = [
