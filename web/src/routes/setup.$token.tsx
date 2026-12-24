@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router'
 import { AlertCircle, Loader2, ShieldAlert } from 'lucide-react'
+import { TwoFactorStep } from '~/components/auth'
 import { ThemeToggle } from '~/components/shell'
 import { Button, buttonVariants, Input } from '~/components/ui'
 import { api, ApiError } from '~/lib/api'
-import type { AuthSetupClaim } from '~/lib/types'
+import type { AuthSetupClaim, TwoFactorChallengeReply } from '~/lib/types'
 
 // The page does not load anything on the server. Opening a setup or reset
 // link spends it, so the claim happens once, in the browser, after the page
@@ -72,6 +73,10 @@ function SetupAccountPage() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // Set when the account has two-factor on. The challenge stays in memory only.
+  const [challenge, setChallenge] = useState<TwoFactorChallengeReply | null>(null)
+  // Set when the second step ended without a sign-in. The password was not saved.
+  const [abandoned, setAbandoned] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
@@ -151,6 +156,88 @@ function SetupAccountPage() {
   const { claim } = state
   const isReset = claim.kind === 'reset'
 
+  if (abandoned) {
+    return (
+      <div className="relative flex min-h-screen flex-col items-center justify-center px-4 py-12">
+        <div className="absolute right-4 top-4">
+          <ThemeToggle />
+        </div>
+
+        <div className="w-full max-w-[26rem]">
+          <div className="tngl-card p-6 text-center">
+            <div className="mx-auto inline-flex size-10 items-center justify-center rounded-full bg-background-danger-subtle text-foreground-danger">
+              <ShieldAlert className="size-5" />
+            </div>
+            <h1 className="mt-3 text-base font-semibold text-foreground-default">
+              Your password was not changed
+            </h1>
+            <p role="alert" className="mt-1.5 text-[13px] text-foreground-muted">
+              {abandoned}
+            </p>
+            <p className="mt-1.5 text-[13px] text-foreground-muted">
+              This link is already used. Request a new reset link to try again.
+            </p>
+            <div className="mt-5 flex justify-center gap-2">
+              <Link
+                to="/forgot-password"
+                className={buttonVariants({ variant: 'primary', size: 'md' })}
+              >
+                Request a new reset link
+              </Link>
+              <Link to="/login" className={buttonVariants({ variant: 'default', size: 'md' })}>
+                Go to sign in
+              </Link>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (challenge) {
+    return (
+      <div className="relative flex min-h-screen flex-col items-center justify-center px-4 py-12">
+        <div className="absolute right-4 top-4">
+          <ThemeToggle />
+        </div>
+
+        <div className="w-full max-w-[26rem]">
+          <div className="mb-6 flex flex-col items-center text-center">
+            <div className="inline-flex size-11 items-center justify-center rounded-lg border border-border-default bg-background-default shadow-xs">
+              <GitlyLogoMark />
+            </div>
+            <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-foreground-default">
+              Two-factor authentication
+            </h1>
+            <p className="mt-1 text-xs text-foreground-muted">
+              Your new password is saved only after you enter a code.
+            </p>
+          </div>
+
+          <div className="tngl-card p-6">
+            <TwoFactorStep
+              challenge={challenge.challenge}
+              methods={challenge.methods}
+              emailSent={challenge.email_sent}
+              onVerified={async () => {
+                await router.invalidate()
+                router.history.push('/')
+              }}
+              onExpired={(message) => {
+                setChallenge(null)
+                setAbandoned(message)
+              }}
+              onCancel={() => {
+                setChallenge(null)
+                setAbandoned('You stopped before entering a code.')
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (submitting) return
@@ -168,11 +255,18 @@ function SetupAccountPage() {
     setSubmitting(true)
 
     try {
-      await api.auth.completeSetup({
+      const reply = await api.auth.completeSetup({
         ticket: claim.ticket,
         password,
         display_name: isReset ? undefined : displayName.trim() || undefined,
       })
+      if ('two_factor_required' in reply) {
+        // The password is not saved yet. The server applies it after the code.
+        setPassword('')
+        setConfirmPassword('')
+        setChallenge(reply)
+        return
+      }
       await router.invalidate()
       router.history.push('/')
     } catch (err) {

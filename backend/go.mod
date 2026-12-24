@@ -8,6 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.1
 	github.com/aws/smithy-go v1.31.0
+	github.com/pquerna/otp v1.5.0
 	golang.org/x/crypto v0.40.0
 	modernc.org/sqlite v1.36.1
 )
@@ -23,6 +24,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.19 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.18 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.0 // indirect
+	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cli/browser v1.3.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect

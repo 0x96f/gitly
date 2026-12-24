@@ -559,18 +559,53 @@ func (s *Store) ClaimAuthToken(ctx context.Context, tokenHash, claimHash string,
 	return &inv, nil
 }
 
-// CompleteAuthClaim finishes an invite or reset with the setup ticket handed
-// out by ClaimAuthToken. In one transaction it marks the token used, sets the
-// password (and display name, if given), clears must_change_password, revokes
-// the user's other unspent link tokens, and signs the user out everywhere.
-// It returns the user and the token kind.
+// PendingResetChallenge is the reset challenge CompleteAuthClaimOrChallenge
+// creates when the user has TOTP on. Only the token hash is stored.
+type PendingResetChallenge struct {
+	TokenHash string
+	ExpiresAt time.Time
+}
+
+// AuthClaimResult is the outcome of CompleteAuthClaimOrChallenge.
+type AuthClaimResult struct {
+	User *User
+	Kind string
+	// Deferred is true when the user has TOTP on. Then nothing but the link
+	// changed: the new password and display name wait in a reset challenge
+	// until FinishResetChallenge applies them.
+	Deferred bool
+}
+
+// CompleteAuthClaim finishes an invite or reset for a user without TOTP. See
+// CompleteAuthClaimOrChallenge. It refuses users with TOTP on, because their
+// password must wait for the second factor.
 func (s *Store) CompleteAuthClaim(ctx context.Context, claimHash, passwordHash string, displayName *string) (*User, string, error) {
+	res, err := s.CompleteAuthClaimOrChallenge(ctx, claimHash, passwordHash, displayName, PendingResetChallenge{})
+	if err != nil {
+		return nil, "", err
+	}
+	return res.User, res.Kind, nil
+}
+
+// CompleteAuthClaimOrChallenge finishes an invite or reset with the setup
+// ticket handed out by ClaimAuthToken. In one transaction it marks the token
+// used and then:
+//   - For a user without TOTP, sets the password (and display name, if
+//     given), clears must_change_password, revokes the user's other unspent
+//     link tokens, and signs the user out everywhere.
+//   - For a user with TOTP on, changes nothing else. It creates the reset
+//     challenge ch holding the new password hash and display name. The link
+//     only proves the inbox, so the password must wait for the second factor.
+//
+// A user with TOTP on and an empty ch.TokenHash gets ErrInvalidInput, and
+// the token stays unused.
+func (s *Store) CompleteAuthClaimOrChallenge(ctx context.Context, claimHash, passwordHash string, displayName *string, ch PendingResetChallenge) (*AuthClaimResult, error) {
 	if claimHash == "" || passwordHash == "" {
-		return nil, "", ErrNotFound
+		return nil, ErrNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("begin complete auth claim: %w", err)
+		return nil, fmt.Errorf("begin complete auth claim: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -578,9 +613,11 @@ func (s *Store) CompleteAuthClaim(ctx context.Context, claimHash, passwordHash s
 	var (
 		tokenID, userID int64
 		kind            string
+		totpOn          int
 	)
 	err = tx.QueryRowContext(ctx, `
-		SELECT t.id, t.user_id, t.kind
+		SELECT t.id, t.user_id, t.kind,
+		       EXISTS(SELECT 1 FROM user_two_factor f WHERE f.user_id = t.user_id AND f.totp_enabled_at IS NOT NULL)
 		FROM invite_tokens t
 		JOIN users u ON u.id = t.user_id
 		WHERE t.claim_hash = ?
@@ -588,22 +625,53 @@ func (s *Store) CompleteAuthClaim(ctx context.Context, claimHash, passwordHash s
 		  AND t.claim_expires_at > ?
 		  AND u.is_active = 1`,
 		claimHash, now,
-	).Scan(&tokenID, &userID, &kind)
+	).Scan(&tokenID, &userID, &kind, &totpOn)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, "", ErrNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("lookup auth claim: %w", err)
+		return nil, fmt.Errorf("lookup auth claim: %w", err)
+	}
+	deferred := totpOn == 1
+	if deferred && ch.TokenHash == "" {
+		return nil, fmt.Errorf("%w: a user with TOTP on needs a reset challenge", ErrInvalidInput)
 	}
 
 	res, err := tx.ExecContext(ctx, `UPDATE invite_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL`, now, tokenID)
 	if err != nil {
-		return nil, "", fmt.Errorf("mark auth token used: %w", err)
+		return nil, fmt.Errorf("mark auth token used: %w", err)
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return nil, "", ErrNotFound
+		return nil, ErrNotFound
 	}
 
+	if deferred {
+		var dn any
+		if displayName != nil && strings.TrimSpace(*displayName) != "" {
+			dn = strings.TrimSpace(*displayName)
+		}
+		if err := insertChallenge(ctx, tx, userID, ChallengeReset, ch.TokenHash, ch.ExpiresAt, passwordHash, dn); err != nil {
+			return nil, err
+		}
+	} else if err := applyAuthPasswordTx(ctx, tx, userID, passwordHash, displayName, now); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit complete auth claim: %w", err)
+	}
+
+	user, err := s.GetUserByID(ctx, userID, true)
+	if err != nil {
+		return nil, err
+	}
+	return &AuthClaimResult{User: user, Kind: kind, Deferred: deferred}, nil
+}
+
+// applyAuthPasswordTx sets a password from an invite or reset (and the
+// display name, if given), clears must_change_password, revokes the user's
+// unspent link tokens, and signs the user out everywhere.
+func applyAuthPasswordTx(ctx context.Context, tx *sql.Tx, userID int64, passwordHash string, displayName *string, now string) error {
+	var err error
 	if displayName != nil && strings.TrimSpace(*displayName) != "" {
 		_, err = tx.ExecContext(ctx, `
 			UPDATE users SET password_hash = ?, display_name = ?, must_change_password = 0, updated_at = ?
@@ -618,23 +686,15 @@ func (s *Store) CompleteAuthClaim(ctx context.Context, claimHash, passwordHash s
 		)
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("set password on auth claim: %w", err)
+		return fmt.Errorf("set password on auth claim: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE invite_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL`, now, userID); err != nil {
-		return nil, "", fmt.Errorf("revoke other auth tokens: %w", err)
+		return fmt.Errorf("revoke other auth tokens: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
-		return nil, "", fmt.Errorf("delete sessions on auth claim: %w", err)
+		return fmt.Errorf("delete sessions on auth claim: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, "", fmt.Errorf("commit complete auth claim: %w", err)
-	}
-
-	user, err := s.GetUserByID(ctx, userID, true)
-	if err != nil {
-		return nil, "", err
-	}
-	return user, kind, nil
+	return nil
 }
 
 // CreateSession stores a new authenticated session.

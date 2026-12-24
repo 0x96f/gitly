@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react'
 import { createFileRoute, Link, redirect, useRouter } from '@tanstack/react-router'
 import { AlertCircle } from 'lucide-react'
+import { TwoFactorStep } from '~/components/auth'
 import { ThemeToggle } from '~/components/shell'
 import { Button, Input } from '~/components/ui'
 import { api, ApiError } from '~/lib/api'
+import type { TwoFactorChallengeReply } from '~/lib/types'
 
 interface LoginSearch {
   return_url?: string
@@ -76,6 +78,16 @@ function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // The challenge stays in memory only. It is never stored or put in the URL.
+  const [challenge, setChallenge] = useState<TwoFactorChallengeReply | null>(null)
+
+  const finishLogin = async () => {
+    const target = sanitizeReturnUrl(return_url)
+    await router.invalidate()
+    if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+      router.history.push(target)
+    }
+  }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -91,12 +103,13 @@ function LoginPage() {
     setSubmitting(true)
 
     try {
-      await api.auth.login({ identifier: trimmedId, password })
-      const target = sanitizeReturnUrl(return_url)
-      await router.invalidate()
-      if (typeof window !== 'undefined' && window.location.pathname === '/login') {
-        router.history.push(target)
+      const reply = await api.auth.login({ identifier: trimmedId, password })
+      if ('two_factor_required' in reply) {
+        setPassword('')
+        setChallenge(reply)
+        return
       }
+      await finishLogin()
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message)
@@ -120,14 +133,33 @@ function LoginPage() {
             <GitlyLogoMark />
           </div>
           <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-foreground-default">
-            Sign in to Gitly
+            {challenge ? 'Two-factor authentication' : 'Sign in to Gitly'}
           </h1>
           <p className="mt-1 text-xs text-foreground-muted">
-            Self-hosted git server and code collaboration
+            {challenge
+              ? 'Confirm it is you to finish signing in'
+              : 'Self-hosted git server and code collaboration'}
           </p>
         </div>
 
         <div className="tngl-card p-6">
+          {challenge ? (
+            <TwoFactorStep
+              challenge={challenge.challenge}
+              methods={challenge.methods}
+              emailSent={challenge.email_sent}
+              onVerified={finishLogin}
+              onExpired={(message) => {
+                setChallenge(null)
+                setError(message)
+              }}
+              onCancel={() => {
+                setChallenge(null)
+                setError(null)
+              }}
+            />
+          ) : (
+            <>
           {error ? (
             <div
               role="alert"
@@ -196,6 +228,8 @@ function LoginPage() {
               {submitting ? 'Signing in…' : 'Sign in'}
             </Button>
           </form>
+            </>
+          )}
         </div>
 
         <p className="mt-4 text-center text-xs text-foreground-subtle">

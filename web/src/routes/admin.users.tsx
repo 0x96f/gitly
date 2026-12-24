@@ -10,6 +10,7 @@ import {
   MoreHorizontal,
   Search,
   Shield,
+  ShieldCheck,
   ShieldOff,
   UserCheck,
   UserPlus,
@@ -90,6 +91,9 @@ function AdminUsersPage() {
 
   // Reset user modal state
   const [resetTarget, setResetTarget] = useState<User | null>(null)
+  const [twoFactorTarget, setTwoFactorTarget] = useState<User | null>(null)
+  const [twoFactorSubmitting, setTwoFactorSubmitting] = useState(false)
+  const [twoFactorError, setTwoFactorError] = useState<string | null>(null)
   const [resetError, setResetError] = useState<string | null>(null)
   const [resetSubmitting, setResetSubmitting] = useState(false)
 
@@ -192,6 +196,25 @@ function AdminUsersPage() {
       setResetError(err instanceof ApiError ? err.message : 'Failed to send a reset link.')
     } finally {
       setResetSubmitting(false)
+    }
+  }
+
+  const handleResetTwoFactor = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!twoFactorTarget || twoFactorSubmitting) return
+
+    setTwoFactorError(null)
+    setTwoFactorSubmitting(true)
+    try {
+      await api.admin.resetTwoFactor(twoFactorTarget.id)
+      setTwoFactorTarget(null)
+      void router.invalidate()
+    } catch (err) {
+      setTwoFactorError(
+        err instanceof ApiError ? err.message : 'Failed to reset two-factor authentication.',
+      )
+    } finally {
+      setTwoFactorSubmitting(false)
     }
   }
 
@@ -448,6 +471,15 @@ function AdminUsersPage() {
                             Send reset link
                           </DropdownItem>
                           <DropdownItem
+                            icon={<ShieldCheck className="size-3.5" />}
+                            onClick={() => {
+                              setTwoFactorError(null)
+                              setTwoFactorTarget(user)
+                            }}
+                          >
+                            Reset two-factor
+                          </DropdownItem>
+                          <DropdownItem
                             disabled={isSelf}
                             icon={
                               user.role === 'admin' ? (
@@ -645,6 +677,50 @@ function AdminUsersPage() {
               disabled={resetSubmitting}
             >
               {resetSubmitting ? 'Sending…' : 'Send reset link'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Reset two-factor modal */}
+      <Modal
+        open={twoFactorTarget !== null}
+        onClose={() => !twoFactorSubmitting && setTwoFactorTarget(null)}
+        title={
+          twoFactorTarget
+            ? `Reset two-factor for @${twoFactorTarget.username}`
+            : 'Reset two-factor'
+        }
+        description="Turn off the authenticator app, email codes, and recovery codes for this user."
+        size="md"
+      >
+        <form onSubmit={handleResetTwoFactor} className="space-y-4">
+          {twoFactorError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-foreground-danger/25 bg-background-danger-subtle px-3 py-2 text-xs text-foreground-danger"
+            >
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+              <span>{twoFactorError}</span>
+            </div>
+          ) : null}
+
+          <p className="text-xs text-foreground-muted">
+            The user can then sign in with just a password. Only do this after you have
+            confirmed who is asking. They can turn two-factor on again in Settings.
+          </p>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button
+              variant="default"
+              size="md"
+              onClick={() => setTwoFactorTarget(null)}
+              disabled={twoFactorSubmitting}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="md" disabled={twoFactorSubmitting}>
+              {twoFactorSubmitting ? 'Resetting…' : 'Reset two-factor'}
             </Button>
           </div>
         </form>

@@ -8,11 +8,13 @@ import {
   Key,
   KeyRound,
   Plus,
+  ShieldCheck,
   Trash2,
   User as UserIcon,
   X,
 } from 'lucide-react'
 import { PageContainer } from '~/components/shell'
+import { TwoFactorSection } from '~/components/settings'
 import {
   Avatar,
   Badge,
@@ -25,7 +27,7 @@ import { api, ApiError } from '~/lib/api'
 import { getSettingsDataFn } from '~/lib/auth-server'
 import type { PersonalAccessToken, SSHKey } from '~/lib/types'
 
-type SettingsTab = 'profile' | 'ssh-keys' | 'tokens'
+type SettingsTab = 'profile' | 'security' | 'ssh-keys' | 'tokens'
 
 interface SettingsSearch {
   tab?: SettingsTab
@@ -34,7 +36,7 @@ interface SettingsSearch {
 export const Route = createFileRoute('/settings')({
   validateSearch: (search: Record<string, unknown>): SettingsSearch => {
     const raw = search.tab
-    if (raw === 'profile' || raw === 'ssh-keys' || raw === 'tokens') {
+    if (raw === 'profile' || raw === 'security' || raw === 'ssh-keys' || raw === 'tokens') {
       return { tab: raw }
     }
     return {}
@@ -305,6 +307,22 @@ function SettingsPage() {
         <button
           type="button"
           role="tab"
+          aria-selected={activeTab === 'security'}
+          onClick={() => setActiveTab('security')}
+          className={[
+            'tngl-folder-tab',
+            activeTab === 'security' ? 'tngl-folder-tab-active' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
+        >
+          <ShieldCheck className="size-3.5" />
+          <span>Two-factor</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeTab === 'ssh-keys'}
           onClick={() => setActiveTab('ssh-keys')}
           className={[
@@ -501,6 +519,8 @@ function SettingsPage() {
             </section>
           </div>
         ) : null}
+
+        {activeTab === 'security' ? <TwoFactorSection /> : null}
 
         {activeTab === 'ssh-keys' ? (
           <div className="divide-y divide-border-default">

@@ -256,3 +256,19 @@ func TestCheckLegacyDB(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadSecretKey(t *testing.T) {
+	cfg := LoadFromEnv(func(string) string { return "" })
+	if cfg.SecretKey != "" {
+		t.Fatalf("SecretKey = %q, want empty by default", cfg.SecretKey)
+	}
+	cfg = LoadFromEnv(func(k string) string {
+		if k == "GITLY_SECRET_KEY" {
+			return "  0123456789abcdef0123456789abcdef  "
+		}
+		return ""
+	})
+	if cfg.SecretKey != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("SecretKey = %q, want trimmed key", cfg.SecretKey)
+	}
+}

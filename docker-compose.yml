@@ -137,6 +137,7 @@ services:
       GITLY_CF_API_TOKEN: ${GITLY_CF_API_TOKEN:-}
       GITLY_MAIL_FROM: ${GITLY_MAIL_FROM:-}
       GITLY_MAIL_FROM_NAME: ${GITLY_MAIL_FROM_NAME:-Gitly}
+      GITLY_SECRET_KEY: ${GITLY_SECRET_KEY:-}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 10s

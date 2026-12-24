@@ -239,10 +239,9 @@ func (s *Server) issueAuthLink(ctx context.Context, user *store.User, kind strin
 	return false, s.buildSetupURL(plaintext), nil
 }
 
-// SendTwoFactorCode emails user a one-time sign-in code.
-//
-// Nothing calls this yet: two-factor sign-in is not built (see TODO.md). The
-// email is ready so the login flow only has to generate and check codes.
+// SendTwoFactorCode emails user a one-time two-factor code. The sign-in step
+// and email two-factor setup call it (see twofactor.go). It returns
+// mail.ErrDisabled when email is off.
 func (s *Server) SendTwoFactorCode(ctx context.Context, user *store.User, code string, validFor time.Duration) error {
 	if !s.mailer.Enabled() {
 		return mail.ErrDisabled

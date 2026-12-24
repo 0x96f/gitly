@@ -350,6 +350,36 @@ export interface AuthSetupClaim {
   expires_at: string
 }
 
+export type TwoFactorMethod = 'totp' | 'email' | 'recovery'
+
+/** Reply from login or setup when the user must pass a second step. */
+export interface TwoFactorChallengeReply {
+  two_factor_required: true
+  /** Keep in memory only. */
+  challenge: string
+  methods: TwoFactorMethod[]
+  expires_at: string
+  /** True when the server already emailed a code. */
+  email_sent?: boolean
+}
+
+export type LoginReply = { user: User } | TwoFactorChallengeReply
+
+export interface TwoFactorStatus {
+  totp_enabled: boolean
+  email_enabled: boolean
+  recovery_codes_left: number
+  totp_available: boolean
+  email_available: boolean
+}
+
+export interface TOTPSetup {
+  secret: string
+  uri: string
+  /** PNG data URI. */
+  qr_code: string
+}
+
 export interface AdminCreateUserResponse {
   user: User
   email_sent: boolean

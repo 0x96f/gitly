@@ -124,6 +124,12 @@ func (h *httpTransportBackend) AuthenticateBasic(ctx context.Context, username, 
 	if !auth.VerifyPassword(secret, user.PasswordHash) {
 		return nil, errors.New("invalid credentials")
 	}
+	// A password alone is not enough for a user with two-factor on. They
+	// must use a personal access token or an SSH key instead.
+	st, err := h.t.store.GetTwoFactorStatus(ctx, user.ID)
+	if err != nil || st.Enabled() {
+		return nil, errors.New("invalid credentials")
+	}
 	return &githttp.AuthUser{
 		UserID: user.ID,
 		Scopes: nil, // Password auth grants full user access.

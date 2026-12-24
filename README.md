@@ -57,6 +57,7 @@ The backend binary (`backend/bin/gitly` after `make build-backend`) supports:
 gitly [serve]                                                                       # Run HTTP + SSH servers (default)
 gitly migrate                                                                       # Apply embedded SQLite migrations and exit
 gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]
+gitly admin reset-2fa --username <user>                                             # Turn off two-factor sign-in for a user who lost their second factor
 ```
 
 You can also run migrations via `make migrate`.
@@ -181,10 +182,13 @@ The SSH server stores its auto-generated Ed25519 host key at `$GITLY_DATA_DIR/ss
 | `GITLY_CF_API_TOKEN`   | _(empty)_               | _(empty)_               | Cloudflare API token with the **Email Sending: Edit** permission                        |
 | `GITLY_MAIL_FROM`      | _(empty)_               | _(empty)_               | Sender address, on a domain set up for Cloudflare Email Sending                         |
 | `GITLY_MAIL_FROM_NAME` | `Gitly`                 | `Gitly`                 | Sender display name                                                                     |
+| `GITLY_SECRET_KEY`     | _(empty)_               | _(empty)_               | Key that encrypts stored secrets. Needed for authenticator app two-factor. At least 32 characters |
 
 Attachment bytes go through the storage layer. Git repos always stay on the local filesystem, because git needs one. With `GITLY_STORAGE_TYPE=s3`, the backend checks at startup that the bucket exists and fails to start if it does not. It never creates buckets.
 
 Email is off unless `GITLY_CF_ACCOUNT_ID`, `GITLY_CF_API_TOKEN`, and `GITLY_MAIL_FROM` are all set. Setting only some of them stops the backend at startup. Cloudflare Email Sending needs the Workers Paid plan. With email off, Gitly sends no notifications, forgot password sends nothing, and admins get the invite link to share by hand. `GITLY_PUBLIC_URL` must be the address users open, because email links are built from it.
+
+Users can turn on two-factor sign-in in Settings, with an authenticator app (TOTP, with recovery codes), email codes, or both. Email codes need email to be on. Authenticator apps need `GITLY_SECRET_KEY`, which encrypts the TOTP secrets in the database. Generate one with `openssl rand -base64 48`. A key shorter than 32 characters stops the backend at startup. Keep the key with your database backups: if it is lost, users with an authenticator app can sign in only with a recovery code, or after an admin resets their two-factor. Users with two-factor on must use a personal access token, not their password, for Git over HTTP.
 
 ### Web (`web/server.mjs` & `web/vite.config.ts`)
 

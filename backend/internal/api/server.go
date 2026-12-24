@@ -49,6 +49,15 @@ type Server struct {
 	tokenLimiter      *auth.RateLimiter
 	attachmentLimiter *auth.RateLimiter
 	forgotLimiter     *auth.RateLimiter
+
+	// twoFactorLimiter guards the second sign-in step. twoFactorSettingsLimiter
+	// guards the settings that check a password or code.
+	twoFactorLimiter         *auth.RateLimiter
+	twoFactorSettingsLimiter *auth.RateLimiter
+
+	// secretBox encrypts TOTP secrets. It is nil when GITLY_SECRET_KEY is
+	// unset, and then authenticator apps cannot be set up.
+	secretBox *auth.SecretBox
 }
 
 // Option configures optional Server dependencies.
@@ -87,7 +96,9 @@ func (u unavailableStorage) List(context.Context, func(string) error) error {
 	return u.err
 }
 
-// NewServer constructs a configured API and Git HTTP server.
+// NewServer constructs a configured API and Git HTTP server. It panics if
+// cfg.SecretKey is set but shorter than auth.MinSecretKeyLength; the serve
+// command checks this first and reports it as a startup error.
 func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...Option) *Server {
 	transport := NewTransportAdapter(st, engine)
 	s := &Server{
@@ -103,6 +114,16 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 		attachmentLimiter: auth.NewRateLimiter(60, time.Minute),
 		forgotLimiter:     auth.NewRateLimiter(10, 15*time.Minute),
 		mailer:            mail.Disabled(),
+
+		twoFactorLimiter:         auth.NewRateLimiter(30, 5*time.Minute),
+		twoFactorSettingsLimiter: auth.NewRateLimiter(30, 5*time.Minute),
+	}
+	if cfg.SecretKey != "" {
+		box, err := auth.NewSecretBox(cfg.SecretKey)
+		if err != nil {
+			panic(fmt.Sprintf("GITLY_SECRET_KEY: %v", err))
+		}
+		s.secretBox = box
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -192,12 +213,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/auth/setup", s.rateLimit(s.setupLimiter, s.handleAuthSetupComplete))
 	s.mux.HandleFunc("POST /api/v1/auth/forgot-password", s.rateLimit(s.forgotLimiter, s.handleAuthForgotPassword))
 	s.mux.HandleFunc("POST /api/v1/auth/password", s.handleAuthChangePassword)
+	s.mux.HandleFunc("POST /api/v1/auth/2fa/email", s.rateLimit(s.twoFactorLimiter, s.handleTwoFactorEmail))
+	s.mux.HandleFunc("POST /api/v1/auth/2fa/verify", s.rateLimit(s.twoFactorLimiter, s.handleTwoFactorVerify))
 
 	// Admin
 	s.mux.HandleFunc("GET /api/v1/admin/users", s.handleAdminListUsers)
 	s.mux.HandleFunc("POST /api/v1/admin/users", s.handleAdminCreateUser)
 	s.mux.HandleFunc("PATCH /api/v1/admin/users/{id}", s.handleAdminUpdateUser)
 	s.mux.HandleFunc("POST /api/v1/admin/users/{id}/reset", s.handleAdminResetUser)
+	s.mux.HandleFunc("POST /api/v1/admin/users/{id}/2fa/reset", s.handleAdminResetTwoFactor)
 
 	// User settings & profiles
 	s.mux.HandleFunc("PATCH /api/v1/user/profile", s.handleUpdateProfile)
@@ -209,6 +233,16 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/user/tokens", s.rateLimit(s.tokenLimiter, s.handleCreateToken))
 	s.mux.HandleFunc("DELETE /api/v1/user/tokens/{id}", s.handleDeleteToken)
 	s.mux.HandleFunc("GET /api/v1/users/search", s.handleSearchUsers)
+
+	// Two-factor settings (session only)
+	s.mux.HandleFunc("GET /api/v1/user/2fa", s.handleGetTwoFactor)
+	s.mux.HandleFunc("POST /api/v1/user/2fa/totp/setup", s.rateLimit(s.twoFactorSettingsLimiter, s.handleTOTPSetup))
+	s.mux.HandleFunc("POST /api/v1/user/2fa/totp/enable", s.rateLimit(s.twoFactorSettingsLimiter, s.handleTOTPEnable))
+	s.mux.HandleFunc("POST /api/v1/user/2fa/totp/disable", s.rateLimit(s.twoFactorSettingsLimiter, s.handleTOTPDisable))
+	s.mux.HandleFunc("POST /api/v1/user/2fa/recovery-codes", s.rateLimit(s.twoFactorSettingsLimiter, s.handleRegenerateRecoveryCodes))
+	s.mux.HandleFunc("POST /api/v1/user/2fa/email/setup", s.rateLimit(s.twoFactorSettingsLimiter, s.handleEmailTwoFactorSetup))
+	s.mux.HandleFunc("POST /api/v1/user/2fa/email/enable", s.rateLimit(s.twoFactorSettingsLimiter, s.handleEmailTwoFactorEnable))
+	s.mux.HandleFunc("POST /api/v1/user/2fa/email/disable", s.rateLimit(s.twoFactorSettingsLimiter, s.handleEmailTwoFactorDisable))
 	s.mux.HandleFunc("GET /api/v1/users/{username}", s.handleGetUserProfile)
 
 	// Repositories & Collaborators

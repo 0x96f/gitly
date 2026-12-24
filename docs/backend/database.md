@@ -18,7 +18,7 @@
 - Files are `backend/internal/db/migrations/NNN_name.sql`, embedded with `//go:embed migrations/*.sql`.
 - `db.Migrate` creates `schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT)`, lists the embedded `.sql` files, sorts them by file name, and skips those already recorded.
 - Each file runs in its own transaction together with the insert into `schema_migrations`. A failure rolls back that file and stops startup.
-- The version string is the file name (for example `001_initial.sql`). Only `001_initial.sql` exists today.
+- The version string is the file name (for example `001_initial.sql`).
 
 Rules for new migrations:
 
@@ -29,7 +29,7 @@ Rules for new migrations:
 
 ## Schema overview
 
-Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. Timestamps are `TEXT` (see conventions below).
+Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. `003_pr_approvals.sql` adds the PR approval settings. `004_two_factor.sql` adds the two-factor tables. Timestamps are `TEXT` (see conventions below).
 
 **Accounts and credentials**
 
@@ -39,6 +39,9 @@ Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and
 | `invite_tokens` | One-time invite and password reset links | `kind` is `CHECK` in (`invite`, `reset`). Stores `token_hash` only. Opening a link sets `claimed_at`, `claim_hash` (hash of the setup ticket, unique when set), and `claim_expires_at`. `used_at` is set when the password is saved, or when a newer link revokes this one. Cascade on user delete. See [security.md](security.md#invite-setup-and-reset). |
 | `sessions` | Web sessions | Stores `token_hash` only. `expires_at`, `last_seen_at`. Cascade on user delete. |
 | `ssh_keys` | User SSH public keys | `fingerprint` is globally `UNIQUE` (the same key cannot be on two accounts). |
+| `user_two_factor` | Two-factor settings, one row per user | Primary key `user_id`, cascade on user delete. `totp_secret` and `totp_pending_secret` are AES-GCM ciphertext (`auth.SecretBox`, context `totp:<user id>`), never plaintext. `totp_enabled_at` and `email_enabled_at` are set when a method is on. `totp_last_step` is the newest accepted TOTP time step; `AdvanceTOTPStep` only moves it forward, so a code cannot be used twice. No row means everything is off. |
+| `two_factor_recovery_codes` | Single-use recovery codes | SHA-256 of the normalized code only. `used_at` is set when used. Cascade on user delete. |
+| `two_factor_challenges` | Second sign-in step and email enrollment | `token_hash` unique. `purpose` is `CHECK` in (`login`, `reset`, `email_enroll`). Holds the hash of the current email code (bound to the token hash), its expiry, `email_sent_at`, `attempts`, `expires_at`, and `used_at`. A `reset` challenge also holds `pending_password_hash` and `pending_display_name` from the reset form; they are applied when it is passed and cleared when it is used or has expired. `attempts` and `used_at` of rows that expire within the last 15 minutes or later feed the per-user limit on failed codes, so when a new challenge is created, only rows that expired more than a day ago are deleted. Index on (`user_id`, `expires_at`). Cascade on user delete. See [security.md](security.md#two-factor-sign-in). |
 | `personal_access_tokens` | PATs | `token_hash` unique, `token_prefix` (first 12 chars) for display, `scopes` is a comma-separated string, `expires_at` nullable. |
 
 **Repositories**

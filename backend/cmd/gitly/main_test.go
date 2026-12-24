@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gitly/internal/config"
+	"gitly/internal/db"
 	"gitly/internal/storage"
+	"gitly/internal/store"
 )
 
 func nopLogf(string, ...any) {}
@@ -111,5 +115,87 @@ func TestStorageMigrateRejectsSameAndMissingFlags(t *testing.T) {
 	}
 	if err := run([]string{"storage", "migrate", "--from", "local", "--to", "gcs"}); err == nil {
 		t.Fatal("unknown --to should fail")
+	}
+}
+
+func TestCheckSecretKey(t *testing.T) {
+	if err := checkSecretKey(config.Config{SecretKey: ""}); err != nil {
+		t.Fatalf("empty key: %v", err)
+	}
+	if err := checkSecretKey(config.Config{SecretKey: strings.Repeat("a", 31)}); err == nil {
+		t.Fatal("31 char key: want error")
+	}
+	if err := checkSecretKey(config.Config{SecretKey: strings.Repeat("a", 32)}); err != nil {
+		t.Fatalf("32 char key: %v", err)
+	}
+	if err := checkSecretKey(config.Config{SecretKey: strings.Repeat("a", 64)}); err != nil {
+		t.Fatalf("64 char key: %v", err)
+	}
+}
+
+func TestResetTwoFactorClearsEverything(t *testing.T) {
+	ctx := context.Background()
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	st := store.New(conn)
+
+	hash := "x"
+	u, err := st.CreateUser(ctx, "alice", "alice@example.com", "Alice", &hash, "user", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPendingTOTP(ctx, u.ID, []byte("ciphertext"), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnableTOTP(ctx, u.ID, []byte("ciphertext"), 1, []string{"h1", "h2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetEmailTwoFactor(ctx, u.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateSession(ctx, u.ID, "tokhash", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.GetTwoFactorStatus(ctx, u.ID)
+	if err != nil || !before.TOTPEnabled || !before.EmailEnabled || before.RecoveryCodesLeft != 2 {
+		t.Fatalf("setup status = %+v, %v", before, err)
+	}
+
+	// Surrounding whitespace in the username is tolerated.
+	if err := resetTwoFactor(ctx, st, " alice "); err != nil {
+		t.Fatalf("resetTwoFactor: %v", err)
+	}
+	after, err := st.GetTwoFactorStatus(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.TOTPEnabled || after.EmailEnabled || after.RecoveryCodesLeft != 0 {
+		t.Fatalf("status after reset = %+v; want all off", after)
+	}
+	if _, err := st.GetSessionUser(ctx, "tokhash"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("session after reset err = %v; want ErrNotFound", err)
+	}
+}
+
+func TestResetTwoFactorUnknownUser(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := resetTwoFactor(context.Background(), store.New(conn), "ghost"); err == nil {
+		t.Fatal("want error for unknown user")
+	}
+}
+
+func TestCmdAdminResetTwoFactorRequiresUsername(t *testing.T) {
+	for _, args := range [][]string{nil, {"--username", "  "}} {
+		err := cmdAdminResetTwoFactor(args)
+		if err == nil || !strings.Contains(err.Error(), "--username") {
+			t.Fatalf("args %v: err = %v; want --username error", args, err)
+		}
 	}
 }

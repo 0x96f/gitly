@@ -2,18 +2,6 @@
 
 Work that is planned but not built yet.
 
-## Two-factor sign-in by email
-
-The email is ready; the sign-in flow is not.
-
-- Done: `mail.TwoFactorEmail` renders the code email, and `api.Server.SendTwoFactorCode` sends it. Nothing calls them yet.
-- To do:
-  - Let users turn two-factor sign-in on and off in Settings.
-  - After a correct password, create a short-lived random code. Store only its hash, with an expiry and an attempt counter. Email it with `SendTwoFactorCode`.
-  - Add a page and an endpoint that check the code and only then create the session. Rate limit them, and limit wrong attempts per code.
-  - Decide how two-factor sign-in affects Git over HTTP with a password. Personal access tokens and SSH keys are not affected.
-  - Add tests, including hostile ones: reusing a code, an expired code, guessing too many times, and a code from another account.
-
 ## Required approvals: remaining gaps
 
 Required approvals work, but these edges are known and not handled yet. See [docs/backend/issues-and-pulls.md](docs/backend/issues-and-pulls.md#required-approvals).

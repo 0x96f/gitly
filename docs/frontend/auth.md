@@ -6,6 +6,10 @@ The session is the `gitly_session` cookie, set by the backend. The UI never read
 
 Posts `identifier` (username or email) and `password` through `api.auth.login`, then `router.invalidate()`, then goes to `sanitizeReturnUrl(return_url)`. That function accepts only paths that start with a single `/` and contain no backslash or control characters. Anything else becomes `/`. `server.mjs` repeats the check for `GET /login` and redirects to bare `/login` if the value is unsafe ([architecture.md](architecture.md)).
 
+If the password is right but the account has two-factor on, the reply is `{two_factor_required, challenge, methods, expires_at, email_sent?}` and no session. The page then swaps the form for the shared `TwoFactorStep` component (`components/auth/TwoFactorStep.tsx`) on the same `/login` URL. The challenge token stays in component state only: never in storage or the URL.
+
+`TwoFactorStep` shows one code input (numeric, `autocomplete="one-time-code"`) and links to switch between the returned methods: authenticator app (`totp`), email code (`email`), and recovery code (`recovery`). The email method has a "Send code" or "Resend" button with a 60 second countdown, and a 429 shows a short wait message. It posts to `api.auth.verifyTwoFactor`. A 401 shows "not valid" inline and clears the input. A 429 (too many failed codes) shows the server's message inline and keeps the user on the step. A 410 (expired, used, or too many tries) returns to the password step with the server's message. A success runs the same refresh and redirect as a normal login.
+
 Protected routes send users here with `return_url` ([routing.md](routing.md)). Next to the password label, "Forgot password?" links to `/forgot-password`.
 
 ## Forgot password (`forgot-password.tsx`)
@@ -20,6 +24,7 @@ Invite emails and reset emails both link to `/setup/<token>`. The link works onc
 - The claim returns `kind` (`invite` or `reset`), the username, the email, and a one-time `ticket`. The ticket stays in component state only. Closing or reloading the page loses it, and the link is already spent.
 - A spent, expired, or unknown link shows "This link no longer works", with buttons to reset the password or sign in.
 - The form asks for a password (at least 8 characters, with confirmation). Invites also ask for an optional display name. Submit calls `api.auth.completeSetup({ticket, password, display_name})`, which signs the user in. Then the page invalidates the router and goes to `/`.
+- If the account has an authenticator app on, `completeSetup` does not save the password yet. It returns `two_factor_required` with no session, and the server applies the password when `POST /auth/2fa/verify` succeeds. The page shows `TwoFactorStep` (methods `totp` and `recovery`) and goes to `/` after the code is accepted. Email-only users are signed in directly. On a 410 or "Start over", the page stays on `/setup/<token>` and shows "Your password was not changed" with the message and a link to `/forgot-password` to request a new reset link. The link is already spent.
 - The page sets `<meta name="referrer" content="no-referrer">` so the token in the URL is not sent to other sites.
 
 Backend side: [../backend/security.md](../backend/security.md#invite-setup-and-reset).
@@ -40,6 +45,12 @@ Signed-in only. The tab is in `?tab=`.
 - `ssh-keys`: add (title and public key) and delete keys.
 - `tokens`: create personal access tokens with scopes `repo:read` and `repo:write` and an optional expiry in days, and delete them. The token string is returned once, in `plaintext_token`.
 
+- `security` ("Two-factor"): `components/settings/TwoFactorSection.tsx`. It loads `GET /user/2fa` in the browser (`api.user.twoFactorStatus`) and shows two blocks.
+  - Authenticator app: password, then the QR image (`qr_code` data URI) and the secret for manual entry, then a confirm code. The recovery codes show once, even if the status refresh after the change fails (the page keeps the last status and shows the error above them), with Copy and "Download .txt" and a "save these now" note. When on, it shows `recovery_codes_left`, "New recovery codes" (password and code), and "Turn off" (password and code, which can be a recovery code).
+  - Email codes: password, then a code is emailed, then enter it to turn on. "Turn off" needs the password. A 410 on the code asks the user to start again. A 429 (too many failed codes) shows the server's message inline in the form.
+  - When `totp_available` or `email_available` is false, the matching button is hidden or disabled and a short note says why.
+  - Changes sign out the user's other sessions. The server keeps this browser signed in with a fresh cookie.
+
 Keys and tokens come from `getSettingsDataFn` on load. Changes update local state.
 
 ## Admin console (`admin.users.tsx`)
@@ -49,6 +60,7 @@ Admins only. It is checked in `beforeLoad`, and again by the backend.
 - Filter users by username, display name or email.
 - Create a user with a username, email, optional display name, and role. Admins do not set passwords: Gitly emails the user a one-time link to choose one.
 - "Send reset link" signs the user out and emails a new link. The old password keeps working until the user uses it.
+- "Reset two-factor" (row menu) opens a confirm dialog and calls `api.admin.resetTwoFactor`, which turns off all of the user's second factors and recovery codes.
 - Toggle the admin role and enable or disable an account. You cannot change your own role or status.
 - After create or reset, a banner says the email was sent. When `email_sent` is false (email off or sending failed), the banner shows `setup_url` with a copy button instead, and warns the admin not to open it, since opening spends it.
 - Badges: Admin or User, and Active, Disabled or Pending setup.

@@ -8,6 +8,10 @@
 | Invite/reset link token | `gli_` (invite) or `glr_` (reset) + 32 random bytes | SHA-256 hex in `invite_tokens.token_hash` | Invite and admin reset 7 days (`inviteDuration`); forgot password 1 hour (`resetDuration`). Spent when first opened | Emailed. Returned in `setup_url` only when the email could not be sent |
 | Setup ticket | `glt_` + 32 random bytes | SHA-256 hex in `invite_tokens.claim_hash` | 30 minutes (`setupTicketTTL`), single use | Returned by the claim endpoint; the setup page keeps it in memory |
 | Personal access token | `glp_` + 32 random bytes | SHA-256 hex in `personal_access_tokens` | Optional `expires_in_days` (1 to 3650), else no expiry | `Authorization: Bearer ...` or HTTP Basic password |
+| Two-factor challenge | `glc_` + 32 random bytes | SHA-256 hex in `two_factor_challenges.token_hash` | 10 minutes, 5 code attempts, single use | Returned by login, setup, and email setup. The client sends it back with the code |
+| TOTP secret | 20 random bytes, base32 | AES-256-GCM ciphertext in `user_two_factor` (key from `GITLY_SECRET_KEY`) | Until TOTP is turned off. Pending secrets last 15 minutes | Shown once during setup |
+| Recovery code | `abcd-efgh-ijkl-mnop` (80 random bits) | SHA-256 hex in `two_factor_recovery_codes` | Single use | Shown once when TOTP is turned on or codes are regenerated |
+| Email code | 6 digits | SHA-256 of the challenge token hash and the code, on the challenge row | 10 minutes | Emailed |
 | Password | Argon2id (t=3, m=64 MiB, p=4, 32-byte key, 16-byte salt), PHC string | `users.password_hash` | n/a | Login, Basic auth |
 
 Details:
@@ -38,11 +42,27 @@ Invites and password resets use the same one-time links, stored in `invite_token
 - **Admin reset.** `POST /admin/users/{id}/reset` signs the user out and emails a new link: an invite if the user never set a password, otherwise a reset link that lasts 7 days.
 - **Newest link wins.** Creating a link revokes the user's older unspent links of the same kind.
 - **The link works once, when opened.** The setup page calls `POST /auth/setup/{token}/claim` from the browser after it loads. The claim spends the token (`claimed_at`) and returns the account details plus a setup ticket (`glt_` prefix, 30 minutes, `setupTicketTTL`). Only its hash is stored (`claim_hash`). The page keeps the ticket in memory, so closing or reloading the page leaves the link spent. The page never claims during server rendering, so link previews and mail scanners that do not run scripts do not spend the link. A `GET` never spends it.
-- **Completing.** `POST /auth/setup` takes the ticket, a password (at least 8 characters), and an optional display name. In one transaction (`CompleteAuthClaim`) it marks the link used, sets the password, clears `must_change_password`, revokes the user's other unspent links, and deletes all of the user's sessions. Then it signs the user in. The raw link token is not a ticket.
+- **Completing.** `POST /auth/setup` takes the ticket, a password (at least 8 characters), and an optional display name. In one transaction (`CompleteAuthClaimOrChallenge`) it marks the link used, sets the password and display name, clears `must_change_password`, revokes the user's other unspent links, and deletes all of the user's sessions. Then it signs the user in. For a user with TOTP on, everything after marking the link used waits for the second factor (see [Two-factor sign-in](#two-factor-sign-in)). The raw link token is not a ticket.
 - Invalid, spent, or expired links and tickets, and inactive users, all return 404 `this link was already used or has expired`.
-- The old password keeps working until a reset is completed. Requesting a reset never locks anyone out.
+- The old password keeps working until a reset is completed. For a user with TOTP on, that means until the reset challenge is passed. Requesting a reset never locks anyone out.
 - **Email off.** When email is off, or sending fails, admin create and reset return `email_sent: false` with `setup_url`, so the admin can pass the link on by hand. When the email was sent, the response has no link: the admin opening it would spend it.
 - Changing your own password (`POST /auth/password`) requires the current password. It clears `must_change_password`, deletes all of the user's sessions, and issues a fresh session cookie if the request came with a cookie.
+
+## Two-factor sign-in
+
+The code is in `api/twofactor.go`, `auth/twofactor.go`, and `store/twofactor.go`. A user can turn on an authenticator app (TOTP), email codes, or both.
+
+- **Methods.** TOTP uses 6-digit, 30-second SHA-1 codes and accepts one step of clock drift each way. Turning TOTP on also creates 10 recovery codes. Email codes are 6 digits, sent with `Server.SendTwoFactorCode`.
+- **Secret key.** TOTP secrets are encrypted with `auth.SecretBox` (AES-256-GCM, key = SHA-256 of `GITLY_SECRET_KEY`). The context `totp:<user id>` is authenticated, so a secret copied to another user's row does not decrypt. Without the key, TOTP setup returns 503 `authenticator apps are not configured on this server`. A key shorter than 32 characters stops `gitly serve` at startup (and `NewServer` panics). If the key is lost, users with TOTP on can still sign in with a recovery code, or an admin can reset their two-factor. Gitly never skips the second step.
+- **Login.** With any method on, a correct password returns a challenge instead of a session. The user finishes at `POST /auth/2fa/verify`. When email is the only method, the code is emailed at once. `POST /auth/2fa/email` sends a new code at most once per 60 seconds per challenge.
+- **Password reset.** A reset link only proves the inbox. For a user with TOTP on, completing a reset therefore changes nothing but the link: in the same transaction that marks the link used, it creates a `reset` challenge that holds the new password hash and display name (`pending_password_hash`, `pending_display_name`). The password, display name, `must_change_password`, other links, and sessions all stay as they are, so the old password still works and the new one does not. The reply is the challenge, with methods `totp` and `recovery`. Email is never offered there, because it would not be a second factor. When the challenge is passed, `FinishResetChallenge` does in one transaction what completing does for other users: it uses up the challenge, sets the pending password and display name, clears `must_change_password`, revokes the user's unspent links, and deletes all sessions. Then verify signs the user in. If the challenge expires or runs out of attempts, the old password stays, and the user must ask for a new link. The pending hash is never sent to clients or logged, and it is cleared when the challenge is used or once it has expired. A user with only email codes is signed in directly when the reset completes, as before.
+- **Checking a code.** Verify first looks up the challenge without using an attempt, so a method the challenge does not offer gets 400 for free. Then `ReserveChallengeAttempt` uses up one attempt before any code is checked, so parallel guesses cannot pass 5 attempts. Only a correct code consumes the challenge (`ConsumeTwoFactorChallenge`), and only one request can consume it. Email code hashes are bound to the challenge token hash and compared with `auth.CodesEqual`. A TOTP code is accepted only if its time step is newer than the last accepted step (`AdvanceTOTPStep`), so a code cannot be replayed on a new challenge. Recovery codes are looked up only among the challenge user's unused codes.
+- **Per-account limit.** A user may fail at most 10 codes in 15 minutes (`store.MaxFailedCodesPerUser`, `store.FailedCodesWindow`), counted across all their challenges of every purpose. Without it, someone who knows the password could start new challenges to get 5 more guesses each time. The count is the sum of `attempts` on the user's challenges that expire in the window or later, minus one for each used challenge, since a challenge is used only after a correct code. A reserved attempt counts as failed until its challenge is used. `ReserveChallengeAttempt` checks the count in the same `UPDATE` that adds the attempt, so parallel requests cannot go over it. Over the limit, verify and email enable return 429 `too many attempts, try again later` before any code is checked, even a correct one, and the code is not used up. Challenge rows stay for a day after they expire, so cleanup never removes failures the limit still counts. An admin 2FA reset deletes the challenges and so clears the count.
+- **Errors.** 401 `invalid code` for a wrong code. 410 `this sign-in attempt expired, sign in again` for a used, expired, unknown, or exhausted challenge, or an inactive user. 429 `too many attempts, try again later` for a live challenge whose user is over the per-account limit.
+- **Enabling TOTP** checks the code against the pending secret it read, and `EnableTOTP` turns on only that same ciphertext. If a parallel setup replaced the pending secret in between, enable returns 404 and the user starts again.
+- **Settings** (`/user/2fa/*`) need a session cookie. A PAT gets 403, so a leaked token cannot turn the second factor off. Turning TOTP off and regenerating recovery codes need the password and a TOTP or recovery code. Turning email codes on needs the password and a code emailed to the user. Turning email codes off needs the password. Every change deletes all the user's sessions and issues a fresh cookie, like a password change.
+- **Git transports.** Git Smart HTTP refuses Basic auth with a password (401) when the user has any method on. PATs and SSH keys keep working.
+- **Lost second factor.** An admin calls `POST /admin/users/{id}/2fa/reset`, or the operator runs `gitly admin reset-2fa --username <user>`. Both call `Store.ResetTwoFactor`, which removes every method, recovery code, and challenge, and deletes the user's sessions.
 
 ## `must_change_password`
 
@@ -68,7 +88,7 @@ Valid scopes at creation: `repo:read`, `repo:write`. At least one is required. E
 3. `resolveRepo` with `requireWrite` or `requireOwner`: also needs `repo:write`.
 4. Git Smart HTTP (`githttp.authorize`): `upload-pack` on a private repo needs `repo:read` or `repo:write`. `receive-pack` needs `repo:write`.
 
-Sessions, passwords (HTTP Basic), and SSH keys carry no scope restrictions. In `githttp`, an empty `Scopes` list means "full access" (`hasScope` returns true for it), which is how password auth is represented. PAT creation requires scopes, so a real PAT never has an empty list.
+Sessions, passwords (HTTP Basic), and SSH keys carry no scope restrictions. Password Basic auth is refused for users with two-factor on ([Two-factor sign-in](#two-factor-sign-in)). In `githttp`, an empty `Scopes` list means "full access" (`hasScope` returns true for it), which is how password auth is represented. PAT creation requires scopes, so a real PAT never has an empty list.
 
 ## Repository visibility: 404, never 403
 
@@ -95,6 +115,8 @@ Status codes used by `resolveRepo`: 404 not found or not readable, 401 `authenti
 | `forgotLimiter` | `POST /auth/forgot-password` | 10 per 15 minutes |
 | `tokenLimiter` | `POST /user/tokens` | 30 per minute |
 | `attachmentLimiter` | `POST /repos/{owner}/{repo}/attachments` | 60 per minute |
+| `twoFactorLimiter` | `POST /auth/2fa/verify` and `POST /auth/2fa/email` | 30 per 5 minutes |
+| `twoFactorSettingsLimiter` | Every `POST /user/2fa/*` route | 30 per 5 minutes |
 
 Over the limit: 429 `too many requests, please try again later`. Basic auth on Git Smart HTTP and SSH auth are not rate limited.
 

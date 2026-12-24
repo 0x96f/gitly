@@ -45,6 +45,10 @@ type Config struct {
 	CloudflareAPIToken  string
 	MailFrom            string
 	MailFromName        string
+
+	// SecretKey encrypts stored secrets such as TOTP secrets. Authenticator
+	// app two-factor is off unless it is set (at least 32 characters).
+	SecretKey string
 }
 
 // Load reads configuration from process environment variables with safe defaults.
@@ -101,6 +105,7 @@ func LoadFromEnv(getenv func(string) string) Config {
 		CloudflareAccountID: strings.TrimSpace(getenv("GITLY_CF_ACCOUNT_ID")),
 		CloudflareAPIToken:  strings.TrimSpace(getenv("GITLY_CF_API_TOKEN")),
 		MailFrom:            strings.TrimSpace(getenv("GITLY_MAIL_FROM")),
+		SecretKey:           strings.TrimSpace(getenv("GITLY_SECRET_KEY")),
 		MailFromName:        get("GITLY_MAIL_FROM_NAME", "Gitly"),
 	}
 }

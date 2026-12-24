@@ -15,6 +15,7 @@ import type {
   IssueDetailResponse,
   IssuesListResponse,
   IssueState,
+  LoginReply,
   Label,
   MergeStrategy,
   PersonalAccessToken,
@@ -34,6 +35,9 @@ import type {
   SSHKey,
   StarResponse,
   TagInfo,
+  TOTPSetup,
+  TwoFactorMethod,
+  TwoFactorStatus,
   TreeResponse,
   User,
   UserDashboardResponse,
@@ -187,7 +191,14 @@ export const api = {
       return apiFetch<{ user: User | null }>('/auth/me', opts)
     },
     login(body: { identifier: string; password: string }) {
-      return apiFetch<{ user: User }>('/auth/login', jsonRequest('POST', body))
+      return apiFetch<LoginReply>('/auth/login', jsonRequest('POST', body))
+    },
+    /** Emails a new code for a login challenge. */
+    sendTwoFactorEmail(challenge: string) {
+      return apiFetch<{ ok: boolean }>('/auth/2fa/email', jsonRequest('POST', { challenge }))
+    },
+    verifyTwoFactor(body: { challenge: string; method: TwoFactorMethod; code: string }) {
+      return apiFetch<{ user: User }>('/auth/2fa/verify', jsonRequest('POST', body))
     },
     logout() {
       return apiFetch<{ ok: boolean }>('/auth/logout', jsonRequest('POST'))
@@ -200,7 +211,7 @@ export const api = {
       )
     },
     completeSetup(body: { ticket: string; password: string; display_name?: string }) {
-      return apiFetch<{ user: User }>('/auth/setup', jsonRequest('POST', body))
+      return apiFetch<LoginReply>('/auth/setup', jsonRequest('POST', body))
     },
     forgotPassword(body: { login: string }) {
       return apiFetch<{ ok: boolean; message: string }>(
@@ -234,9 +245,45 @@ export const api = {
     resetUser(id: number) {
       return apiFetch<AdminResetUserResponse>(`/admin/users/${id}/reset`, jsonRequest('POST'))
     },
+    resetTwoFactor(id: number) {
+      return apiFetch<{ ok: boolean }>(`/admin/users/${id}/2fa/reset`, jsonRequest('POST'))
+    },
   },
 
   user: {
+    twoFactorStatus(opts?: ApiRequestOptions) {
+      return apiFetch<TwoFactorStatus>('/user/2fa', opts)
+    },
+    totpSetup(body: { password: string }) {
+      return apiFetch<TOTPSetup>('/user/2fa/totp/setup', jsonRequest('POST', body))
+    },
+    totpEnable(body: { code: string }) {
+      return apiFetch<{ recovery_codes: string[] }>(
+        '/user/2fa/totp/enable',
+        jsonRequest('POST', body),
+      )
+    },
+    totpDisable(body: { password: string; code: string }) {
+      return apiFetch<{ ok: boolean }>('/user/2fa/totp/disable', jsonRequest('POST', body))
+    },
+    regenerateRecoveryCodes(body: { password: string; code: string }) {
+      return apiFetch<{ recovery_codes: string[] }>(
+        '/user/2fa/recovery-codes',
+        jsonRequest('POST', body),
+      )
+    },
+    emailTwoFactorSetup(body: { password: string }) {
+      return apiFetch<{ challenge: string }>(
+        '/user/2fa/email/setup',
+        jsonRequest('POST', body),
+      )
+    },
+    emailTwoFactorEnable(body: { challenge: string; code: string }) {
+      return apiFetch<{ ok: boolean }>('/user/2fa/email/enable', jsonRequest('POST', body))
+    },
+    emailTwoFactorDisable(body: { password: string }) {
+      return apiFetch<{ ok: boolean }>('/user/2fa/email/disable', jsonRequest('POST', body))
+    },
     updateProfile(body: { display_name: string }) {
       return apiFetch<{ user: User }>('/user/profile', jsonRequest('PATCH', body))
     },

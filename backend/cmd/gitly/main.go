@@ -60,7 +60,8 @@ func printUsage() {
   gitly [serve]
   gitly migrate
   gitly storage migrate --from <local|s3> --to <local|s3>
-  gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]`)
+  gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]
+  gitly admin reset-2fa --username <user>`)
 }
 
 func cmdMigrate() error {
@@ -164,9 +165,15 @@ func copyAllObjects(ctx context.Context, src, dst storage.Storage, logf func(str
 	return count, err
 }
 
+const adminUsage = "usage: gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]\n" +
+	"       gitly admin reset-2fa --username <user>"
+
 func cmdAdmin(args []string) error {
+	if len(args) > 0 && args[0] == "reset-2fa" {
+		return cmdAdminResetTwoFactor(args[1:])
+	}
 	if len(args) == 0 || args[0] != "create" {
-		return errors.New("usage: gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]")
+		return errors.New(adminUsage)
 	}
 
 	fs := flag.NewFlagSet("admin create", flag.ContinueOnError)
@@ -214,8 +221,65 @@ func cmdAdmin(args []string) error {
 	return nil
 }
 
+// cmdAdminResetTwoFactor turns off every two-factor method of a user and
+// signs them out everywhere. It is for a user who lost their second factor
+// when no admin can sign in to the web UI.
+func cmdAdminResetTwoFactor(args []string) error {
+	fs := flag.NewFlagSet("admin reset-2fa", flag.ContinueOnError)
+	username := fs.String("username", "", "Username whose two-factor sign-in to reset")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*username) == "" {
+		return errors.New("--username is required")
+	}
+
+	cfg := config.Load()
+	if err := cfg.EnsureDirs(); err != nil {
+		return fmt.Errorf("ensure dirs: %w", err)
+	}
+	conn, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer conn.Close()
+
+	return resetTwoFactor(context.Background(), store.New(conn), *username)
+}
+
+// resetTwoFactor resets two-factor sign-in for username.
+func resetTwoFactor(ctx context.Context, st *store.Store, username string) error {
+	user, err := st.GetUserByUsername(ctx, strings.TrimSpace(username), false)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("user %q not found", username)
+		}
+		return fmt.Errorf("find user: %w", err)
+	}
+	if err := st.ResetTwoFactor(ctx, user.ID); err != nil {
+		return err
+	}
+	fmt.Printf("Turned off two-factor sign-in for %q and signed them out everywhere\n", user.Username)
+	return nil
+}
+
+// checkSecretKey fails startup when GITLY_SECRET_KEY is set but too short,
+// instead of quietly turning authenticator apps off.
+func checkSecretKey(cfg config.Config) error {
+	if cfg.SecretKey == "" {
+		return nil
+	}
+	if _, err := auth.NewSecretBox(cfg.SecretKey); err != nil {
+		return fmt.Errorf("GITLY_SECRET_KEY: %w", err)
+	}
+	return nil
+}
+
 func cmdServe() error {
 	cfg := config.Load()
+	if err := checkSecretKey(cfg); err != nil {
+		return err
+	}
 	if err := cfg.EnsureDirs(); err != nil {
 		return fmt.Errorf("ensure dirs: %w", err)
 	}

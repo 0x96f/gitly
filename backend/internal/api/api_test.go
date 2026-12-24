@@ -128,6 +128,13 @@ func newTestEnvWithMail(t *testing.T, mailOn bool) *testEnv {
 // api.WithStorage.
 func newTestEnvOpts(t *testing.T, mailOn bool, extra ...api.Option) *testEnv {
 	t.Helper()
+	return newTestEnvCfg(t, mailOn, nil, extra...)
+}
+
+// newTestEnvCfg is newTestEnvOpts with a hook that can change the config
+// before the server is built, for example to set SecretKey.
+func newTestEnvCfg(t *testing.T, mailOn bool, tweak func(*config.Config), extra ...api.Option) *testEnv {
+	t.Helper()
 	tmp := t.TempDir()
 	cfg := config.Config{
 		HTTPAddr:       "127.0.0.1:0",
@@ -138,6 +145,9 @@ func newTestEnvOpts(t *testing.T, mailOn bool, extra ...api.Option) *testEnv {
 		SSHPort:        2222,
 		DataDir:        tmp,
 		SecureCookies:  false,
+	}
+	if tweak != nil {
+		tweak(&cfg)
 	}
 	if err := cfg.EnsureDirs(); err != nil {
 		t.Fatalf("EnsureDirs: %v", err)

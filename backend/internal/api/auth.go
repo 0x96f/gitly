@@ -77,6 +77,18 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// With two-factor on, the password alone gives no session. The client
+	// gets a challenge to finish at /auth/2fa/verify.
+	st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if st.Enabled() {
+		s.startSignInChallenge(w, r, user, st, store.ChallengeLogin)
+		return
+	}
+
 	if err := s.createAndSetSession(w, r, user.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
@@ -136,7 +148,9 @@ func (s *Server) handleAuthSetupClaim(w http.ResponseWriter, r *http.Request) {
 
 // handleAuthSetupComplete sets the password with a ticket from
 // handleAuthSetupClaim, signs the user out of every other session, and signs
-// them in here.
+// them in here. For a user with TOTP on it changes nothing yet: it returns a
+// reset challenge, and the new password and display name are applied only
+// when that challenge is passed at /auth/2fa/verify.
 func (s *Server) handleAuthSetupComplete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Ticket      string  `json:"ticket"`
@@ -162,13 +176,36 @@ func (s *Server) handleAuthSetupComplete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	user, _, err := s.store.CompleteAuthClaim(r.Context(), auth.HashToken(req.Ticket), pwHash, req.DisplayName)
+	// A challenge token is made up front. The store uses it only if the user
+	// has TOTP on, in the same transaction that spends the link.
+	chToken, chHash, err := auth.GenerateToken("glc_")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to start two-factor sign-in")
+		return
+	}
+	chExpires := time.Now().UTC().Add(challengeTTL)
+	res, err := s.store.CompleteAuthClaimOrChallenge(r.Context(), auth.HashToken(req.Ticket), pwHash, req.DisplayName,
+		store.PendingResetChallenge{TokenHash: chHash, ExpiresAt: chExpires})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, invalidLinkMessage)
 			return
 		}
 		writeStoreError(w, err)
+		return
+	}
+	user := res.User
+
+	// A user with an authenticator app must pass it before the password
+	// changes and before getting a session. Email codes are not offered: the
+	// link already proved the inbox, so email would not be a second factor.
+	if res.Deferred {
+		st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+		writeChallenge(w, chToken, challengeMethods(st, store.ChallengeReset), chExpires, nil)
 		return
 	}
 
