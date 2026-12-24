@@ -91,7 +91,7 @@ export function FileTreeTable({
                 compact ? "py-1.5" : "py-2",
               ].join(" ")}
             >
-              <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-[46%]">
+              <div className="flex min-w-0 flex-1 items-center gap-2 sm:w-[40%] sm:flex-none">
                 {isDir ? (
                   <Folder className="size-4 shrink-0 fill-foreground-muted/15 text-foreground-muted" />
                 ) : isMd ? (
@@ -136,7 +136,7 @@ export function FileTreeTable({
                 ) : null}
               </div>
 
-              <div className="shrink-0 text-right text-xs text-foreground-subtle tabular-nums">
+              <div className="shrink-0 whitespace-nowrap text-right text-xs text-foreground-subtle tabular-nums">
                 {entry.last_commit?.authored_at ? (
                   <RelativeTime date={entry.last_commit.authored_at} />
                 ) : null}
