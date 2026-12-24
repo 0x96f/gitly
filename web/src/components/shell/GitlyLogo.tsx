@@ -9,6 +9,8 @@ export function GitlyLogo({
 }: GitlyLogoProps) {
   return (
     <svg
+      width={29}
+      height={16}
       viewBox="0 0 82 46"
       fill="none"
       aria-hidden={ariaHidden}

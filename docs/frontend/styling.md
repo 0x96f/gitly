@@ -9,11 +9,13 @@
 
 ## Flash prevention
 
-`__root.tsx` puts `THEME_INIT_SCRIPT` inline in `<head>`. It runs before the body paints. It reads the cookie, checks `prefers-color-scheme` for `system`, and sets the `dark` class, `data-theme` and `color-scheme` on `<html>`. The `<html>` tag has `suppressHydrationWarning` because of this. Pre-highlighted code is the exception ([known-issues.md](known-issues.md)).
+`__root.tsx` places `THEME_INIT_SCRIPT` inline in `<head>` before `<HeadContent />`. It runs before stylesheets and the body are evaluated. It reads the cookie, checks `prefers-color-scheme` for `system`, and sets the `dark` class, `data-theme`, and `color-scheme` on `<html>`. The `<html>` tag has `suppressHydrationWarning` because of this.
+
+`__root.tsx` imports `~/styles/app.css` as a side-effect import so TanStack Start tracks the stylesheet in its route manifest. In `web/vite.config.ts`, `tanstackStart` enables `server.build.inlineCss`. Production SSR inlines the compiled CSS into `<head>` before first paint, and dev serves it through TanStack Start's SSR dev stylesheet. Pre-highlighted code is the exception ([known-issues.md](known-issues.md)).
 
 ## Tailwind v4 setup
 
-Tailwind is loaded through the `@tailwindcss/vite` plugin and `@import "tailwindcss"` in `web/src/styles/app.css`. There is no Tailwind config file. Design tokens are declared in an `@theme` block as `--color-*` variables, which become utilities such as `bg-background-subtle`, `text-foreground-muted` and `border-border-default`.
+Tailwind is loaded through the `@tailwindcss/vite` plugin and `@import "tailwindcss"` in `web/src/styles/app.css`, imported by `web/src/routes/__root.tsx`. There is no Tailwind config file. Design tokens are declared in an `@theme` block as `--color-*` variables, which become utilities such as `bg-background-subtle`, `text-foreground-muted` and `border-border-default`.
 
 - The palette is based on the 0x96f theme (darker variant). Light mode uses the same hues, darkened so text meets WCAG AA contrast.
 - Token groups: `background-*`, `foreground-*`, `border-*`. Use tokens, not raw colors, so both themes work.

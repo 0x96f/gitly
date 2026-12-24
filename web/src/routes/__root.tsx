@@ -14,7 +14,7 @@ import { buttonVariants } from "~/components/ui";
 import { getCurrentUserFn } from "~/lib/auth-server";
 import { THEME_INIT_SCRIPT } from "~/lib/theme";
 import type { User } from "~/lib/types";
-import appCss from "~/styles/app.css?url";
+import "~/styles/app.css";
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -61,7 +61,6 @@ export const Route = createRootRouteWithContext<RouterContext>()({
         rel: "stylesheet",
         href: "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap",
       },
-      { rel: "stylesheet", href: appCss },
     ],
   }),
   component: RootComponent,
@@ -118,8 +117,8 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        <HeadContent />
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <HeadContent />
       </head>
       <body className="min-h-screen flex flex-col bg-background-canvas text-foreground-default antialiased">
         {children}
