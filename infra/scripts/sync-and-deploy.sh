@@ -117,6 +117,11 @@ docker compose version
 caddy version
 python3 -c 'import boto3'
 mkdir -p /opt/gitly /opt/gitly/data /opt/gitly/db /etc/gitly
+# The backup service runs as uid/gid 10001 (the container's gitly user).
+# systemd needs a host passwd/group entry for it, or the unit fails with 217/USER.
+getent group 10001 >/dev/null || groupadd --system --gid 10001 gitly
+getent passwd 10001 >/dev/null || useradd --system --uid 10001 --gid 10001 \
+  --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin gitly
 chown 10001:10001 /opt/gitly/data /opt/gitly/db
 chmod 0700 /opt/gitly/data /opt/gitly/db
 chown root:10001 /etc/gitly

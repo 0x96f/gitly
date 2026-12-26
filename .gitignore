@@ -21,7 +21,7 @@ infra/node_modules/
 infra/.sst/
 infra/.env
 infra/.env.local
-deploy/__pycache__/
+__pycache__/
 
 # OS / Editor
 .DS_Store

@@ -15,7 +15,7 @@ The `infra/` directory provisions and deploys a full production stack in one com
 - **Cloudflare DNS:** Creates `A` and `AAAA` records set to **DNS only** (grey cloud) so Caddy handles TLS, Git SSH works on the same host, and Git HTTPS pushes avoid Cloudflare's 100 MB upload cap.
 - **Cloudflare R2 bucket:** Stores `attachments/` permanently and auto-expires `backups/` after 2 days (`GITLY_BACKUP_RETENTION_DAYS`).
 - **2-container production stack:** Runs `deploy/docker-compose.r2.yml` (`backend` and `web` only, with no SeaweedFS or Litestream).
-- **Daily backup timer:** Installs `gitly-backup.timer`, which runs `/usr/local/bin/gitly-backup.py` as uid `10001`.
+- **Daily backup timer:** Installs `gitly-backup.timer`, which runs `/usr/local/bin/gitly-backup.py` as uid `10001`. The deploy creates a host system user `gitly` with uid and gid `10001` so systemd can start the service.
 
 ### Prerequisites
 

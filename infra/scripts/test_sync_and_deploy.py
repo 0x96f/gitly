@@ -45,6 +45,22 @@ class TestSyncAndDeployScript(unittest.TestCase):
             f"Found piped ssh combined with heredoc: {bad.group(0) if bad else ''}",
         )
 
+    def test_host_user_and_group_10001_created_before_backup_timer(self) -> None:
+        # The backup unit runs as User=10001; systemd fails with 217/USER if the
+        # host has no passwd/group entry for it.
+        group = re.search(
+            r"getent group 10001 >/dev/null \|\| groupadd\b[^\n]*--gid 10001", self.script_text
+        )
+        user = re.search(
+            r"getent passwd 10001 >/dev/null \|\| useradd\b(?:[^\n]*\\\n)*[^\n]*--uid 10001",
+            self.script_text,
+        )
+        self.assertIsNotNone(group, "missing guarded groupadd for gid 10001")
+        self.assertIsNotNone(user, "missing guarded useradd for uid 10001")
+        timer = self.script_text.index("systemctl enable --now gitly-backup.timer")
+        self.assertLess(group.start(), timer)
+        self.assertLess(user.start(), timer)
+
     def test_remote_sync_cmd_extracts_tar_from_stdin_and_preserves_data(self) -> None:
         remote_cmd = extract_single_quoted_var(self.script_text, "REMOTE_SYNC_CMD")
 
