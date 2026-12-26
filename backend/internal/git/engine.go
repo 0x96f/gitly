@@ -102,7 +102,34 @@ func ValidateRef(ref string) error {
 			return fmt.Errorf("%w: illegal character %q", ErrInvalidRef, c)
 		}
 	}
+	if isRootPseudoRef(ref) {
+		return fmt.Errorf("%w: pseudo-ref %q is not allowed", ErrInvalidRef, ref)
+	}
 	return nil
+}
+
+// isRootPseudoRef reports whether ref is a root-level pseudo-ref other than
+// HEAD, such as FETCH_HEAD, ORIG_HEAD, MERGE_HEAD, or AUTO_MERGE. These files
+// can point at objects fetched from another repository, so callers must not
+// be able to resolve them. Lowercase names are left alone: git treats them as
+// branch or tag names, not root refs.
+func isRootPseudoRef(ref string) bool {
+	if ref == "HEAD" || strings.Contains(ref, "/") {
+		return false
+	}
+	if ref == "AUTO_MERGE" {
+		return true
+	}
+	name, ok := strings.CutSuffix(ref, "_HEAD")
+	if !ok || name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if c := name[i]; (c < 'A' || c > 'Z') && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateRelPath checks that p is a clean repository-relative path with no traversal,

@@ -33,6 +33,7 @@ type mockSSHBackend struct {
 	repos       map[string]*sshRepo // "owner/repo" -> repo
 	pushedRepos []int64
 	pushers     []int64
+	resolves    int // number of ResolveRepoAccess calls
 }
 
 func newMockSSHBackend() *mockSSHBackend {
@@ -46,6 +47,18 @@ func (m *mockSSHBackend) addKey(fp string, userID int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.keys[fp] = userID
+}
+
+func (m *mockSSHBackend) removeKey(fp string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.keys, fp)
+}
+
+func (m *mockSSHBackend) resolveCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.resolves
 }
 
 func (m *mockSSHBackend) addRepo(owner, repo string, r *sshRepo) {
@@ -67,6 +80,7 @@ func (m *mockSSHBackend) AuthenticateSSHKey(_ context.Context, fingerprint strin
 func (m *mockSSHBackend) ResolveRepoAccess(_ context.Context, owner, repo string, userID int64) (*RepoAccess, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.resolves++
 	r, ok := m.repos[owner+"/"+repo]
 	if !ok {
 		return nil, nil
@@ -443,4 +457,152 @@ func TestSSHServer(t *testing.T) {
 		}
 		_ = bobClient.Close()
 	})
+}
+
+// startRevocationTestServer starts a server with one repo, alice/demo, that
+// user 1 can read and write. tweak, when set, runs before Serve so a test can
+// change the server config.
+func startRevocationTestServer(t *testing.T, backend *mockSSHBackend, tweak func(*Server)) string {
+	t.Helper()
+	engine := git.NewEngine(t.TempDir())
+	const repoID int64 = 7
+	if err := engine.InitWithReadme(context.Background(), repoID, "main", "demo", "", "Alice", "alice@example.com"); err != nil {
+		t.Fatalf("init repo: %v", err)
+	}
+	backend.addRepo("alice", "demo", &sshRepo{
+		id:        repoID,
+		isPrivate: true,
+		readers:   map[int64]bool{1: true},
+		writers:   map[int64]bool{1: true},
+	})
+
+	srv, err := NewServer("127.0.0.1:0", filepath.Join(t.TempDir(), "host_ed25519"), engine, backend)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if tweak != nil {
+		tweak(srv)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	serveErrCh := make(chan error, 1)
+	go func() { serveErrCh <- srv.Serve(ln) }()
+	t.Cleanup(func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("srv.Close: %v", err)
+		}
+		if err := <-serveErrCh; err != nil {
+			t.Errorf("srv.Serve: %v", err)
+		}
+	})
+	return ln.Addr().String()
+}
+
+// runUploadPack opens a new session channel on client and runs
+// git-upload-pack for alice/demo. The client sends a flush packet so
+// upload-pack ends cleanly after the ref advertisement.
+func runUploadPack(t *testing.T, client *ssh.Client) (stdout, stderr string, err error) {
+	t.Helper()
+	sess, err := client.NewSession()
+	if err != nil {
+		return "", "", err
+	}
+	defer sess.Close()
+	var outBuf, errBuf strings.Builder
+	sess.Stdin = strings.NewReader("0000")
+	sess.Stdout = &outBuf
+	sess.Stderr = &errBuf
+	err = sess.Run("git-upload-pack 'alice/demo.git'")
+	return outBuf.String(), errBuf.String(), err
+}
+
+func dialAs(t *testing.T, addr string, signer ssh.Signer) *ssh.Client {
+	t.Helper()
+	client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
+		User:            "git",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	})
+	if err != nil {
+		t.Fatalf("ssh dial: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// TestSSHKeyRecheckedOnEveryCommand checks that a key change after the
+// handshake stops new commands on the same, already-open connection.
+func TestSSHKeyRecheckedOnEveryCommand(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(b *mockSSHBackend, fp string)
+	}{
+		{"deleted key", func(b *mockSSHBackend, fp string) { b.removeKey(fp) }},
+		{"key moved to another user", func(b *mockSSHBackend, fp string) { b.addKey(fp, 99) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, signer, fp := generateTestClientKey(t)
+			backend := newMockSSHBackend()
+			backend.addKey(fp, 1)
+			addr := startRevocationTestServer(t, backend, nil)
+			client := dialAs(t, addr, signer)
+
+			out, errOut, err := runUploadPack(t, client)
+			if err != nil {
+				t.Fatalf("first upload-pack failed: %v\nstderr: %s", err, errOut)
+			}
+			if !strings.Contains(out, "refs/heads/main") {
+				t.Fatalf("expected ref advertisement, got %q", out)
+			}
+			before := backend.resolveCount()
+
+			tc.change(backend, fp)
+
+			out, errOut, err = runUploadPack(t, client)
+			var exitErr *ssh.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 {
+				t.Fatalf("expected non-zero exit after key change, got err=%v stdout=%q", err, out)
+			}
+			if !strings.Contains(errOut, "ERROR: permission denied") {
+				t.Fatalf("expected generic permission denied, got stderr %q", errOut)
+			}
+			if strings.Contains(out, "refs/heads/") {
+				t.Fatalf("git ran after key change: %q", out)
+			}
+			if got := backend.resolveCount(); got != before {
+				t.Fatalf("ResolveRepoAccess ran after key change: %d calls, want %d", got, before)
+			}
+		})
+	}
+}
+
+// TestSSHMissingFingerprintRefused is a hostile test: if the connection's
+// permissions carry a user ID but no key fingerprint, no command may run.
+func TestSSHMissingFingerprintRefused(t *testing.T) {
+	_, signer, fp := generateTestClientKey(t)
+	backend := newMockSSHBackend()
+	backend.addKey(fp, 1)
+	addr := startRevocationTestServer(t, backend, func(s *Server) {
+		s.sshConfig.PublicKeyCallback = func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+			return &ssh.Permissions{Extensions: map[string]string{"user_id": "1"}}, nil
+		}
+	})
+	client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
+		User:            "git",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	})
+	if err == nil {
+		defer client.Close()
+		out, _, runErr := runUploadPack(t, client)
+		if runErr == nil || strings.Contains(out, "refs/heads/") {
+			t.Fatalf("command ran without a key fingerprint: err=%v stdout=%q", runErr, out)
+		}
+	}
+	if got := backend.resolveCount(); got != 0 {
+		t.Fatalf("ResolveRepoAccess ran without a key fingerprint: %d calls", got)
+	}
 }

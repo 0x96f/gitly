@@ -14,18 +14,20 @@
 - A PR stores `base_branch`, `head_repo_id`, `head_branch`, and the SHAs seen at creation or last sync. Same-repo and cross-fork PRs use the same code. Cross-fork means `head_repo_id != repo_id`.
 - **Creation** (`handleCreatePull`): validates both branch names, resolves the head repo (the viewer must be able to read it, with PAT scope rules), resolves `refs/heads/<base>` in the base repo and `refs/heads/<head>` in the head repo, creates the row, then runs `SyncPRHead` so `refs/pull/<n>/head` exists in the base repo, then computes `mergeable`.
 - **Head sync.** The head commit is re-synced in three places: on push (`OnPush`), when an open PR's diff is computed and `refs/pull/<n>/head` is missing (`computePRDiff`), and just before merging.
+- **Head access.** A cross-fork PR syncs its head only while its author is active and can read the head repo (`TransportAdapter.prHeadAccessible`). The read check at creation is not enough, because the author can later be removed as a collaborator or the head repo can become private. When the author loses access, `OnPush` skips the PR, and `computePRDiff` never fetches from the head repo. The PR shows its last synced `refs/pull/<n>/head` (or the stored `head_sha`) and reports `mergeable: false`. Merging it returns 409 `head repository is no longer accessible to the pull request author`, before any sync. Same-repo PRs are not affected.
 - **Diff and mergeability** (`computePRDiff`): for open PRs, base is `refs/heads/<base_branch>` (falling back to the stored `base_sha`) and head is `refs/pull/<n>/head` (falling back to `head_sha`). For merged and closed PRs it compares the stored `base_sha` with the stored `head_sha`. `mergeable` is reported only for open PRs (it is false otherwise). `mergeable` is not stored in the database.
 - **Reviews.** A review has a state (`approved`, `changes_requested`, `commented`), an optional body, the PR head SHA at the time, and optional inline comments that are created in the same transaction. `pull.reviews_summary` counts, per reviewer, only the latest `approved` or `changes_requested` review. Reviews gate merging only when the repo turns on required approvals (see [Required approvals](#required-approvals)). By default they do not, and anyone who can read the repo may approve.
 - **Required approvals.** See the section below.
 - **Inline comments.** Anchored to `path`, `side` (`left` or `right`), `line`, and an optional `start_line` (1 to `line`) for ranges. Each stores the `commit_sha` it was made on. `reply_to_id` must refer to a comment in the same PR. A comment can be standalone (no `review_id`) or part of a review. `resolved` is a flag any permitted user can toggle.
 - **Merge flow** (`handleMergePull`):
   1. Requires write access. Only `open` PRs. 409 otherwise. If the repo requires approvals, the approval gate runs here, before any Git work (see [Required approvals](#required-approvals)).
-  2. Best-effort `SyncPRHead`, then updates `base_sha` and `head_sha`.
-  3. Picks `refs/pull/<n>/head` as the head ref (falls back to `head_sha`).
-  4. Decides whether the head branch may be deleted. If `delete_branch` is true, it is allowed when the PR is same-repo, or when the merger has write access to the head repo (`Store.CanWriteRepo`).
-  5. `Engine.MergePR` ([git.md](git.md#merge-strategies-mergepr)). Default title: `Merge pull request #<n>: <title>`.
-  6. `MarkPullRequestMerged` stores the merge SHA, strategy, merger, and time.
-  7. `TouchRepoUpdatedAt` and `OnPush`, so other PRs that use the base repo as head repo are re-synced.
+  2. For a cross-fork PR whose author can no longer read the head repo, returns 409 (see **Head access** above).
+  3. Best-effort `SyncPRHead`, then updates `base_sha` and `head_sha`.
+  4. Picks `refs/pull/<n>/head` as the head ref (falls back to `head_sha`).
+  5. Decides whether the head branch may be deleted. If `delete_branch` is true, it is allowed when the PR is same-repo, or when the merger has write access to the head repo (`Store.CanWriteRepo`).
+  6. `Engine.MergePR` ([git.md](git.md#merge-strategies-mergepr)). Default title: `Merge pull request #<n>: <title>`.
+  7. `MarkPullRequestMerged` stores the merge SHA, strategy, merger, and time.
+  8. `TouchRepoUpdatedAt` and `OnPush`, so other PRs that use the base repo as head repo are re-synced.
   
   If the Git merge succeeds but `MarkPullRequestMerged` fails, the repo is merged but the PR stays open. There is no rollback.
 - Deleting a head repo does not delete PRs in other repos. They are repointed to their base repo ([database.md](database.md#schema-overview)).

@@ -68,6 +68,11 @@ func (t *TransportAdapter) OnPush(_ context.Context, repoID, pusherID int64) {
 		return
 	}
 	for _, pr := range openPRs {
+		// Skip PRs whose author can no longer read this repo, so the
+		// base repo stops receiving commits the author may not share.
+		if !t.prHeadAccessible(ctx, &pr) {
+			continue
+		}
 		newHeadSHA, err := t.git.SyncPRHead(ctx, pr.RepoID, pr.HeadRepoID, pr.Number, pr.HeadBranch)
 		if err != nil || newHeadSHA == "" {
 			continue
@@ -82,6 +87,24 @@ func (t *TransportAdapter) OnPush(_ context.Context, repoID, pusherID int64) {
 			t.notifier.prPushed(ctx, pr, pusherID)
 		}
 	}
+}
+
+// prHeadAccessible reports whether the PR may copy commits from its head repo.
+// A same-repo PR always may. A cross-fork PR may only while its author is an
+// active user who can still read the head repo. Access is checked at creation
+// only, so this stops a PR from copying commits pushed after the author was
+// removed as a collaborator or the head repo was made private.
+func (t *TransportAdapter) prHeadAccessible(ctx context.Context, pr *store.PullRequest) bool {
+	if pr.HeadRepoID == pr.RepoID {
+		return true
+	}
+	author, err := t.store.GetUserByID(ctx, pr.AuthorID, false)
+	if err != nil || author == nil || !author.IsActive {
+		return false
+	}
+	authorID := pr.AuthorID
+	canRead, err := t.store.CanReadRepo(ctx, pr.HeadRepoID, &authorID)
+	return err == nil && canRead
 }
 
 type httpTransportBackend struct {

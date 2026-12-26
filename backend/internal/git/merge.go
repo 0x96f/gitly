@@ -28,7 +28,7 @@ func (e *Engine) SyncPRHead(ctx context.Context, baseRepoID, headRepoID int64, p
 	prRef := fmt.Sprintf("refs/pull/%d/head", prNumber)
 	headPath := e.RepoPath(headRepoID)
 	refspec := fmt.Sprintf("+refs/heads/%s:%s", headBranch, prRef)
-	if _, err := e.gitRepo(ctx, baseRepoID, "fetch", "--no-tags", "--force", headPath, refspec); err != nil {
+	if _, err := e.gitRepo(ctx, baseRepoID, "fetch", "--no-tags", "--force", "--no-write-fetch-head", headPath, refspec); err != nil {
 		return "", fmt.Errorf("sync PR head: %w", err)
 	}
 
@@ -178,7 +178,7 @@ func (e *Engine) fetchToTempRef(ctx context.Context, baseRepoID, headRepoID int6
 
 	tmpRef = "refs/gitly-tmp/" + randomHex(12)
 	refspec := fmt.Sprintf("+%s:%s", srcSpec, tmpRef)
-	if _, err := e.gitRepo(ctx, baseRepoID, "fetch", "--no-tags", "--force", e.RepoPath(headRepoID), refspec); err != nil {
+	if _, err := e.gitRepo(ctx, baseRepoID, "fetch", "--no-tags", "--force", "--no-write-fetch-head", e.RepoPath(headRepoID), refspec); err != nil {
 		return "", "", fmt.Errorf("fetch cross-fork ref: %w", err)
 	}
 	return resolvedHead, tmpRef, nil

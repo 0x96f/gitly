@@ -31,7 +31,7 @@ Runs for every `/api/v1/*` request, after the CSRF check:
 
 A session request has no PAT scopes, so it has full user access. Context keys are `ctxKeyUser` and `ctxKeyPATScopes`. Read them with `currentUser(r)` and `currentPATScopes(r)`.
 
-Disabling a user takes effect right away: `UpdateUserAdmin` deletes their sessions, and PAT, SSH-key, and Basic-auth lookups all join on `is_active = 1`. The SSH adapter also re-checks `IsActive` on every command, so an already-open SSH connection is refused (`security_test.go` covers this).
+Disabling a user takes effect right away: `UpdateUserAdmin` deletes their sessions, and PAT, SSH-key, and Basic-auth lookups all join on `is_active = 1`. The SSH adapter also re-checks `IsActive` on every command, so an already-open SSH connection is refused (`security_test.go` covers this). The SSH server also re-checks on every command that the key used to sign in still exists and still belongs to the same user. So deleting a key stops new commands on an already-open connection. A command that is already running finishes (`gitssh/server_test.go` covers this).
 
 ## Invite, setup, and reset
 

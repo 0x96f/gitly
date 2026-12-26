@@ -12,7 +12,7 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 
 ### Validation
 
-- `ValidateRef(ref)`: not empty, at most 256 bytes. Must not start with `-`, `.`, or `/`. Must not end with `/`, `.`, or `.lock`. No `..`, `@{`, `//`, `/.`. No control characters, space, or any of `~ ^ : ? * [ \ ; $ ` | & ( ) < >`. Errors wrap `ErrInvalidRef`.
+- `ValidateRef(ref)`: not empty, at most 256 bytes. Must not start with `-`, `.`, or `/`. Must not end with `/`, `.`, or `.lock`. No `..`, `@{`, `//`, `/.`. No control characters, space, or any of `~ ^ : ? * [ \ ; $ ` | & ( ) < >`. Root pseudo-refs other than `HEAD` are rejected: `AUTO_MERGE` and any name with no `/` that matches `^[A-Z_]+_HEAD$` (`FETCH_HEAD`, `ORIG_HEAD`, `MERGE_HEAD`, and so on). They can point at objects from another repo, so readers must not resolve them. Errors wrap `ErrInvalidRef`.
 - `ValidateRelPath(p)`: empty means the repo root. No NUL, no leading `/`, no backslash, and no `.` or `..` or empty segment. One trailing `/` is allowed and stripped by `cleanRelPath`. Errors wrap `ErrInvalidPath`.
 - Every public method that takes a ref or path calls these first. `ResolveRef` validates, then runs `rev-parse --verify --quiet <ref>^{commit}` and requires a 40-character result, so SHAs, branches, and tags all work.
 - Tree and blob reads use `<sha>:<path>` specs with the already-resolved SHA.
@@ -45,9 +45,9 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 
 ### Compare, mergeability, and PR refs
 
-- `Compare(baseRepoID, baseRef, headRepoID, headRef)` resolves both sides. For a cross-fork head, `fetchToTempRef` fetches the head into `refs/gitly-tmp/<random>` in the base repo and deletes that ref when done. It lists up to 250 commits in `base..head`, then produces `diff -M` output (name-status, numstat, patch). It uses `base...head` (merge-base diff), and falls back to `base..head` if there is no merge base.
+- `Compare(baseRepoID, baseRef, headRepoID, headRef)` resolves both sides. For a cross-fork head, `fetchToTempRef` fetches the head into `refs/gitly-tmp/<random>` in the base repo and deletes that ref when done. Every `git fetch` in the engine passes `--no-write-fetch-head`, so a cross-repo fetch leaves no `FETCH_HEAD` in the base repo that would point at the other repo's commit. It lists up to 250 commits in `base..head`, then produces `diff -M` output (name-status, numstat, patch). It uses `base...head` (merge-base diff), and falls back to `base..head` if there is no merge base.
 - `CheckMergeable` runs `git merge-tree --write-tree --name-only <base> <head>`. Exit 0 means clean. Exit 1 means conflicts, and the file names after the tree line are returned as `conflict_files`. Other failures return an error, and `Compare` reports `mergeable: false` with no conflict files in that case. This needs Git 2.38 or newer.
-- `refs/pull/<n>/head` lives in the **base** repo. `SyncPRHead(baseRepoID, headRepoID, n, headBranch)` runs `git fetch --no-tags --force <head repo path> +refs/heads/<branch>:refs/pull/<n>/head` and returns the new SHA. It holds the base repo's lock. This is how cross-fork PRs get their head commits into the base repo, and how a PR keeps working after the head branch is deleted.
+- `refs/pull/<n>/head` lives in the **base** repo. `SyncPRHead(baseRepoID, headRepoID, n, headBranch)` runs `git fetch --no-tags --force --no-write-fetch-head <head repo path> +refs/heads/<branch>:refs/pull/<n>/head` and returns the new SHA. It holds the base repo's lock. This is how cross-fork PRs get their head commits into the base repo, and how a PR keeps working after the head branch is deleted.
 
 ### Merge strategies (`MergePR`)
 
@@ -132,6 +132,6 @@ A nonexistent repo and an unreadable private repo look the same to anonymous cal
 
 1. `TouchRepoUpdatedAt`.
 2. If `refs/heads/<default_branch>` does not exist (for example, the first push used a different branch name), takes the newest branch from `ListBranches`, sets `HEAD` to it with `SetDefaultBranch`, and saves it with `UpdateRepo`.
-3. For every open PR whose **head repo** is the pushed repo (`ListOpenPRsForHeadRepo`), runs `SyncPRHead` into the PR's base repo, resolves the base branch SHA, and saves both with `UpdatePRSHAs`. When the PR's head commit changed, it emails the PR's watchers and participants that the pusher pushed ([issues-and-pulls.md](issues-and-pulls.md#email-notifications)).
+3. For every open PR whose **head repo** is the pushed repo (`ListOpenPRsForHeadRepo`), skips the PR when it is cross-fork and its author is inactive or can no longer read the head repo (`prHeadAccessible`). Otherwise it runs `SyncPRHead` into the PR's base repo, resolves the base branch SHA, and saves both with `UpdatePRSHAs`. When the PR's head commit changed, it emails the PR's watchers and participants that the pusher pushed ([issues-and-pulls.md](issues-and-pulls.md#email-notifications)).
 
 `handleMergePull` also calls `OnPush` after a successful merge, with the merger as the pusher, because the base branch moved.

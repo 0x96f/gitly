@@ -145,8 +145,12 @@ func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (*git
 	prRef := fmt.Sprintf("refs/pull/%d/head", pr.Number)
 
 	if pr.State == "open" {
+		// When the author can no longer read the head repo, never fetch from it.
+		// The PR shows the last synced refs/pull/<n>/head (or head_sha) instead.
+		headAccessible := s.transport.prHeadAccessible(ctx, pr)
+
 		// Ensure refs/pull/<n>/head is up to date when the head branch still exists.
-		if _, err := s.git.ResolveRef(ctx, pr.RepoID, prRef); err != nil {
+		if _, err := s.git.ResolveRef(ctx, pr.RepoID, prRef); err != nil && headAccessible {
 			if syncedSHA, sErr := s.git.SyncPRHead(ctx, pr.RepoID, pr.HeadRepoID, pr.Number, pr.HeadBranch); sErr == nil && syncedSHA != "" {
 				pr.HeadSHA = syncedSHA
 			}
@@ -160,7 +164,12 @@ func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (*git
 		if _, err := s.git.ResolveRef(ctx, pr.RepoID, headRef); err != nil {
 			headRef = pr.HeadSHA
 		}
-		return s.git.Compare(ctx, pr.RepoID, baseRef, pr.RepoID, headRef)
+		cmp, err := s.git.Compare(ctx, pr.RepoID, baseRef, pr.RepoID, headRef)
+		if err == nil && cmp != nil && !headAccessible {
+			// handleMergePull refuses such a PR, so do not report it as mergeable.
+			cmp.Mergeable = false
+		}
+		return cmp, err
 	}
 
 	// Merged or closed PR: compare stored snapshot SHAs (prefer refs/pull/<n>/head if HeadSHA isn't found directly).
@@ -798,6 +807,13 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 	}
 	if strategy != "merge" && strategy != "squash" && strategy != "rebase" {
 		writeError(w, http.StatusBadRequest, "strategy must be 'merge', 'squash', or 'rebase'")
+		return
+	}
+
+	// Refuse before any sync or fetch when the author can no longer read the
+	// head repo, so merging cannot copy commits the author may not share.
+	if !s.transport.prHeadAccessible(ctx, pr) {
+		writeError(w, http.StatusConflict, "head repository is no longer accessible to the pull request author")
 		return
 	}
 

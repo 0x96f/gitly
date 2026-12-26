@@ -3,6 +3,7 @@ scan:
     - node_modules
     - vendor
     - data
+    - "**/.sst"
     - "**/node_modules"
     - "**/.git"
     - "**/target"

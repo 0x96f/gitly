@@ -160,9 +160,12 @@ func NewServer(addr, hostKeyPath string, engine *git.Engine, backend Backend) (*
 			if err != nil || userID <= 0 {
 				return nil, errors.New("permission denied")
 			}
+			// Keep the fingerprint so every command can re-check that the
+			// key still exists and still belongs to this user.
 			return &ssh.Permissions{
 				Extensions: map[string]string{
 					"user_id": strconv.FormatInt(userID, 10),
+					"fp":      fp,
 				},
 			}, nil
 		},
@@ -292,6 +295,10 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	if err != nil || userID <= 0 {
 		return
 	}
+	fingerprint := sshConn.Permissions.Extensions["fp"]
+	if fingerprint == "" {
+		return
+	}
 
 	go ssh.DiscardRequests(reqs)
 
@@ -310,13 +317,13 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		chWG.Add(1)
 		go func(channel ssh.Channel, reqCh <-chan *ssh.Request) {
 			defer chWG.Done()
-			s.handleSession(channel, reqCh, userID)
+			s.handleSession(channel, reqCh, userID, fingerprint)
 		}(ch, requests)
 	}
 	chWG.Wait()
 }
 
-func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, userID int64) {
+func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, userID int64, fingerprint string) {
 	defer ch.Close()
 
 	var gitProtocol string
@@ -365,7 +372,7 @@ func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, use
 			if req.WantReply {
 				_ = req.Reply(true, nil)
 			}
-			exitCode := s.handleExec(ch, execReq.Command, userID, gitProtocol)
+			exitCode := s.handleExec(ch, execReq.Command, userID, fingerprint, gitProtocol)
 			sendExitStatus(ch, exitCode)
 			return
 
@@ -377,7 +384,15 @@ func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, use
 	}
 }
 
-func (s *Server) handleExec(ch ssh.Channel, rawCmd string, userID int64, gitProtocol string) uint32 {
+func (s *Server) handleExec(ch ssh.Channel, rawCmd string, userID int64, fingerprint, gitProtocol string) uint32 {
+	// A connection can stay open and run many commands. Re-check the key on
+	// each one, so deleting the key or moving it to another user stops new
+	// commands. A command that is already running finishes.
+	if !s.keyStillValid(fingerprint, userID) {
+		_, _ = io.WriteString(ch.Stderr(), "ERROR: permission denied\n")
+		return 1
+	}
+
 	cmdName, owner, repo, err := parseGitCommand(rawCmd)
 	if err != nil {
 		_, _ = io.WriteString(ch.Stderr(), "ERROR: invalid git command\n")
@@ -455,6 +470,18 @@ func (s *Server) handleExec(ch ssh.Channel, rawCmd string, userID int64, gitProt
 		s.backend.OnPush(ctx, access.RepoID, userID)
 	}
 	return 0
+}
+
+// keyStillValid reports whether the key with this fingerprint still exists
+// and still belongs to userID.
+func (s *Server) keyStillValid(fingerprint string, userID int64) bool {
+	if fingerprint == "" || userID <= 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, authTimeout)
+	defer cancel()
+	got, err := s.backend.AuthenticateSSHKey(ctx, fingerprint)
+	return err == nil && got == userID
 }
 
 // parseGitCommand strictly parses `git-upload-pack '<path>'` or `git-receive-pack '<path>'`
