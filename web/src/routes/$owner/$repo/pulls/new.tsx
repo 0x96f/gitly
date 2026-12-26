@@ -677,7 +677,10 @@ function NewPullPage() {
       </div>
 
       {/* Live Compare Preview: Commits & DiffViewer */}
-      {compare && (compare.commits.length > 0 || compare.patch) ? (
+      {compare &&
+      (compare.commits.length > 0 ||
+        compare.patch ||
+        compare.patch_truncated) ? (
         <div className="space-y-3">
           <div className="flex items-center gap-1 border-b border-border-default pb-2">
             <button
@@ -746,7 +749,11 @@ function NewPullPage() {
                 patch={compare.patch}
                 theme={themeMode}
                 showFileTree={compare.files.length > 1}
-                emptyMessage="No textual diff between the selected branches."
+                emptyMessage={
+                  compare.patch_truncated
+                    ? "This diff is too large to display."
+                    : "No textual diff between the selected branches."
+                }
               />
             </DiffWorkerProvider>
           )}

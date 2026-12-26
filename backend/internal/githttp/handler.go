@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"gitly/internal/auth"
 	"gitly/internal/git"
 )
 
@@ -37,9 +38,18 @@ type AuthUser struct {
 	Scopes []string
 }
 
+// ErrTooManyAttempts is returned by Backend.AuthenticateBasic when a rate
+// limit refuses the attempt before the credentials are checked. The handler
+// answers 429 without a WWW-Authenticate challenge, so git reports the error
+// and does not treat the stored credentials as wrong.
+var ErrTooManyAttempts = errors.New("too many failed sign-in attempts")
+
 // Backend decouples Git Smart HTTP transport from storage and auth internals.
 type Backend interface {
-	AuthenticateBasic(ctx context.Context, username, secret string) (*AuthUser, error)
+	// AuthenticateBasic checks HTTP Basic credentials. clientIP is the
+	// caller's address, worked out with the handler's trusted proxies, for
+	// rate limiting failed attempts.
+	AuthenticateBasic(ctx context.Context, username, secret, clientIP string) (*AuthUser, error)
 	ResolveRepoAccess(ctx context.Context, owner, repo string, user *AuthUser) (*RepoAccess, error)
 	// OnPush runs after a successful receive-pack. pusherID is the
 	// authenticated user who pushed.
@@ -50,14 +60,29 @@ type Backend interface {
 type Handler struct {
 	engine  *git.Engine
 	backend Backend
+	trusted auth.TrustedProxies
+}
+
+// Option configures a Handler.
+type Option func(*Handler)
+
+// WithTrustedProxies sets the proxies whose X-Forwarded-For entries are
+// believed when working out the client IP. Without it, the client IP is the
+// direct peer's address.
+func WithTrustedProxies(tp auth.TrustedProxies) Option {
+	return func(h *Handler) { h.trusted = tp }
 }
 
 // NewHandler creates a new Git Smart HTTP handler.
-func NewHandler(engine *git.Engine, backend Backend) *Handler {
-	return &Handler{
+func NewHandler(engine *git.Engine, backend Backend, opts ...Option) *Handler {
+	h := &Handler{
 		engine:  engine,
 		backend: backend,
 	}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
 }
 
 // ServeHTTP handles Git Smart HTTP discovery (GET /info/refs) and RPC (POST /git-*-pack).
@@ -176,7 +201,11 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (*AuthUse
 		return nil, false
 	}
 
-	user, err := h.backend.AuthenticateBasic(r.Context(), username, secret)
+	user, err := h.backend.AuthenticateBasic(r.Context(), username, secret, auth.ClientIP(r, h.trusted))
+	if errors.Is(err, ErrTooManyAttempts) {
+		http.Error(w, "too many failed sign-in attempts, try again later", http.StatusTooManyRequests)
+		return nil, false
+	}
 	if err != nil || user == nil {
 		writeUnauthorized(w)
 		return nil, false

@@ -56,6 +56,11 @@ type Server struct {
 	twoFactorLimiter         *auth.RateLimiter
 	twoFactorSettingsLimiter *auth.RateLimiter
 
+	// passwords holds the failed-password limits shared with the Git HTTP
+	// transport. changePasswordLimiter limits POST /auth/password per user.
+	passwords             *passwordLimits
+	changePasswordLimiter *auth.RateLimiter
+
 	// secretBox encrypts TOTP secrets. It is nil when GITLY_SECRET_KEY is
 	// unset, and then authenticator apps cannot be set up.
 	secretBox *auth.SecretBox
@@ -107,7 +112,7 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 		store:             st,
 		git:               engine,
 		transport:         transport,
-		gitHTTP:           githttp.NewHandler(engine, transport.HTTPBackend()),
+		gitHTTP:           githttp.NewHandler(engine, transport.HTTPBackend(), githttp.WithTrustedProxies(cfg.TrustedProxies)),
 		mux:               http.NewServeMux(),
 		loginLimiter:      auth.NewRateLimiter(30, 5*time.Minute),
 		setupLimiter:      auth.NewRateLimiter(30, 5*time.Minute),
@@ -119,6 +124,9 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 
 		twoFactorLimiter:         auth.NewRateLimiter(30, 5*time.Minute),
 		twoFactorSettingsLimiter: auth.NewRateLimiter(30, 5*time.Minute),
+
+		passwords:             transport.passwords,
+		changePasswordLimiter: auth.NewRateLimiter(changePasswordLimit, changePasswordWindow),
 	}
 	if cfg.SecretKey != "" {
 		box, err := auth.NewSecretBox(cfg.SecretKey)

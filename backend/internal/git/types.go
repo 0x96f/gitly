@@ -10,6 +10,8 @@ var (
 	ErrConflict       = errors.New("merge conflict")
 	ErrNonFastForward = errors.New("ref changed concurrently")
 	ErrInvalidArg     = errors.New("invalid argument")
+	// ErrOutputTooLarge means a git command wrote more output than its cap.
+	ErrOutputTooLarge = errors.New("git output too large")
 )
 
 // TreeEntry represents a single file or directory in a Git tree.
@@ -93,7 +95,10 @@ type DiffFile struct {
 type CommitDetail struct {
 	Commit CommitSummary `json:"commit"`
 	Patch  string        `json:"patch"`
-	Files  []DiffFile    `json:"files"`
+	// PatchTruncated is true when the patch was over the patch cap. Patch is
+	// then empty, but Files still lists every file with its stats.
+	PatchTruncated bool       `json:"patch_truncated"`
+	Files          []DiffFile `json:"files"`
 }
 
 // CompareResult holds the result of comparing two refs (same repo or cross-fork).
@@ -104,5 +109,8 @@ type CompareResult struct {
 	ConflictFiles []string        `json:"conflict_files"`
 	Commits       []CommitSummary `json:"commits"`
 	Patch         string          `json:"patch"`
-	Files         []DiffFile      `json:"files"`
+	// PatchTruncated is true when the patch was over the patch cap. Patch is
+	// then empty, but Files still lists every file with its stats.
+	PatchTruncated bool       `json:"patch_truncated"`
+	Files          []DiffFile `json:"files"`
 }

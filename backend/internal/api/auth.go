@@ -68,14 +68,26 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := s.store.GetUserByIdentifier(r.Context(), req.Identifier)
-	if err != nil || user == nil || !user.IsActive || user.PasswordHash == "" {
+	if err != nil {
+		user = nil
+	}
+	// Take a failure slot for this account before checking the password.
+	// Over the limit, refuse without running Argon2id. A right password
+	// gives the slot back, so only failures count.
+	release, ok := s.passwords.accountFailures.Reserve(accountKey(req.Identifier, user))
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, tooManyRequestsMessage)
+		return
+	}
+	if user == nil || !user.IsActive || user.PasswordHash == "" {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
-	if !auth.VerifyPassword(req.Password, user.PasswordHash) {
+	if !s.passwords.verify(req.Password, user.PasswordHash) {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	release()
 
 	// With two-factor on, the password alone gives no session. The client
 	// gets a challenge to finish at /auth/2fa/verify.
@@ -273,6 +285,11 @@ func (s *Server) handleAuthChangePassword(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	userKey := accountKeyForUser(user.ID)
+	if !s.changePasswordLimiter.Allow(userKey) {
+		writeError(w, http.StatusTooManyRequests, tooManyRequestsMessage)
+		return
+	}
 
 	var req struct {
 		CurrentPassword string `json:"current_password"`
@@ -292,10 +309,18 @@ func (s *Server) handleAuthChangePassword(w http.ResponseWriter, r *http.Request
 		writeStoreError(w, err)
 		return
 	}
-	if fullUser.PasswordHash == "" || !auth.VerifyPassword(req.CurrentPassword, fullUser.PasswordHash) {
+	// The current password counts against the same per-account failure
+	// limit as login and Git HTTP Basic auth.
+	release, ok := s.passwords.accountFailures.Reserve(userKey)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, tooManyRequestsMessage)
+		return
+	}
+	if fullUser.PasswordHash == "" || !s.passwords.verify(req.CurrentPassword, fullUser.PasswordHash) {
 		writeError(w, http.StatusBadRequest, "current password is incorrect")
 		return
 	}
+	release()
 
 	newHash, err := auth.HashPassword(req.NewPassword)
 	if err != nil {

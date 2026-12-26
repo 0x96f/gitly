@@ -316,6 +316,8 @@ export interface CommitsResponse {
 export interface CommitDetail {
   commit: CommitSummary;
   patch: string;
+  /** True when the patch was over the server's size cap; patch is then "". */
+  patch_truncated: boolean;
   files: DiffFileStat[];
 }
 
@@ -325,6 +327,8 @@ export interface CompareResponse {
   mergeable: boolean;
   commits: CommitSummary[];
   patch: string;
+  /** True when the patch was over the server's size cap; patch is then "". */
+  patch_truncated: boolean;
   files: DiffFileStat[];
 }
 
@@ -334,6 +338,8 @@ export interface PRDiffResponse {
   mergeable: boolean;
   conflict_files: string[];
   patch: string;
+  /** True when the patch was over the server's size cap; patch is then "". */
+  patch_truncated: boolean;
   files: DiffFileStat[];
   inline_comments: PRInlineComment[];
 }

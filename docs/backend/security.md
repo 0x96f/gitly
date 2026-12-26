@@ -12,7 +12,7 @@
 | TOTP secret | 20 random bytes, base32 | AES-256-GCM ciphertext in `user_two_factor` (key from `GITLY_SECRET_KEY`) | Until TOTP is turned off. Pending secrets last 15 minutes | Shown once during setup |
 | Recovery code | `abcd-efgh-ijkl-mnop` (80 random bits) | SHA-256 hex in `two_factor_recovery_codes` | Single use | Shown once when TOTP is turned on or codes are regenerated |
 | Email code | 6 digits | SHA-256 of the challenge token hash and the code, on the challenge row | 10 minutes | Emailed |
-| Password | Argon2id (t=3, m=64 MiB, p=4, 32-byte key, 16-byte salt), PHC string | `users.password_hash` | n/a | Login, Basic auth |
+| Password | Argon2id (t=3, m=64 MiB, p=4, 32-byte key, 16-byte salt), PHC string | `users.password_hash` | n/a | Login, Basic auth. Failed checks are limited ([Rate limiting](#rate-limiting)) |
 
 Details:
 
@@ -46,7 +46,7 @@ Invites and password resets use the same one-time links, stored in `invite_token
 - Invalid, spent, or expired links and tickets, and inactive users, all return 404 `this link was already used or has expired`.
 - The old password keeps working until a reset is completed. For a user with TOTP on, that means until the reset challenge is passed. Requesting a reset never locks anyone out.
 - **Email off.** When email is off, or sending fails, admin create and reset return `email_sent: false` with `setup_url`, so the admin can pass the link on by hand. When the email was sent, the response has no link: the admin opening it would spend it.
-- Changing your own password (`POST /auth/password`) requires the current password. It clears `must_change_password`, deletes all of the user's sessions, and issues a fresh session cookie if the request came with a cookie.
+- Changing your own password (`POST /auth/password`) requires the current password. It is rate limited per user and counts wrong current passwords against the per-account failure limit ([Rate limiting](#rate-limiting)). It clears `must_change_password`, deletes all of the user's sessions, and issues a fresh session cookie if the request came with a cookie.
 
 ## Two-factor sign-in
 
@@ -83,7 +83,7 @@ The CSRF check runs before routing, so even unknown mutating paths without the h
 
 Valid scopes at creation: `repo:read`, `repo:write`. At least one is required. Enforcement points:
 
-1. `serveAPI`: any mutating request authenticated by a PAT without `repo:write` is rejected with 403 `token lacks repo:write scope`. This covers every mutating route, including creating tokens and SSH keys.
+1. `serveAPI`: any mutating request authenticated by a PAT without `repo:write` is rejected with 403 `token lacks repo:write scope`. This covers every mutating route. Creating and deleting tokens and SSH keys also need a session cookie: a PAT gets 403 `this action needs a browser session` there even with `repo:write`, so a token cannot mint new credentials or remove existing ones.
 2. `resolveRepo`: a PAT can see a **private** repo only with `repo:read` or `repo:write`. Otherwise 404. The same check is repeated for the `head_repo` parameter (`resolveHeadRepoParam`) and for attachment downloads.
 3. `resolveRepo` with `requireWrite` or `requireOwner`: also needs `repo:write`.
 4. Git Smart HTTP (`githttp.authorize`): `upload-pack` on a private repo needs `repo:read` or `repo:write`. `receive-pack` needs `repo:write`.
@@ -106,7 +106,19 @@ Status codes used by `resolveRepo`: 404 not found or not readable, 401 `authenti
 
 ## Rate limiting
 
-`auth.RateLimiter` is an in-memory sliding window per key. State is lost on restart and not shared across processes. `Server.rateLimit` keys by client IP taken from `RemoteAddr` only. It does not read `X-Forwarded-For`, so behind a reverse proxy every client shares the proxy's address and one bucket.
+`auth.RateLimiter` is an in-memory sliding window per key. State is lost on restart and not shared across processes.
+
+### Client IP (`auth.ClientIP`)
+
+Per-IP limits key by the client IP from `auth.ClientIP`, which uses the trusted proxy list from `GITLY_TRUSTED_PROXIES` (`config.Config.TrustedProxies`). The API server and the Git Smart HTTP handler use the same list.
+
+- If the direct peer (`RemoteAddr`) is not a trusted proxy, its address is the client IP and `X-Forwarded-For` is ignored.
+- If the peer is trusted, the `X-Forwarded-For` entries are read from right to left. Each proxy appends the address it saw, so entries on the right come from proxies we trust and entries on the left may be made up by the client. Trusted addresses are skipped, and the first untrusted one is the client IP. If an entry does not parse, the walk stops at the last trusted hop to its right. If every entry is trusted, the leftmost one is used.
+- Several `X-Forwarded-For` headers count as one list. `X-Real-IP` and `Forwarded` are never read. IPv4-mapped IPv6 addresses are turned into IPv4, so one client has one key.
+- When `GITLY_TRUSTED_PROXIES` is unset, loopback and private ranges are trusted: `127.0.0.0/8`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`. This covers Caddy and `web/server.mjs` on the same host or Docker network. `none` trusts nothing. An invalid value stops `gitly serve` at startup.
+- Anyone who can reach the backend port from a trusted address can set `X-Forwarded-For` and pick their own rate-limit key. Keep the backend port reachable only from your proxies ([deployment.md](../deployment.md)).
+
+### Per-IP limits (`Server.rateLimit`)
 
 | Limiter | Routes | Limit |
 | --- | --- | --- |
@@ -119,7 +131,26 @@ Status codes used by `resolveRepo`: 404 not found or not readable, 401 `authenti
 | `twoFactorLimiter` | `POST /auth/2fa/verify` and `POST /auth/2fa/email` | 30 per 5 minutes |
 | `twoFactorSettingsLimiter` | Every `POST /user/2fa/*` route | 30 per 5 minutes |
 
-Over the limit: 429 `too many requests, please try again later`. Basic auth on Git Smart HTTP and SSH auth are not rate limited.
+Over the limit: 429 `too many requests, please try again later`.
+
+### Failed password limits (`passwordLimits` in `api/middleware.go`)
+
+Password checks run Argon2id, so they are limited by failures. Each limiter takes a slot with `RateLimiter.Reserve` before the check and gives it back when the password is right. Only failures count, and parallel guesses cannot go over the limit. Over a limit, the request is refused before Argon2id runs, even when the password is right.
+
+| Limiter | Applies to | Key | Limit |
+| --- | --- | --- | --- |
+| Per account | `POST /auth/login`, `POST /auth/password`, Git Smart HTTP Basic auth with a password | `user:<id>` when the login matches a user, so the username and email share one count. Otherwise the lowercased login, so unknown logins are limited too and a 429 does not reveal which accounts exist. | 20 failures per 15 minutes |
+| Per IP | Git Smart HTTP Basic auth with a password | Client IP | 30 failures per 15 minutes |
+| `changePasswordLimiter` | `POST /auth/password` | User ID | 10 requests per 15 minutes |
+
+- The per-account limit is shared: failures on Git HTTP also block web login and password change for that account, and the other way round. Anyone can therefore lock an account's password sign-in for up to 15 minutes by sending wrong passwords. Sessions, personal access tokens, and SSH keys keep working during that time.
+- Over a limit, login and change password return 429 `too many requests, please try again later`. Git Smart HTTP returns 429 `too many failed sign-in attempts, try again later` with no `WWW-Authenticate` header, so git reports the error and does not erase the stored credentials (`githttp.ErrTooManyAttempts`).
+- On Git Smart HTTP, a personal access token is tried first and is never limited, so CI that uses a token is not affected. A wrong or expired token sent with a real username falls through to the password check and counts as a failed password.
+- A correct password for a user with two-factor on still counts as a successful check, even though Git Smart HTTP then refuses it.
+- When the account limit refuses a Git HTTP attempt, the per-IP slot is given back, because no password was checked.
+- The two-factor settings routes that check a password (`/user/2fa/*`) use only the per-IP `twoFactorSettingsLimiter`.
+
+SSH auth uses keys only and is not rate limited.
 
 ## Security headers and content handling
 

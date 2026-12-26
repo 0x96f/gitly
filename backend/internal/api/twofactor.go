@@ -37,7 +37,7 @@ const (
 	invalidCodeMessage     = "invalid code"
 	totpUnavailableMsg     = "authenticator apps are not configured on this server"
 	emailUnavailableMsg    = "email codes are not available for this account"
-	needSessionMessage     = "two-factor settings need a browser session"
+	needSessionMessage     = "this action needs a browser session"
 	wrongPasswordMessage   = "password is incorrect"
 	emailSendFailedMessage = "could not send the email, try again later"
 )

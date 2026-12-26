@@ -472,7 +472,7 @@ func (s *Server) handleRepoCommitDetail(w http.ResponseWriter, r *http.Request) 
 	sha := strings.TrimSpace(r.PathValue("sha"))
 	detail, err := s.git.GetCommitDiff(r.Context(), repo.ID, sha)
 	if err != nil {
-		writeGitError(w, err)
+		writeDiffError(w, err)
 		return
 	}
 	if detail.Files == nil {
@@ -480,10 +480,23 @@ func (s *Server) handleRepoCommitDetail(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"commit": detail.Commit,
-		"patch":  detail.Patch,
-		"files":  detail.Files,
+		"commit":          detail.Commit,
+		"patch":           detail.Patch,
+		"patch_truncated": detail.PatchTruncated,
+		"files":           detail.Files,
 	})
+}
+
+// writeDiffError is writeGitError for the commit, compare, and PR diff
+// routes. A diff whose file list is over the engine's backstop cap gets
+// 422 instead of a generic 500. A patch over its cap is not an error: the
+// response has an empty patch and patch_truncated set to true.
+func writeDiffError(w http.ResponseWriter, err error) {
+	if errors.Is(err, git.ErrOutputTooLarge) {
+		writeError(w, http.StatusUnprocessableEntity, "diff is too large to display")
+		return
+	}
+	writeGitError(w, err)
 }
 
 func (s *Server) handleRepoBranches(w http.ResponseWriter, r *http.Request) {
@@ -585,7 +598,7 @@ func (s *Server) handleRepoCompare(w http.ResponseWriter, r *http.Request) {
 
 	cmp, err := s.git.Compare(r.Context(), repo.ID, base, headRepoID, head)
 	if err != nil {
-		writeGitError(w, err)
+		writeDiffError(w, err)
 		return
 	}
 	if cmp.Commits == nil {
@@ -599,13 +612,14 @@ func (s *Server) handleRepoCompare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"base_sha":       cmp.BaseSHA,
-		"head_sha":       cmp.HeadSHA,
-		"mergeable":      cmp.Mergeable,
-		"conflict_files": cmp.ConflictFiles,
-		"commits":        cmp.Commits,
-		"patch":          cmp.Patch,
-		"files":          cmp.Files,
+		"base_sha":        cmp.BaseSHA,
+		"head_sha":        cmp.HeadSHA,
+		"mergeable":       cmp.Mergeable,
+		"conflict_files":  cmp.ConflictFiles,
+		"commits":         cmp.Commits,
+		"patch":           cmp.Patch,
+		"patch_truncated": cmp.PatchTruncated,
+		"files":           cmp.Files,
 	})
 }
 

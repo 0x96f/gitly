@@ -1198,7 +1198,11 @@ function PullDetailPage() {
                 onCreateInlineComment={handleCreateInlineComment}
                 onToggleResolve={handleToggleResolveInline}
                 onDeleteInlineComment={handleDeleteInlineComment}
-                emptyMessage="No file changes in this pull request."
+                emptyMessage={
+                  diff?.patch_truncated
+                    ? "This diff is too large to display."
+                    : "No file changes in this pull request."
+                }
               />
             </DiffWorkerProvider>
           </div>

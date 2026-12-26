@@ -14,7 +14,7 @@
 ## Components
 
 - `CodeFileViewer` (`components/code`): renders one file with `File` from `@pierre/diffs/react`. Optional line selection (`onLineSelected`) and wrap toggle.
-- `DiffViewer` (`components/code`): takes a unified `patch` string and parses it with `parseUnifiedPatch`. It has a unified and split toggle (`initialDiffStyle`, default `unified`), a wrap toggle, collapse for each file and for all files, an optional file tree with filter (`showFileTree`), `+/-` stats per file, change badges (a rename shows `old -> new`), and copy path. Inline comments are described below.
+- `DiffViewer` (`components/code`): takes a unified `patch` string and parses it with `parseUnifiedPatch`. It has a unified and split toggle (`initialDiffStyle`, default `unified`), a wrap toggle, collapse for each file and for all files, an optional file tree with filter (`showFileTree`), `+/-` stats per file, change badges (a rename shows `old -> new`), and copy path. Inline comments are described below. When the patch is empty it shows `emptyMessage`. The commit, compare (new PR), and PR files pages pass "This diff is too large to display." as `emptyMessage` when the response has `patch_truncated: true`. The backend sends an empty patch when it is over 10 MiB ([git.md](../backend/git.md#diff-size-caps)).
 
 ## SSR flow
 

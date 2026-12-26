@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -48,7 +49,13 @@ func (e *Engine) CheckMergeable(ctx context.Context, repoID int64, baseSHA, head
 		return false, nil, err
 	}
 
-	out, err := e.gitRepo(ctx, repoID, "merge-tree", "--write-tree", "--name-only", baseSHA, headSHA)
+	return checkMergeableIn(ctx, e.RepoPath(repoID), baseSHA, headSHA)
+}
+
+// checkMergeableIn runs the CheckMergeable test against the bare repo at
+// dir. merge-tree --write-tree writes the merged trees and blobs into dir.
+func checkMergeableIn(ctx context.Context, dir, baseSHA, headSHA string) (bool, []string, error) {
+	out, err := gitDir(ctx, dir, "merge-tree", "--write-tree", "--name-only", baseSHA, headSHA)
 	if err == nil {
 		return true, []string{}, nil
 	}
@@ -97,28 +104,35 @@ func (e *Engine) Compare(ctx context.Context, baseRepoID int64, baseRef string, 
 		return nil, err
 	}
 
-	var headSHA string
-	var cleanupTmpRef func()
-
 	if headRepoID == baseRepoID {
-		headSHA, err = e.ResolveRef(ctx, baseRepoID, headRef)
+		headSHA, err := e.ResolveRef(ctx, baseRepoID, headRef)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		var tmpRef string
-		headSHA, tmpRef, err = e.fetchToTempRef(ctx, baseRepoID, headRepoID, headRef)
-		if err != nil {
-			return nil, err
-		}
-		cleanupTmpRef = func() {
-			_, _ = e.gitRepo(ctx, baseRepoID, "update-ref", "-d", tmpRef)
-		}
-		defer cleanupTmpRef()
+		return e.compareIn(ctx, e.RepoPath(baseRepoID), baseSHA, headSHA)
 	}
 
+	// Cross-repo: never fetch into the base repo. A fetch would copy the head
+	// repo's objects into the base repo's object store, where its readers
+	// could read them by SHA until the next gc. Instead, run the compare in a
+	// throwaway repo that borrows both object stores through alternates.
+	headSHA, err := e.ResolveRef(ctx, headRepoID, headRef)
+	if err != nil {
+		return nil, err
+	}
+	tmpRepo, cleanup, err := e.tempCompareRepo(ctx, baseRepoID, headRepoID)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	return e.compareIn(ctx, tmpRepo, baseSHA, headSHA)
+}
+
+// compareIn does the work of Compare in the bare repo at dir, which must
+// contain both commits.
+func (e *Engine) compareIn(ctx context.Context, dir, baseSHA, headSHA string) (*CompareResult, error) {
 	// List commits in baseSHA..headSHA (up to 250 commits).
-	logOut, err := e.gitRepo(ctx, baseRepoID, "log", "-n250", "--format="+commitLogFormat, baseSHA+".."+headSHA)
+	logOut, err := gitDir(ctx, dir, "log", "-n250", "--format="+commitLogFormat, baseSHA+".."+headSHA)
 	if err != nil {
 		return nil, fmt.Errorf("compare log: %w", err)
 	}
@@ -126,24 +140,16 @@ func (e *Engine) Compare(ctx context.Context, baseRepoID int64, baseRef string, 
 
 	// Prefer three-dot diff (PR view against merge-base); fall back to two-dot for unrelated histories.
 	diffRange := baseSHA + "..." + headSHA
-	if _, mbErr := e.gitRepo(ctx, baseRepoID, "merge-base", baseSHA, headSHA); mbErr != nil {
+	if _, mbErr := gitDir(ctx, dir, "merge-base", baseSHA, headSHA); mbErr != nil {
 		diffRange = baseSHA + ".." + headSHA
 	}
 
-	nameStatusOut, err := e.gitRepo(ctx, baseRepoID, "diff", "-M", "--name-status", "-z", diffRange)
+	files, patch, truncated, err := e.cappedDiff(ctx, dir, []string{"diff", "-M"}, diffRange)
 	if err != nil {
-		return nil, fmt.Errorf("compare name-status: %w", err)
-	}
-	numstatOut, err := e.gitRepo(ctx, baseRepoID, "diff", "-M", "--numstat", "-z", diffRange)
-	if err != nil {
-		return nil, fmt.Errorf("compare numstat: %w", err)
-	}
-	patchOut, err := e.gitRepo(ctx, baseRepoID, "diff", "-M", diffRange)
-	if err != nil {
-		return nil, fmt.Errorf("compare patch: %w", err)
+		return nil, fmt.Errorf("compare: %w", err)
 	}
 
-	mergeable, conflictFiles, mergeErr := e.CheckMergeable(ctx, baseRepoID, baseSHA, headSHA)
+	mergeable, conflictFiles, mergeErr := checkMergeableIn(ctx, dir, baseSHA, headSHA)
 	if mergeErr != nil {
 		// Unrelated histories or non-mergeable edge case.
 		mergeable = false
@@ -151,14 +157,52 @@ func (e *Engine) Compare(ctx context.Context, baseRepoID int64, baseRef string, 
 	}
 
 	return &CompareResult{
-		BaseSHA:       baseSHA,
-		HeadSHA:       headSHA,
-		Mergeable:     mergeable,
-		ConflictFiles: conflictFiles,
-		Commits:       commits,
-		Patch:         string(patchOut),
-		Files:         parseDiffFiles(nameStatusOut, numstatOut),
+		BaseSHA:        baseSHA,
+		HeadSHA:        headSHA,
+		Mergeable:      mergeable,
+		ConflictFiles:  conflictFiles,
+		Commits:        commits,
+		Patch:          patch,
+		PatchTruncated: truncated,
+		Files:          files,
 	}, nil
+}
+
+// tempCompareRepo creates a temporary bare repo whose
+// objects/info/alternates lists the object stores of both repos, so git
+// can read every object of both without copying any. Objects that the
+// compare writes, such as merge-tree results, go into the temporary repo.
+// The caller must call cleanup, which deletes the temporary repo.
+func (e *Engine) tempCompareRepo(ctx context.Context, baseRepoID, headRepoID int64) (dir string, cleanup func(), err error) {
+	var objectDirs []string
+	for _, id := range []int64{baseRepoID, headRepoID} {
+		abs, err := filepath.Abs(filepath.Join(e.RepoPath(id), "objects"))
+		if err != nil {
+			return "", nil, fmt.Errorf("compare repo path: %w", err)
+		}
+		if strings.ContainsAny(abs, "\n\r") {
+			return "", nil, fmt.Errorf("%w: unsupported repo path", ErrInvalidArg)
+		}
+		objectDirs = append(objectDirs, abs)
+	}
+
+	parent, err := os.MkdirTemp(e.tmpDir, "gitly-compare-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create compare dir: %w", err)
+	}
+	cleanup = func() { _ = os.RemoveAll(parent) }
+
+	dir = filepath.Join(parent, "repo.git")
+	if _, err := runGit(ctx, "", nil, nil, "init", "--bare", "--quiet", dir); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("init compare repo: %w", err)
+	}
+	alternates := strings.Join(objectDirs, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(alternates), 0o600); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("write compare alternates: %w", err)
+	}
+	return dir, cleanup, nil
 }
 
 func (e *Engine) fetchToTempRef(ctx context.Context, baseRepoID, headRepoID int64, headRef string) (headSHA, tmpRef string, err error) {

@@ -249,7 +249,7 @@ func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
 
 	cmp, err := s.computePRDiff(r.Context(), pr)
 	if err != nil {
-		writeGitError(w, err)
+		writeDiffError(w, err)
 		return
 	}
 
@@ -272,6 +272,7 @@ func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
 		"mergeable":       mergeable,
 		"conflict_files":  conflictFiles,
 		"patch":           cmp.Patch,
+		"patch_truncated": cmp.PatchTruncated,
 		"files":           files,
 		"inline_comments": inlineComments,
 	})

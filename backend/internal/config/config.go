@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"gitly/internal/auth"
 )
 
 // Config holds runtime configuration for the Gitly server.
@@ -49,6 +51,16 @@ type Config struct {
 	// SecretKey encrypts stored secrets such as TOTP secrets. Authenticator
 	// app two-factor is off unless it is set (at least 32 characters).
 	SecretKey string
+
+	// TrustedProxies lists the proxies whose X-Forwarded-For entries are
+	// believed when working out a client's IP for rate limits. It comes from
+	// GITLY_TRUSTED_PROXIES. The default is loopback and private ranges.
+	// The zero value trusts nothing.
+	TrustedProxies auth.TrustedProxies
+
+	// trustedProxiesErr is set when GITLY_TRUSTED_PROXIES does not parse.
+	// Validate returns it.
+	trustedProxiesErr error
 }
 
 // Load reads configuration from process environment variables with safe defaults.
@@ -76,6 +88,20 @@ func LoadFromEnv(getenv func(string) string) Config {
 	if raw := strings.TrimSpace(getenv("GITLY_SECURE_COOKIES")); raw != "" {
 		if b, err := strconv.ParseBool(raw); err == nil {
 			secureCookies = b
+		}
+	}
+
+	trustedProxies := auth.DefaultTrustedProxies()
+	var trustedProxiesErr error
+	if raw := strings.TrimSpace(getenv("GITLY_TRUSTED_PROXIES")); raw != "" {
+		tp, err := auth.ParseTrustedProxies(raw)
+		if err != nil {
+			// Trust nothing rather than a half-parsed list. Validate
+			// reports the error so the server does not start.
+			trustedProxies = auth.TrustedProxies{}
+			trustedProxiesErr = fmt.Errorf("GITLY_TRUSTED_PROXIES: %w", err)
+		} else {
+			trustedProxies = tp
 		}
 	}
 
@@ -107,7 +133,16 @@ func LoadFromEnv(getenv func(string) string) Config {
 		MailFrom:            strings.TrimSpace(getenv("GITLY_MAIL_FROM")),
 		SecretKey:           strings.TrimSpace(getenv("GITLY_SECRET_KEY")),
 		MailFromName:        get("GITLY_MAIL_FROM_NAME", "Gitly"),
+
+		TrustedProxies:    trustedProxies,
+		trustedProxiesErr: trustedProxiesErr,
 	}
+}
+
+// Validate returns an error for settings that were set but could not be
+// parsed. The serve command refuses to start when it fails.
+func (c Config) Validate() error {
+	return c.trustedProxiesErr
 }
 
 // MailConfigured reports whether every setting needed to send email is set.

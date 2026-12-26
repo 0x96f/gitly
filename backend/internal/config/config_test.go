@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -270,5 +271,57 @@ func TestLoadSecretKey(t *testing.T) {
 	})
 	if cfg.SecretKey != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("SecretKey = %q, want trimmed key", cfg.SecretKey)
+	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	cfg := LoadFromEnv(func(string) string { return "" })
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate with defaults: %v", err)
+	}
+	for _, ip := range []string{"127.0.0.1", "::1", "10.1.1.1", "172.20.0.1", "192.168.0.10", "fd12::1"} {
+		if !cfg.TrustedProxies.ContainsString(ip) {
+			t.Errorf("default should trust %s", ip)
+		}
+	}
+	if cfg.TrustedProxies.ContainsString("8.8.8.8") {
+		t.Error("default should not trust public addresses")
+	}
+
+	env := map[string]string{"GITLY_TRUSTED_PROXIES": "203.0.113.5, 198.51.100.0/24"}
+	cfg = LoadFromEnv(func(k string) string { return env[k] })
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if !cfg.TrustedProxies.ContainsString("203.0.113.5") || !cfg.TrustedProxies.ContainsString("198.51.100.77") {
+		t.Error("explicit list not applied")
+	}
+	if cfg.TrustedProxies.ContainsString("127.0.0.1") {
+		t.Error("explicit list must replace the default")
+	}
+
+	env["GITLY_TRUSTED_PROXIES"] = "none"
+	cfg = LoadFromEnv(func(k string) string { return env[k] })
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate none: %v", err)
+	}
+	if !cfg.TrustedProxies.Empty() {
+		t.Error("none should trust nothing")
+	}
+
+	for _, bad := range []string{"10.0.0.0/8, nope", "300.1.1.1", "10.0.0.0/40", ","} {
+		env["GITLY_TRUSTED_PROXIES"] = bad
+		cfg = LoadFromEnv(func(k string) string { return env[k] })
+		err := cfg.Validate()
+		if err == nil {
+			t.Errorf("GITLY_TRUSTED_PROXIES=%q should fail", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "GITLY_TRUSTED_PROXIES") {
+			t.Errorf("error should name the variable: %v", err)
+		}
+		if !cfg.TrustedProxies.Empty() {
+			t.Errorf("invalid value %q must not trust anything", bad)
+		}
 	}
 }

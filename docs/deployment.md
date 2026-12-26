@@ -148,7 +148,7 @@ Set up a firewall in the Hetzner Cloud console (or your provider's panel) and at
 | Inbound | TCP | `443` | HTTPS (web UI, API, Git Smart HTTP) |
 | Inbound | TCP | `2222` | Gitly built-in Git SSH server |
 
-Leave ports `3000` and `8080` closed.
+Leave ports `3000` and `8080` closed. The backend believes `X-Forwarded-For` from private addresses for rate limits, so nothing but your proxies should reach port `8080` (see [Production caveats](#production-caveats-to-know)).
 
 ### Install Docker, Caddy, and swap
 
@@ -491,7 +491,10 @@ SQLite migrations run automatically when the backend starts.
 
 ### Production caveats to know
 
-- **Shared rate-limit bucket behind a proxy:** Gitly's built-in rate limiters key by `RemoteAddr` only and do not read `X-Forwarded-For` or `CF-Connecting-IP` ([backend/security.md](backend/security.md#rate-limiting)). Behind Caddy and `web/server.mjs`, all users share one bucket (for example, 30 logins per 5 minutes and 10 forgot-password requests per 15 minutes). If you need per-client rate limiting, enforce it in Cloudflare WAF (Option B) or Caddy.
+- **Client IP for rate limits:** Gitly's rate limiters key by client IP. The backend reads it from `X-Forwarded-For` only when the request comes from an address in `GITLY_TRUSTED_PROXIES`, walking the list from the right and skipping trusted proxies ([backend/security.md](backend/security.md#client-ip-authclientip)). The default trusts loopback and private ranges (`127.0.0.0/8`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), which covers Caddy on the host and the `web` container on the Docker network, for both the web route and the direct Git HTTP route. Caddy replaces any `X-Forwarded-For` sent by the client with the address it saw, and `web/server.mjs` appends its peer address. `CF-Connecting-IP`, `X-Real-IP`, and `Forwarded` are never read.
+  - **Risk:** anyone who can reach the backend port (`8080`) from a trusted address, such as another container on the Docker network or another server on the same private network, can set `X-Forwarded-For` and pick their own rate-limit key. Keep `8080` bound to `127.0.0.1` and closed in the firewall, and set `GITLY_TRUSTED_PROXIES` to just your proxies' addresses (for example the Docker network's subnet) if other machines share that private network. `GITLY_TRUSTED_PROXIES=none` turns `X-Forwarded-For` off; then all clients behind the proxy share one bucket per limiter.
+  - **Cloudflare proxied (Option B):** Caddy sees Cloudflare's addresses, not the client's. To key by the real client, set Caddy's global `servers { trusted_proxies static <Cloudflare IP ranges> }` option so Caddy keeps Cloudflare's `X-Forwarded-For`, and add the same ranges to `GITLY_TRUSTED_PROXIES` together with the private defaults (setting the variable replaces the defaults). Otherwise each Cloudflare edge address shares one bucket.
+- **Failed password limits:** 20 failed password checks per account in 15 minutes, across web login, password change, and Git over HTTPS, block that account's password sign-in until the window passes. Git over HTTPS with a password is also limited to 30 failures per client IP in 15 minutes and returns 429 when over a limit. Personal access tokens and SSH keys are never limited, so CI that uses a token is not affected.
 - **No backend HTTP read/write timeouts or Git push size cap:** The Go HTTP server sets `ReadHeaderTimeout` (10s) and `IdleTimeout` (120s), with no body timeout or push size limit ([backend/known-issues.md](backend/known-issues.md)).
 - **In-memory email queue:** Notification emails wait in a 256-slot in-memory queue and are lost if the backend crashes. Invite and admin reset emails are sent synchronously.
 - **No automatic cleanup:** Expired sessions, used invite tokens, and attachments from deleted repos are not automatically pruned.

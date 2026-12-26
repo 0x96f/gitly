@@ -9,6 +9,7 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 - `runGit` and `Engine.gitRepo` use `exec.CommandContext` with no shell. Arguments are passed as a list.
 - The environment is replaced (`baseGitEnv`): `PATH`, `HOME` set to the temp dir, `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `LC_ALL=C`. No user or system Git config applies. Author and committer identity is passed per call through `GIT_AUTHOR_*` and `GIT_COMMITTER_*`.
 - Failures become `*gitError` (arguments, stderr, exit code). Some code checks the exit code, for example `merge-tree` exit 1 means "conflict".
+- `runGitCapped` is `runGit` for output that a push controls. It reads at most a given number of bytes of stdout. If git writes more, it kills git and returns an error that wraps `ErrOutputTooLarge`. It keeps at most 64 KiB of stderr.
 
 ### Validation
 
@@ -28,6 +29,7 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 | `ErrInvalidRef`, `ErrInvalidPath`, `ErrInvalidArg` | 400 with the error text |
 | `ErrConflict` | 409 `merge conflict` |
 | `ErrNonFastForward` | 409 `ref changed concurrently, please retry` |
+| `ErrOutputTooLarge` | 422 `diff is too large to display` on the commit, compare, and PR diff routes (`writeDiffError` in `api/git.go`). Other routes do not return it. |
 | anything else | 500 `git operation failed` |
 
 `ErrEmptyRepo` is declared but not used anywhere. Empty repos are detected with `Engine.IsEmpty` (no refs under `refs/heads/`), and handlers return empty results instead.
@@ -43,9 +45,19 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 | Languages | `ComputeLanguages` | Sums blob sizes from `ls-tree -r -l` by file extension or file name (`extLanguages`, `filenameLanguages` in `languages.go`). Results are cached in memory by `(repoID, commit SHA)`. The cache is cleared when it reaches 1024 entries, and per repo on `DeleteRepo`. |
 | PR/merge | `SyncPRHead`, `CheckMergeable`, `Compare`, `MergePR` | See below. |
 
+### Diff size caps
+
+`GetCommitDiff` and `Compare` (and so the commit, compare, and PR diff routes) run each diff three times through `cappedDiff`: name-status, numstat, and patch. Each run uses `runGitCapped`, so a pushed commit with a huge diff cannot exhaust the server's memory.
+
+- The patch is capped at `DefaultPatchLimit` (10 MiB). Over the cap, the result still has every file with its stats, but `Patch` is empty and `PatchTruncated` (JSON `patch_truncated`) is true. Under the cap, `patch_truncated` is false.
+- The name-status and numstat outputs have a backstop cap of `DefaultDiffListLimit` (64 MiB). Over it, the call fails with `ErrOutputTooLarge`, which the API returns as 422.
+- `Engine.SetDiffLimits(patchBytes, listBytes)` changes the caps. Tests use it to get small caps.
+
 ### Compare, mergeability, and PR refs
 
-- `Compare(baseRepoID, baseRef, headRepoID, headRef)` resolves both sides. For a cross-fork head, `fetchToTempRef` fetches the head into `refs/gitly-tmp/<random>` in the base repo and deletes that ref when done. Every `git fetch` in the engine passes `--no-write-fetch-head`, so a cross-repo fetch leaves no `FETCH_HEAD` in the base repo that would point at the other repo's commit. It lists up to 250 commits in `base..head`, then produces `diff -M` output (name-status, numstat, patch). It uses `base...head` (merge-base diff), and falls back to `base..head` if there is no merge base.
+- `Compare(baseRepoID, baseRef, headRepoID, headRef)` resolves the base in the base repo and the head in the head repo. A same-repo compare runs in that repo. A cross-fork compare never fetches into the base repo, because a fetch would leave the head repo's objects in the base repo's object store, where its readers could read them by SHA until the next gc. Instead, `tempCompareRepo` creates a temporary bare repo (in the OS temp dir) whose `objects/info/alternates` lists both repos' object dirs. The compare, including the `CheckMergeable` merge-tree run, happens in that repo, and it is deleted afterward, also on error. Nothing is written to either real repo.
+- The compare lists up to 250 commits in `base..head`, then produces `diff -M` output (name-status, numstat, patch) with the caps from [Diff size caps](#diff-size-caps). It uses `base...head` (merge-base diff), and falls back to `base..head` if there is no merge base.
+- `MergePR` still uses `fetchToTempRef` for a cross-fork head that is not in the base repo, because the merge result must be written to the base repo. It fetches the head into `refs/gitly-tmp/<random>` and deletes that ref when done. Every `git fetch` in the engine passes `--no-write-fetch-head`, so a cross-repo fetch leaves no `FETCH_HEAD` in the base repo that would point at the other repo's commit.
 - `CheckMergeable` runs `git merge-tree --write-tree --name-only <base> <head>`. Exit 0 means clean. Exit 1 means conflicts, and the file names after the tree line are returned as `conflict_files`. Other failures return an error, and `Compare` reports `mergeable: false` with no conflict files in that case. This needs Git 2.38 or newer.
 - `refs/pull/<n>/head` lives in the **base** repo. `SyncPRHead(baseRepoID, headRepoID, n, headBranch)` runs `git fetch --no-tags --force --no-write-fetch-head <head repo path> +refs/heads/<branch>:refs/pull/<n>/head` and returns the new SHA. It holds the base repo's lock. This is how cross-fork PRs get their head commits into the base repo, and how a PR keeps working after the head branch is deleted.
 

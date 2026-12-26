@@ -3,9 +3,10 @@ package api
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"gitly/internal/auth"
 	"gitly/internal/store"
@@ -178,24 +179,82 @@ func hasPATScope(scopes []string, allowed ...string) bool {
 	return false
 }
 
+const tooManyRequestsMessage = "too many requests, please try again later"
+
 func (s *Server) rateLimit(rl *auth.RateLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := clientIP(r)
-		if !rl.Allow(key) {
-			writeError(w, http.StatusTooManyRequests, "too many requests, please try again later")
+		if !rl.Allow(s.clientIP(r)) {
+			writeError(w, http.StatusTooManyRequests, tooManyRequestsMessage)
 			return
 		}
 		next(w, r)
 	}
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
+// clientIP returns the caller's IP, believing X-Forwarded-For only from the
+// proxies in GITLY_TRUSTED_PROXIES.
+func (s *Server) clientIP(r *http.Request) string {
+	return auth.ClientIP(r, s.cfg.TrustedProxies)
+}
+
+// Failed-password limits. Every password check (Argon2id) for login, change
+// password, and Git HTTP Basic auth takes a slot first and gives it back when
+// the password is right, so only failures count. A refused attempt never runs
+// Argon2id.
+const (
+	// accountPasswordFailureLimit failed password checks per account per
+	// window, across login, change password, and Git HTTP Basic auth.
+	accountPasswordFailureLimit  = 20
+	accountPasswordFailureWindow = 15 * time.Minute
+
+	// gitPasswordIPFailureLimit failed Git HTTP Basic password checks per
+	// client IP per window. It stops one IP from spreading guesses over
+	// many accounts.
+	gitPasswordIPFailureLimit  = 30
+	gitPasswordIPFailureWindow = 15 * time.Minute
+
+	// changePasswordLimit requests to POST /auth/password per user per window.
+	changePasswordLimit  = 10
+	changePasswordWindow = 15 * time.Minute
+)
+
+// passwordLimits is shared by the API server and the Git HTTP transport, so
+// failures on one count on the other.
+type passwordLimits struct {
+	// accountFailures is keyed by accountKeyForUser or accountKeyForLogin.
+	accountFailures *auth.RateLimiter
+	// gitIPFailures is keyed by client IP.
+	gitIPFailures *auth.RateLimiter
+	// verify checks a password against a stored hash. Tests wrap it to
+	// count calls.
+	verify func(password, hash string) bool
+}
+
+func newPasswordLimits() *passwordLimits {
+	return &passwordLimits{
+		accountFailures: auth.NewRateLimiter(accountPasswordFailureLimit, accountPasswordFailureWindow),
+		gitIPFailures:   auth.NewRateLimiter(gitPasswordIPFailureLimit, gitPasswordIPFailureWindow),
+		verify:          auth.VerifyPassword,
 	}
-	if r.RemoteAddr != "" {
-		return r.RemoteAddr
+}
+
+// accountKeyForUser is the failure key for a known account, so its username
+// and email share one count.
+func accountKeyForUser(id int64) string {
+	return "user:" + strconv.FormatInt(id, 10)
+}
+
+// accountKeyForLogin is the failure key for a login that matches no user.
+// Unknown logins are limited too, so a 429 does not reveal which accounts
+// exist.
+func accountKeyForLogin(login string) string {
+	return "login:" + strings.ToLower(strings.TrimSpace(login))
+}
+
+// accountKey picks the failure key for a login and the user it found, if any.
+func accountKey(login string, user *store.User) string {
+	if user != nil {
+		return accountKeyForUser(user.ID)
 	}
-	return "unknown"
+	return accountKeyForLogin(login)
 }

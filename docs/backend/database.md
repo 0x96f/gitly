@@ -117,6 +117,7 @@ So the first item in a repo is `#1`, and an issue and a PR never share a number.
 - `is:open`, `is:closed`, `is:merged`, `is:all` set the state. Other `is:` values are ignored.
 - `label:<name>` (repeatable, all must match), `assignee:<username>` (repeatable, all must match), `author:<username>` (last one wins).
 - Anything else, including unknown `key:value` tokens and quoted phrases, becomes a free-text term. Each term must appear in the title or body (case-insensitive substring).
+- Limits keep one request from causing unbounded SQL work. The parser reads only the first 512 bytes of `q`. It keeps at most 10 free-text terms (deduplicated, case-insensitive), 10 labels, and 10 assignees. Each term is cut to 256 bytes. Cuts never split a UTF-8 character. Extra tokens are ignored without an error.
 - `IssueFilterFromQuery` and `PRFilterFromQuery` convert the result to `IssueFilter` and `PRFilter`.
 - With no `is:` token (or `is:all`) the list includes all states. Issues treat only `open` and `closed` as state filters; PRs also accept `merged`. A PR query with `is:merged` and an issue query with `is:merged` therefore behave differently: the issue query ignores the state.
 - The list endpoints also return per-state counts computed under all non-state filters, so tab counts stay correct while filtering.

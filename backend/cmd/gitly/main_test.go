@@ -199,3 +199,21 @@ func TestCmdAdminResetTwoFactorRequiresUsername(t *testing.T) {
 		}
 	}
 }
+
+func TestCmdServeRejectsInvalidTrustedProxies(t *testing.T) {
+	t.Setenv("GITLY_DATA_DIR", t.TempDir())
+	t.Setenv("GITLY_DB_PATH", "")
+	t.Setenv("GITLY_REPOS_DIR", "")
+	t.Setenv("GITLY_SECRET_KEY", "")
+	t.Setenv("GITLY_STORAGE_TYPE", "local")
+	// Unusable listen addresses make a serve that wrongly starts fail fast
+	// instead of blocking the test.
+	t.Setenv("GITLY_HTTP_ADDR", "256.0.0.1:bad")
+	t.Setenv("GITLY_SSH_ADDR", "256.0.0.1:bad")
+	t.Setenv("GITLY_TRUSTED_PROXIES", "10.0.0.0/8, not-a-network")
+
+	err := cmdServe()
+	if err == nil || !strings.Contains(err.Error(), "GITLY_TRUSTED_PROXIES") {
+		t.Fatalf("cmdServe error = %v, want a GITLY_TRUSTED_PROXIES error", err)
+	}
+}

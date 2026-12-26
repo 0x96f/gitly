@@ -15,16 +15,18 @@ import (
 
 // TransportAdapter connects Git Smart HTTP and Git SSH transports to Store and Git Engine.
 type TransportAdapter struct {
-	store    *store.Store
-	git      *git.Engine
-	notifier *notifier
+	store     *store.Store
+	git       *git.Engine
+	notifier  *notifier
+	passwords *passwordLimits
 }
 
 // NewTransportAdapter constructs a TransportAdapter.
 func NewTransportAdapter(st *store.Store, engine *git.Engine) *TransportAdapter {
 	return &TransportAdapter{
-		store: st,
-		git:   engine,
+		store:     st,
+		git:       engine,
+		passwords: newPasswordLimits(),
 	}
 }
 
@@ -111,7 +113,7 @@ type httpTransportBackend struct {
 	t *TransportAdapter
 }
 
-func (h *httpTransportBackend) AuthenticateBasic(ctx context.Context, username, secret string) (*githttp.AuthUser, error) {
+func (h *httpTransportBackend) AuthenticateBasic(ctx context.Context, username, secret, clientIP string) (*githttp.AuthUser, error) {
 	username = strings.TrimSpace(username)
 	if secret == "" {
 		return nil, errors.New("credentials required")
@@ -140,13 +142,33 @@ func (h *httpTransportBackend) AuthenticateBasic(ctx context.Context, username, 
 	if username == "" {
 		return nil, errors.New("invalid credentials")
 	}
+	// Failed passwords are limited per client IP and per account. Each
+	// limiter takes a slot before the check and gives it back when the
+	// password is right, so successful sign-ins and PATs above are never
+	// limited. Over a limit, refuse without running Argon2id.
+	limits := h.t.passwords
+	releaseIP, ok := limits.gitIPFailures.Reserve(clientIP)
+	if !ok {
+		return nil, githttp.ErrTooManyAttempts
+	}
 	user, err := h.t.store.GetUserByIdentifier(ctx, username)
-	if err != nil || user == nil || !user.IsActive || user.PasswordHash == "" {
+	if err != nil {
+		user = nil
+	}
+	releaseAccount, ok := limits.accountFailures.Reserve(accountKey(username, user))
+	if !ok {
+		// No password was checked, so this is not a failure for the IP.
+		releaseIP()
+		return nil, githttp.ErrTooManyAttempts
+	}
+	if user == nil || !user.IsActive || user.PasswordHash == "" {
 		return nil, errors.New("invalid credentials")
 	}
-	if !auth.VerifyPassword(secret, user.PasswordHash) {
+	if !limits.verify(secret, user.PasswordHash) {
 		return nil, errors.New("invalid credentials")
 	}
+	releaseIP()
+	releaseAccount()
 	// A password alone is not enough for a user with two-factor on. They
 	// must use a personal access token or an SSH key instead.
 	st, err := h.t.store.GetTwoFactorStatus(ctx, user.ID)

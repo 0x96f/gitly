@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	"gitly/internal/auth"
 	"gitly/internal/git"
 )
 
@@ -38,6 +39,8 @@ type mockBackend struct {
 	repos       map[string]*testRepo        // "owner/repo" -> repo
 	pushedRepos []int64
 	pushers     []int64
+	clientIPs   []string // client IP passed to each AuthenticateBasic call
+	limited     map[string]bool
 }
 
 func newMockBackend() *mockBackend {
@@ -62,9 +65,13 @@ func (m *mockBackend) addRepo(owner, repo string, r *testRepo) {
 	m.repos[owner+"/"+repo] = r
 }
 
-func (m *mockBackend) AuthenticateBasic(_ context.Context, username, secret string) (*AuthUser, error) {
+func (m *mockBackend) AuthenticateBasic(_ context.Context, username, secret, clientIP string) (*AuthUser, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.clientIPs = append(m.clientIPs, clientIP)
+	if m.limited[username] {
+		return nil, ErrTooManyAttempts
+	}
 	for _, c := range m.creds[username] {
 		if c.secret == secret {
 			u := c.user
@@ -466,6 +473,86 @@ func TestSmartHTTP(t *testing.T) {
 		expectedPrefix := fmt.Sprintf("001e# service=git-upload-pack\n0000")
 		if !strings.HasPrefix(string(body), expectedPrefix) {
 			t.Fatalf("expected prefix %q, got %q", expectedPrefix, string(body[:min(len(body), 64)]))
+		}
+	})
+}
+
+func TestAuthenticatePassesClientIPAndLimits(t *testing.T) {
+	newBackend := func() *mockBackend {
+		b := newMockBackend()
+		b.addCred("alice", "pw", AuthUser{UserID: 10})
+		b.limited = map[string]bool{"locked": true}
+		return b
+	}
+	request := func(h *Handler, user, remote string, xff string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/alice/missing.git/info/refs?service=git-upload-pack", nil)
+		r.RemoteAddr = remote
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		if user != "" {
+			r.SetBasicAuth(user, "pw")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	t.Run("trusted proxy forwards the client IP", func(t *testing.T) {
+		b := newBackend()
+		h := NewHandler(nil, b, WithTrustedProxies(auth.DefaultTrustedProxies()))
+		// Hostile: the client prepended a fake entry; the proxy appended
+		// the real address.
+		request(h, "alice", "127.0.0.1:5000", "6.6.6.6, 203.0.113.9")
+		if len(b.clientIPs) != 1 || b.clientIPs[0] != "203.0.113.9" {
+			t.Fatalf("client IPs = %v, want [203.0.113.9]", b.clientIPs)
+		}
+	})
+
+	t.Run("untrusted peer cannot spoof", func(t *testing.T) {
+		b := newBackend()
+		h := NewHandler(nil, b, WithTrustedProxies(auth.DefaultTrustedProxies()))
+		request(h, "alice", "198.51.100.7:5000", "203.0.113.9")
+		if len(b.clientIPs) != 1 || b.clientIPs[0] != "198.51.100.7" {
+			t.Fatalf("client IPs = %v, want [198.51.100.7]", b.clientIPs)
+		}
+	})
+
+	t.Run("no trusted proxies by default", func(t *testing.T) {
+		b := newBackend()
+		h := NewHandler(nil, b)
+		request(h, "alice", "127.0.0.1:5000", "203.0.113.9")
+		if len(b.clientIPs) != 1 || b.clientIPs[0] != "127.0.0.1" {
+			t.Fatalf("client IPs = %v, want [127.0.0.1]", b.clientIPs)
+		}
+	})
+
+	t.Run("too many attempts is 429 without a challenge", func(t *testing.T) {
+		b := newBackend()
+		h := NewHandler(nil, b)
+		w := request(h, "locked", "198.51.100.7:5000", "")
+		if w.Code != http.StatusTooManyRequests {
+			t.Fatalf("status = %d, want 429", w.Code)
+		}
+		// No WWW-Authenticate, so git does not treat the stored
+		// credentials as wrong and erase them.
+		if got := w.Header().Get("WWW-Authenticate"); got != "" {
+			t.Fatalf("WWW-Authenticate = %q, want none", got)
+		}
+	})
+
+	t.Run("anonymous request still gets 401", func(t *testing.T) {
+		b := newBackend()
+		b.addRepo("alice", "private", &testRepo{id: 1, isPrivate: true})
+		h := NewHandler(nil, b)
+		r := httptest.NewRequest(http.MethodGet, "/alice/private.git/info/refs?service=git-upload-pack", nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") == "" {
+			t.Fatalf("status = %d, want 401 with a challenge", w.Code)
+		}
+		if len(b.clientIPs) != 0 {
+			t.Fatalf("anonymous request called AuthenticateBasic")
 		}
 	})
 }

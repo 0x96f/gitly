@@ -3,7 +3,28 @@ package store
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
+
+// Limits that bound the SQL work one filter query can cause.
+const (
+	maxFilterQueryBytes = 512
+	maxFilterTermBytes  = 256
+	maxFilterSearch     = 10
+	maxFilterLabels     = 10
+	maxFilterAssignees  = 10
+)
+
+// truncateUTF8 cuts s to at most n bytes without splitting a rune.
+func truncateUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
 
 // ParsedQuery holds structured qualifiers and free-text terms parsed from a
 // Tangled-style issue/PR filter query string.
@@ -28,23 +49,32 @@ func ParseFilterQuery(q string) ParsedQuery {
 		Search:    []string{},
 	}
 
-	tokens := tokenizeFilterQuery(q)
+	tokens := tokenizeFilterQuery(truncateUTF8(q, maxFilterQueryBytes))
+	seenSearch := make(map[string]struct{})
+	addSearch := func(term string) {
+		term = truncateUTF8(term, maxFilterTermBytes)
+		if term == "" || len(res.Search) >= maxFilterSearch {
+			return
+		}
+		low := strings.ToLower(term)
+		if _, ok := seenSearch[low]; ok {
+			return
+		}
+		seenSearch[low] = struct{}{}
+		res.Search = append(res.Search, term)
+	}
 	seenLabels := make(map[string]struct{})
 	seenAssignees := make(map[string]struct{})
 
 	for _, tok := range tokens {
 		if tok.quoted {
-			if tok.raw != "" {
-				res.Search = append(res.Search, tok.raw)
-			}
+			addSearch(tok.raw)
 			continue
 		}
 
 		idx := strings.IndexByte(tok.raw, ':')
 		if idx <= 0 {
-			if tok.raw != "" {
-				res.Search = append(res.Search, tok.raw)
-			}
+			addSearch(tok.raw)
 			continue
 		}
 
@@ -63,7 +93,7 @@ func ParseFilterQuery(q string) ParsedQuery {
 				continue
 			}
 			low := strings.ToLower(val)
-			if _, ok := seenLabels[low]; !ok {
+			if _, ok := seenLabels[low]; !ok && len(res.Labels) < maxFilterLabels {
 				seenLabels[low] = struct{}{}
 				res.Labels = append(res.Labels, val)
 			}
@@ -72,7 +102,7 @@ func ParseFilterQuery(q string) ParsedQuery {
 				continue
 			}
 			low := strings.ToLower(val)
-			if _, ok := seenAssignees[low]; !ok {
+			if _, ok := seenAssignees[low]; !ok && len(res.Assignees) < maxFilterAssignees {
 				seenAssignees[low] = struct{}{}
 				res.Assignees = append(res.Assignees, val)
 			}
@@ -81,9 +111,7 @@ func ParseFilterQuery(q string) ParsedQuery {
 				res.Author = val
 			}
 		default:
-			if tok.raw != "" {
-				res.Search = append(res.Search, tok.raw)
-			}
+			addSearch(tok.raw)
 		}
 	}
 

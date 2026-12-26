@@ -193,7 +193,11 @@ function RepoCommitDetailPage() {
         theme={themeMode}
         prerenderedByFile={prerenderedByFile}
         showFileTree
-        emptyMessage="No file changes in this commit."
+        emptyMessage={
+          detail.patch_truncated
+            ? "This diff is too large to display."
+            : "No file changes in this commit."
+        }
       />
     </div>
   );

@@ -90,7 +90,8 @@ func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateSSHKey(w http.ResponseWriter, r *http.Request) {
-	user, ok := requireUser(w, r)
+	// Session only: a token must not mint or remove credentials.
+	user, ok := requireSession(w, r)
 	if !ok {
 		return
 	}
@@ -124,7 +125,8 @@ func (s *Server) handleCreateSSHKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
-	user, ok := requireUser(w, r)
+	// Session only: a token must not mint or remove credentials.
+	user, ok := requireSession(w, r)
 	if !ok {
 		return
 	}
@@ -157,7 +159,8 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
-	user, ok := requireUser(w, r)
+	// Session only: a token must not mint or remove credentials.
+	user, ok := requireSession(w, r)
 	if !ok {
 		return
 	}
@@ -219,7 +222,8 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
-	user, ok := requireUser(w, r)
+	// Session only: a token must not mint or remove credentials.
+	user, ok := requireSession(w, r)
 	if !ok {
 		return
 	}

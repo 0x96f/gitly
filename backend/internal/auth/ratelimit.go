@@ -66,6 +66,44 @@ func (rl *RateLimiter) AllowAt(key string, now time.Time) bool {
 	return true
 }
 
+// Reserve is like Allow, but also returns a release func that takes the event
+// back. Use it to count only failures: reserve before an expensive check, and
+// call release when the check succeeds. Because the slot is taken before the
+// check runs, parallel attempts cannot go over the limit. release is safe to
+// call more than once.
+func (rl *RateLimiter) Reserve(key string) (release func(), ok bool) {
+	return rl.ReserveAt(key, time.Now())
+}
+
+// ReserveAt is Reserve at time now.
+func (rl *RateLimiter) ReserveAt(key string, now time.Time) (release func(), ok bool) {
+	if !rl.AllowAt(key, now) {
+		return func() {}, false
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() { rl.remove(key, now) })
+	}, true
+}
+
+// remove deletes one event for key recorded at time at.
+func (rl *RateLimiter) remove(key string, at time.Time) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	times := rl.entries[key]
+	for i := len(times) - 1; i >= 0; i-- {
+		if times[i].Equal(at) {
+			times = append(times[:i:i], times[i+1:]...)
+			break
+		}
+	}
+	if len(times) == 0 {
+		delete(rl.entries, key)
+	} else {
+		rl.entries[key] = times
+	}
+}
+
 func pruneBefore(times []time.Time, cutoff time.Time) []time.Time {
 	idx := 0
 	for idx < len(times) && !times[idx].After(cutoff) {

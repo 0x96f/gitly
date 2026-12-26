@@ -277,9 +277,13 @@ func checkSecretKey(cfg config.Config) error {
 
 func cmdServe() error {
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 	if err := checkSecretKey(cfg); err != nil {
 		return err
 	}
+	log.Printf("trusting X-Forwarded-For from proxies: %s", cfg.TrustedProxies)
 	if err := cfg.EnsureDirs(); err != nil {
 		return fmt.Errorf("ensure dirs: %w", err)
 	}

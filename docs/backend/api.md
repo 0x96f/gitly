@@ -10,7 +10,7 @@ Routes are registered in `backend/internal/api/server.go` `registerRoutes`, usin
 - Mutating requests need the CSRF header unless they use Bearer-only auth (see [security.md](security.md)).
 - Responses for paths that are not under `/api/v1/` and not `/healthz` or a Git path get a JSON `404 not found`. For unknown paths **under** `/api/v1/`, the response comes from Go's `ServeMux`, so unmatched routes and wrong methods produce its default plain-text 404 and 405, not the JSON error shape.
 - Pagination: `page` (default 1) and `per_page` (default 30, max 100) on issue, PR, and commit lists.
-- Auth column: **public** (anonymous OK, subject to repo visibility), **login** (any signed-in user), **reader** (can read the repo, signed in), **write** (owner or `write` collaborator), **owner**, **admin**.
+- Auth column: **public** (anonymous OK, subject to repo visibility), **login** (any signed-in user), **session** (signed in with a session cookie; a personal access token gets 403), **reader** (can read the repo, signed in), **write** (owner or `write` collaborator), **owner**, **admin**.
 - Any request that can mutate also needs `repo:write` if it uses a PAT.
 
 | Status | Meaning |
@@ -56,7 +56,7 @@ Routes are registered in `backend/internal/api/server.go` `registerRoutes`, usin
 
 ## Two-factor settings
 
-All of these need a session cookie. A personal access token gets 403 `two-factor settings need a browser session`. The POST routes share a rate limit of 30 per 5 minutes per IP. Turning a method on or off, or making new recovery codes, deletes all the user's sessions and sets a fresh session cookie on this response. Wrong passwords get 401 `password is incorrect`. See [security.md](security.md#two-factor-sign-in).
+All of these need a session cookie. A personal access token gets 403 `this action needs a browser session`. The POST routes share a rate limit of 30 per 5 minutes per IP. Turning a method on or off, or making new recovery codes, deletes all the user's sessions and sets a fresh session cookie on this response. Wrong passwords get 401 `password is incorrect`. See [security.md](security.md#two-factor-sign-in).
 
 | Method | Path | Notes |
 | --- | --- | --- |
@@ -80,11 +80,11 @@ All of these need a session cookie. A personal access token gets 403 `two-factor
 | DELETE | `/user/avatar` | login, rate limited | Clears the avatar and deletes its object. 200 `{"user"}` without `avatar_url`. Also 200 when there is no avatar. |
 | GET | `/user/dashboard` | login | `{repos, starred, recent_issues, recent_prs}`. See [issues-and-pulls.md](issues-and-pulls.md#dashboard). |
 | GET | `/user/ssh-keys` | login | `{"keys": [...]}`. `public_key` is blanked in responses. |
-| POST | `/user/ssh-keys` | login | Body `{title, public_key}`. 201 `{"key"}`. 409 if the fingerprint exists. |
-| DELETE | `/user/ssh-keys/{id}` | login | Only your own keys. |
+| POST | `/user/ssh-keys` | session | Body `{title, public_key}`. 201 `{"key"}`. 409 if the fingerprint exists. Session only: a personal access token gets 403 `this action needs a browser session`, so a token cannot mint or remove credentials. |
+| DELETE | `/user/ssh-keys/{id}` | session | Only your own keys. Session only: a personal access token gets 403 `this action needs a browser session`, so a token cannot mint or remove credentials. |
 | GET | `/user/tokens` | login | `{"tokens": [...]}` (metadata only) |
-| POST | `/user/tokens` | login, rate limited | Body `{name, scopes: ["repo:read"|"repo:write"], expires_in_days?}`. 201 `{token, plaintext_token}`. The plaintext is shown only here. |
-| DELETE | `/user/tokens/{id}` | login | Only your own tokens. |
+| POST | `/user/tokens` | session, rate limited | Body `{name, scopes: ["repo:read"|"repo:write"], expires_in_days?}`. 201 `{token, plaintext_token}`. The plaintext is shown only here. Session only: a personal access token gets 403 `this action needs a browser session`, so a token cannot mint or remove credentials. |
+| DELETE | `/user/tokens/{id}` | session | Only your own tokens. Session only: a personal access token gets 403 `this action needs a browser session`, so a token cannot mint or remove credentials. |
 | GET | `/users/search?q=` | login | Up to 20 active users, matching username or display name. Public fields only. |
 | GET | `/avatars/{key}` | public | Streams an avatar image. 404 unless `key` looks like `avatar-<uuid>.png` or `.jpg` and a user has that avatar. Cached for a year as `immutable`, because each upload gets a new key. |
 | GET | `/users/{username}` | public | `{user, repos, pinned_repos, readme, readme_mentioned_users}`. `repos` is the user's public repos. When you view your own profile it also includes your private repos. `pinned_repos` is the repos the user pinned, in pin order, always an array (`[]` when there are none). It follows the same visibility rule as `repos`: private pins show only on your own profile, not to other users or admins. `readme` is the user's profile README (`""` when none). `readme_mentioned_users` lists the usernames mentioned in it that exist, for linking. A user object has `avatar_url` (`/api/v1/avatars/<key>`) only when the user has an avatar. The user object includes `email` only for yourself or when the viewer is an admin. |
@@ -119,11 +119,13 @@ All are GET and public (subject to visibility). `ref` is a branch, tag, or commi
 | `/repos/{o}/{r}/blob` | `ref`, `path` | `BlobContent`: `{ref, path, name, size, lines, is_binary, content, truncated, last_commit}`. Binary files have no content. |
 | `/repos/{o}/{r}/raw` | `ref`, `path` | Streams the file with `X-Content-Type-Options: nosniff`. `.svg` files whose content starts with an `<svg` root element are served as `image/svg+xml` with `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`. `.avif` files with a valid ISO BMFF AVIF header are served as `image/avif` with `Content-Security-Policy: sandbox`. All other files use `http.DetectContentType`, with HTML and non-SVG XML downgraded to `text/plain; charset=utf-8` and `Content-Security-Policy: sandbox`. |
 | `/repos/{o}/{r}/commits` | `ref`, `path`, `page`, `per_page` | `{ref, commits, has_more}` |
-| `/repos/{o}/{r}/commits/{sha}` | | `{commit, patch, files}` |
+| `/repos/{o}/{r}/commits/{sha}` | | `{commit, patch, patch_truncated, files}`. See the diff size limit below. |
 | `/repos/{o}/{r}/branches` | | `{"branches": [{name, sha, is_default, updated_at, subject}]}`, newest first |
 | `/repos/{o}/{r}/tags` | | `{"tags": [{name, sha, message, created_at}]}`, newest first |
 | `/repos/{o}/{r}/archive/{ref...}` | `format` = `tar.gz` (default) or `zip` | Streams the archive as an attachment. `ref` may contain slashes. The download name is `<repo>-<sanitized ref>.<format>`. |
-| `/repos/{o}/{r}/compare` | `base` (default: default branch), `head` (required), `head_repo` (`owner/repo`, optional) | `{base_sha, head_sha, mergeable, conflict_files, commits, patch, files}`. `head_repo` allows cross-fork compare and must be readable by the viewer. |
+| `/repos/{o}/{r}/compare` | `base` (default: default branch), `head` (required), `head_repo` (`owner/repo`, optional) | `{base_sha, head_sha, mergeable, conflict_files, commits, patch, patch_truncated, files}`. `head_repo` allows cross-fork compare and must be readable by the viewer. |
+
+**Diff size limit.** The commit, compare, and PR diff responses include `patch_truncated` (bool). When the patch is over 10 MiB, `patch` is `""`, `patch_truncated` is `true`, and `files` still lists every file with its stats. If the file list is over 64 MiB, the route returns 422 `diff is too large to display`.
 
 `DiffFile` is `{path, old_path, status, additions, deletions}` with status `added`, `modified`, `deleted`, `renamed`, or `copied`.
 
@@ -160,7 +162,7 @@ The archive handler writes headers and the 200 status before it starts `git arch
 | GET | `/repos/{o}/{r}/pulls` | public | Query `q`, `page`, `per_page`. `{pulls, counts: {open, merged, closed}, total}` |
 | POST | `/repos/{o}/{r}/pulls` | reader | Body `{title, body, base_branch, head_branch, head_repo?, label_ids, assignee_ids}`. `head_repo` is `owner/repo` (default: same repo). The viewer must be able to read the head repo. Same-repo PRs need different base and head branches. Both branches must exist. 201 `{"pull"}` |
 | GET | `/repos/{o}/{r}/pulls/{number}` | public | `{pull, comments, reviews, inline_comments, commits, mentioned_users}`. `pull.mergeable` is computed live for open PRs. `pull` also has `reviewers`, `approval_status`, and `approvals_bypassed_by` ([issues-and-pulls.md](issues-and-pulls.md#required-approvals)). |
-| GET | `.../pulls/{number}/diff` | public | `{base_sha, head_sha, mergeable, conflict_files, patch, files, inline_comments}` |
+| GET | `.../pulls/{number}/diff` | public | `{base_sha, head_sha, mergeable, conflict_files, patch, patch_truncated, files, inline_comments}`. See the diff size limit under Git browsing. |
 | PATCH | `.../pulls/{number}` | author or writer | Any of `title`, `body`, `state` (`open` or `closed`). A merged PR cannot change state (409). Returns `{pull, mentioned_users}`. |
 | POST | `.../pulls/{number}/comments` | reader | Body `{body}`. 201 `{comment, mentioned_users}` |
 | PATCH / DELETE | `.../pulls/{number}/comments/{commentId}` | comment author or writer | PATCH returns `{comment, mentioned_users}`. |

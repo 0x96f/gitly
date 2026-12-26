@@ -549,25 +549,47 @@ func (e *Engine) GetCommitDiff(ctx context.Context, repoID int64, sha string) (*
 		return nil, ErrNotFound
 	}
 
-	nameStatusOut, err := e.gitRepo(ctx, repoID, "diff-tree", "--root", "--no-commit-id", "-r", "-M", "-m", "--first-parent", "--name-status", "-z", resolved)
+	files, patch, truncated, err := e.cappedDiff(ctx, e.RepoPath(repoID),
+		[]string{"diff-tree", "--root", "--no-commit-id", "-r", "-M", "-m", "--first-parent"}, resolved)
 	if err != nil {
 		return nil, err
 	}
-	numstatOut, err := e.gitRepo(ctx, repoID, "diff-tree", "--root", "--no-commit-id", "-r", "-M", "-m", "--first-parent", "--numstat", "-z", resolved)
-	if err != nil {
-		return nil, err
-	}
-	patchOut, err := e.gitRepo(ctx, repoID, "diff-tree", "--root", "--no-commit-id", "-p", "-M", "-m", "--first-parent", resolved)
-	if err != nil {
-		return nil, err
-	}
-
-	files := parseDiffFiles(nameStatusOut, numstatOut)
 	return &CommitDetail{
-		Commit: commits[0],
-		Patch:  string(patchOut),
-		Files:  files,
+		Commit:         commits[0],
+		Patch:          patch,
+		PatchTruncated: truncated,
+		Files:          files,
 	}, nil
+}
+
+// cappedDiff runs a diff command (cmd, then a mode, then revs) against the
+// bare repo at dir three times: name-status, numstat, and patch. The file
+// lists are capped at listLimit, and going over it is an error that wraps
+// ErrOutputTooLarge. The patch is capped at patchLimit. Going over that is
+// not an error: the files are still returned, with an empty patch and
+// truncated set to true.
+func (e *Engine) cappedDiff(ctx context.Context, dir string, cmd []string, revs ...string) (files []DiffFile, patch string, truncated bool, err error) {
+	run := func(limit int64, mode ...string) ([]byte, error) {
+		args := append(append(append([]string{}, cmd...), mode...), revs...)
+		return gitDirCapped(ctx, dir, limit, args...)
+	}
+	nameStatusOut, err := run(e.listLimit, "--name-status", "-z")
+	if err != nil {
+		return nil, "", false, fmt.Errorf("diff name-status: %w", err)
+	}
+	numstatOut, err := run(e.listLimit, "--numstat", "-z")
+	if err != nil {
+		return nil, "", false, fmt.Errorf("diff numstat: %w", err)
+	}
+	files = parseDiffFiles(nameStatusOut, numstatOut)
+	patchOut, err := run(e.patchLimit, "-p")
+	if errors.Is(err, ErrOutputTooLarge) {
+		return files, "", true, nil
+	}
+	if err != nil {
+		return nil, "", false, fmt.Errorf("diff patch: %w", err)
+	}
+	return files, string(patchOut), false, nil
 }
 
 // WriteArchive streams a tar.gz or zip archive of ref to w.

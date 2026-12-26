@@ -22,6 +22,15 @@ type langCacheKey struct {
 type Engine struct {
 	reposDir string
 
+	// tmpDir is where temporary compare repos are created. Empty means the
+	// OS temp dir. Tests point it at a directory they can inspect.
+	tmpDir string
+
+	// patchLimit caps the patch output of a diff. listLimit caps the
+	// name-status and numstat outputs. See SetDiffLimits.
+	patchLimit int64
+	listLimit  int64
+
 	mu    sync.Mutex
 	locks map[int64]*sync.Mutex
 
@@ -32,9 +41,33 @@ type Engine struct {
 // NewEngine creates a new Git Engine rooted at reposDir.
 func NewEngine(reposDir string) *Engine {
 	return &Engine{
-		reposDir:  reposDir,
-		locks:     make(map[int64]*sync.Mutex),
-		langCache: make(map[langCacheKey][]LanguageStat),
+		reposDir:   reposDir,
+		patchLimit: DefaultPatchLimit,
+		listLimit:  DefaultDiffListLimit,
+		locks:      make(map[int64]*sync.Mutex),
+		langCache:  make(map[langCacheKey][]LanguageStat),
+	}
+}
+
+const (
+	// DefaultPatchLimit is the largest patch, in bytes, that a commit,
+	// compare, or PR diff returns. A larger patch is dropped and the result
+	// reports PatchTruncated.
+	DefaultPatchLimit = 10 << 20
+	// DefaultDiffListLimit is a backstop for the name-status and numstat
+	// outputs of the same diffs. Going over it is an ErrOutputTooLarge error.
+	DefaultDiffListLimit = 64 << 20
+)
+
+// SetDiffLimits changes the patch cap and the file list cap, in bytes.
+// Values of zero or less keep the current cap. It is meant for tests and
+// must be called before the engine is used concurrently.
+func (e *Engine) SetDiffLimits(patchBytes, listBytes int64) {
+	if patchBytes > 0 {
+		e.patchLimit = patchBytes
+	}
+	if listBytes > 0 {
+		e.listLimit = listBytes
 	}
 }
 
@@ -224,6 +257,85 @@ func runGit(ctx context.Context, dir string, stdin io.Reader, extraEnv []string,
 		}
 	}
 	return stdout.Bytes(), nil
+}
+
+// maxStderr caps the stderr kept from a capped git command.
+const maxStderr = 64 << 10
+
+// cappedWriter keeps the first max bytes written to it and drops the rest.
+type cappedWriter struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if room := w.max - w.buf.Len(); room > 0 {
+		if len(p) > room {
+			w.buf.Write(p[:room])
+		} else {
+			w.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+// runGitCapped is runGit for commands whose output size an untrusted push
+// controls, such as diffs. It reads at most limit bytes of stdout. If git
+// writes more, it kills git and returns an error that wraps
+// ErrOutputTooLarge, so one huge diff cannot exhaust the server's memory.
+func runGitCapped(ctx context.Context, limit int64, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = baseGitEnv()
+	stderr := &cappedWriter{max: maxStderr}
+	cmd.Stderr = stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, &gitError{args: args, exitCode: -1, err: err}
+	}
+
+	var stdout bytes.Buffer
+	n, readErr := io.Copy(&stdout, io.LimitReader(pipe, limit+1))
+	if n > limit {
+		// Stop git now instead of letting it run to the end.
+		cancel()
+		_ = cmd.Wait()
+		return nil, fmt.Errorf("git %v: output over %d bytes: %w", args, limit, ErrOutputTooLarge)
+	}
+	if readErr != nil {
+		cancel()
+		_ = cmd.Wait()
+		return nil, &gitError{args: args, stderr: stderr.buf.String(), exitCode: -1, err: readErr}
+	}
+	if err := cmd.Wait(); err != nil {
+		exitCode := -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			exitCode = ee.ExitCode()
+		}
+		return stdout.Bytes(), &gitError{
+			args:     args,
+			stderr:   stderr.buf.String(),
+			exitCode: exitCode,
+			err:      err,
+		}
+	}
+	return stdout.Bytes(), nil
+}
+
+// gitDir runs git against the bare repository at dir.
+func gitDir(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return runGit(ctx, "", nil, nil, append([]string{"--git-dir=" + dir}, args...)...)
+}
+
+// gitDirCapped is gitDir with runGitCapped's output cap.
+func gitDirCapped(ctx context.Context, dir string, limit int64, args ...string) ([]byte, error) {
+	return runGitCapped(ctx, limit, append([]string{"--git-dir=" + dir}, args...)...)
 }
 
 func (e *Engine) gitRepo(ctx context.Context, repoID int64, args ...string) ([]byte, error) {
