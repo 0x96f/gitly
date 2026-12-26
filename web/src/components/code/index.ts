@@ -3,6 +3,5 @@ export {
   DiffViewer,
   type CreateInlineCommentInput,
   type DiffViewerProps,
-  type InlineCommentAuthor,
-  type PRInlineComment,
 } from "./DiffViewer";
+export type { PRInlineComment } from "~/lib/types";

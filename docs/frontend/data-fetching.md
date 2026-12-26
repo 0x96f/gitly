@@ -46,12 +46,6 @@ Patterns to copy:
 
 Only the `Cookie` header goes to the backend. The backend's `Set-Cookie` is never relayed by a server function. Login and logout run in the browser against the same-origin `/api` proxy, so the browser stores the cookie.
 
-## TanStack Query
-
-`createQueryClient()` in `web/src/router.tsx` sets `staleTime: 30_000`, `retry: 1`, `refetchOnWindowFocus: false`. The client is placed in router context and wrapped in `QueryClientProvider` in `__root.tsx`.
-
-Nothing uses it yet. There are no `useQuery`, `useMutation`, query keys or `invalidateQueries` calls in `web/src`. The only use is `queryClient.clear()` on logout. If you add queries, define the keys in one module first, and decide how they relate to loader data.
-
 ## Refreshing data after a mutation
 
 The pattern in the code:

@@ -21,6 +21,7 @@ import {
   MentionsProvider,
   useMentionedUsers,
 } from "~/components/markdown";
+import { useRepo } from "~/components/repo";
 import {
   Avatar,
   Badge,
@@ -57,13 +58,10 @@ export const Route = createFileRoute("/$owner/$repo/issues/$number")({
 
 function IssueDetailPage() {
   const { owner, repo, number } = Route.useParams();
+  const { currentUser = null } = Route.useRouteContext();
+  const repoData = useRepo();
   const loaderData = Route.useLoaderData();
-  const {
-    currentUser,
-    repo: repoData,
-    labels: availableLabels,
-    collaborators,
-  } = loaderData;
+  const { labels: availableLabels, collaborators } = loaderData;
 
   const [issue, setIssue] = useState<Issue | null>(
     loaderData.detail?.issue ?? null,
@@ -94,17 +92,6 @@ function IssueDetailPage() {
   const [newComment, setNewComment] = useState("");
   const [postingComment, setPostingComment] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
-
-  if (!repoData) {
-    return (
-      <NotFoundCard
-        title="Repository not found"
-        description={`We couldn't find ${owner}/${repo}, or you don't have permission to view it.`}
-        backHref="/"
-        backLabel="Back to home"
-      />
-    );
-  }
 
   if (!issue) {
     return (

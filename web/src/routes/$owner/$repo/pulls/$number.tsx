@@ -35,6 +35,7 @@ import {
   MentionsProvider,
   useMentionedUsers,
 } from "~/components/markdown";
+import { useRepo } from "~/components/repo";
 import {
   Avatar,
   Badge,
@@ -122,12 +123,12 @@ function PullDetailPage() {
   const { owner, repo, number } = Route.useParams();
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
+  const { currentUser = null } = Route.useRouteContext();
+  const repoData = useRepo();
   const loaderData = Route.useLoaderData();
   const { mode: themeMode } = useTheme();
 
   const {
-    currentUser,
-    repo: repoData,
     diff,
     prerenderedByFile,
     labels: availableLabels,
@@ -252,17 +253,6 @@ function PullDetailPage() {
       inlineComments.filter((c) => c.reply_to_id == null && !c.resolved).length,
     [inlineComments],
   );
-
-  if (!repoData) {
-    return (
-      <NotFoundCard
-        title="Repository not found"
-        description={`We couldn't find ${owner}/${repo}, or you don't have permission to view it.`}
-        backHref="/"
-        backLabel="Back to home"
-      />
-    );
-  }
 
   if (!pull) {
     return (

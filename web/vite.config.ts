@@ -28,6 +28,10 @@ export default defineConfig({
         target: backendUrl,
         changeOrigin: false,
       },
+      '^/[^/]+/[^/]+(?:\\.git(?:/.*)?|/(?:info/refs|git-upload-pack|git-receive-pack))$': {
+        target: backendUrl,
+        changeOrigin: false,
+      },
     },
   },
 })

@@ -12,7 +12,6 @@ import {
 import {
   AppLink,
   loadPullsListFn,
-  NotFoundCard,
   PaginationBar,
   QueryFilterBar,
   toggleLabelInQuery,
@@ -95,21 +94,11 @@ function PullsListPage() {
   const { owner, repo } = Route.useParams();
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
-  const { currentUser, repo: repoData, list, labels } = Route.useLoaderData();
+  const { currentUser = null } = Route.useRouteContext();
+  const { list, labels } = Route.useLoaderData();
 
   const activeQuery = search.q ?? "is:open";
   const currentPage = search.page ?? 1;
-
-  if (!repoData) {
-    return (
-      <NotFoundCard
-        title="Repository not found"
-        description={`We couldn't find ${owner}/${repo}, or you don't have permission to view it.`}
-        backHref="/"
-        backLabel="Back to home"
-      />
-    );
-  }
 
   const updateQuery = (nextQ: string) => {
     void navigate({

@@ -45,29 +45,7 @@ import {
   type DiffCommentSide,
   type DiffTheme,
 } from "~/lib/diffs";
-
-export interface InlineCommentAuthor {
-  id: number;
-  username: string;
-  display_name: string;
-}
-
-export interface PRInlineComment {
-  id: number;
-  pr_id: number;
-  review_id?: number | null;
-  author: InlineCommentAuthor;
-  path: string;
-  side: DiffCommentSide;
-  line: number;
-  start_line?: number | null;
-  commit_sha: string;
-  body: string;
-  resolved: boolean;
-  reply_to_id?: number | null;
-  created_at: string;
-  updated_at: string;
-}
+import type { PRInlineComment } from "~/lib/types";
 
 export interface CreateInlineCommentInput {
   path: string;

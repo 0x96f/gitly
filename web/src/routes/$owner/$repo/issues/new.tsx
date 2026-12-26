@@ -5,9 +5,9 @@ import {
   AppLink,
   loadNewIssueDataFn,
   MetadataSidebar,
-  NotFoundCard,
 } from "~/components/issues-prs";
 import { MarkdownEditor } from "~/components/markdown";
+import { useRepo } from "~/components/repo";
 import { Button, buttonVariants, Input } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
 import type { User } from "~/lib/types";
@@ -40,12 +40,9 @@ export const Route = createFileRoute("/$owner/$repo/issues/new")({
 function NewIssuePage() {
   const { owner, repo } = Route.useParams();
   const router = useRouter();
-  const {
-    currentUser,
-    repo: repoData,
-    labels: availableLabels,
-    collaborators,
-  } = Route.useLoaderData();
+  const { currentUser = null } = Route.useRouteContext();
+  const repoData = useRepo();
+  const { labels: availableLabels, collaborators } = Route.useLoaderData();
 
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -58,17 +55,6 @@ function NewIssuePage() {
     () => availableLabels.filter((l) => selectedLabelIds.includes(l.id)),
     [availableLabels, selectedLabelIds],
   );
-
-  if (!repoData) {
-    return (
-      <NotFoundCard
-        title="Repository not found"
-        description={`We couldn't find ${owner}/${repo}, or you don't have permission to view it.`}
-        backHref="/"
-        backLabel="Back to home"
-      />
-    );
-  }
 
   const submitIssue = async () => {
     const trimmedTitle = title.trim();

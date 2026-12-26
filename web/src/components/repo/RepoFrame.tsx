@@ -215,7 +215,7 @@ export function RepoFrame({
       <DiffWorkerProvider>
         <PageContainer wide={wide} className="pt-5 pb-10">
           {/* Tangled Repo Header */}
-          <header className="tngl-repo-header mb-4">
+          <header className="mb-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">

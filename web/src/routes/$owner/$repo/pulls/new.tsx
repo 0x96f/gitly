@@ -18,9 +18,9 @@ import {
   AppLink,
   loadNewPullDataFn,
   MetadataSidebar,
-  NotFoundCard,
 } from "~/components/issues-prs";
 import { MarkdownEditor } from "~/components/markdown";
+import { useRepo } from "~/components/repo";
 import {
   Badge,
   Button,
@@ -85,9 +85,9 @@ function NewPullPage() {
   const search = Route.useSearch();
   const router = useRouter();
   const { mode: themeMode } = useTheme();
+  const { currentUser = null } = Route.useRouteContext();
+  const repoData = useRepo();
   const {
-    currentUser,
-    repo: repoData,
     branches: baseBranches,
     forks,
     labels: availableLabels,
@@ -323,17 +323,6 @@ function NewPullPage() {
       { additions: 0, deletions: 0 },
     );
   }, [compare]);
-
-  if (!repoData) {
-    return (
-      <NotFoundCard
-        title="Repository not found"
-        description={`We couldn't find ${owner}/${repo}, or you don't have permission to view it.`}
-        backHref="/"
-        backLabel="Back to home"
-      />
-    );
-  }
 
   const submitPullRequest = async () => {
     if (submitting) return;

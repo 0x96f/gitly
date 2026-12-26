@@ -53,7 +53,6 @@ There is no `useMutation` in the code, so follow the handler pattern:
 2. In the component, keep `busy` and `error` state. Call the method in a `try`, show `err.message` when it is an `ApiError`, and reset `busy` in `finally`.
 3. On success, update local state from the response. If other pages or the layout need the new data, call `router.invalidate()` (from `useRouter()`), or `refreshRepo()` from `useRepoContext()` for repo data. For a quick local change, use `updateRepoLocal`.
 
-If you adopt TanStack Query instead, the client is `Route.useRouteContext().queryClient`, and `useQueryClient()` works under the existing provider. Put the query keys in one module.
 
 ## Add a UI component
 

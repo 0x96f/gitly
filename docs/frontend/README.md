@@ -1,6 +1,6 @@
 # Frontend docs
 
-The Gitly web app lives in `web/`. It is a TanStack Start app (TanStack Router, TanStack Query, React 19, Tailwind CSS v4, `@pierre/diffs` with `@pierre/highlights`). It renders pages on the server, hydrates them in the browser, and talks to the Go backend through the REST API under `/api/v1`. It holds no data of its own. Bun installs packages and runs scripts. Node 22+ runs the production server `web/server.mjs`.
+The Gitly web app lives in `web/`. It is a TanStack Start app (TanStack Router, React 19, Tailwind CSS v4, `@pierre/diffs` with `@pierre/highlights`). It renders pages on the server, hydrates them in the browser, and talks to the Go backend through the REST API under `/api/v1`. It holds no data of its own. Bun installs packages and runs scripts. Node 22+ runs the production server `web/server.mjs`.
 
 For features, quick start, env vars and clone instructions, see the [project README](../../README.md). For the Go server, see the backend docs in [../backend/](../backend/architecture.md).
 

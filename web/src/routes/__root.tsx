@@ -1,11 +1,10 @@
 import { createContext, useCallback, useContext, type ReactNode } from "react";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import {
   HeadContent,
   Link,
   Outlet,
   Scripts,
-  createRootRouteWithContext,
+  createRootRoute,
   useRouter,
   useRouterState,
 } from "@tanstack/react-router";
@@ -16,10 +15,6 @@ import { getThemeMode, THEME_INIT_SCRIPT, ThemeProvider } from "~/lib/theme";
 import { getThemeModeFn } from "~/lib/theme-server";
 import type { User } from "~/lib/types";
 import "~/styles/app.css";
-
-export interface RouterContext {
-  queryClient: QueryClient;
-}
 
 export interface RootAuthContextValue {
   currentUser: User | null;
@@ -39,7 +34,7 @@ export function useCurrentUser(): User | null {
   return useContext(RootAuthContext).currentUser;
 }
 
-export const Route = createRootRouteWithContext<RouterContext>()({
+export const Route = createRootRoute({
   beforeLoad: async () => {
     const currentUser = await getCurrentUserFn();
     return { currentUser };
@@ -84,7 +79,7 @@ function isAuthStandalonePath(pathname: string): boolean {
 }
 
 function RootComponent() {
-  const { queryClient, currentUser } = Route.useRouteContext();
+  const { currentUser } = Route.useRouteContext();
   const { themeMode } = Route.useLoaderData();
   const router = useRouter();
   const pathname = useRouterState({
@@ -96,29 +91,26 @@ function RootComponent() {
   }, [router]);
 
   const handleLogout = useCallback(async () => {
-    queryClient.clear();
     await router.invalidate();
-  }, [queryClient, router]);
+  }, [router]);
 
   const hideTopbar = isAuthStandalonePath(pathname);
 
   return (
     <RootDocument>
       <ThemeProvider initialMode={themeMode}>
-        <QueryClientProvider client={queryClient}>
-          <RootAuthContext.Provider value={{ currentUser, refreshUser }}>
-            {!hideTopbar ? (
-              <Topbar
-                user={currentUser}
-                currentPath={pathname}
-                onLogout={handleLogout}
-              />
-            ) : null}
-            <main className={hideTopbar ? "isolate grow" : "isolate grow pb-12"}>
-              <Outlet />
-            </main>
-          </RootAuthContext.Provider>
-        </QueryClientProvider>
+        <RootAuthContext.Provider value={{ currentUser, refreshUser }}>
+          {!hideTopbar ? (
+            <Topbar
+              user={currentUser}
+              currentPath={pathname}
+              onLogout={handleLogout}
+            />
+          ) : null}
+          <main className={hideTopbar ? "isolate grow" : "isolate grow pb-12"}>
+            <Outlet />
+          </main>
+        </RootAuthContext.Provider>
       </ThemeProvider>
     </RootDocument>
   );
