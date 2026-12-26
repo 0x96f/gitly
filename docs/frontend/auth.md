@@ -31,7 +31,7 @@ Backend side: [../backend/security.md](../backend/security.md#invite-setup-and-r
 
 ## Must-change-password
 
-There is no forced password-change screen. `User.must_change_password` is only read in `admin.users.tsx`, where it shows a "Pending setup" badge. Users change their password in Settings.
+There is no forced password-change screen. `User.pending_setup` (admin-only, true when the user has not set a password) is only read in `admin.users.tsx`, where it shows a "Pending setup" badge. Users change their password in Settings.
 
 ## Logout (`Topbar.tsx`)
 

@@ -71,6 +71,10 @@ func (s *Server) handleCreatePull(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "title, base_branch, and head_branch are required")
 		return
 	}
+	if len(req.AssigneeIDs) > 0 && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, errAssigneesNeedWrite)
+		return
+	}
 	if err := git.ValidateRef(req.BaseBranch); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid base_branch")
 		return
@@ -921,12 +925,10 @@ func (s *Server) handleSetPRLabels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"labels": labels})
 }
 
+// handleSetPRAssignees replaces a PR's assignees. Only users with write access
+// may call it. The store checks that each new assignee is eligible.
 func (s *Server) handleSetPRAssignees(w http.ResponseWriter, r *http.Request) {
-	repo, ok := s.resolveRepo(w, r, false, false)
-	if !ok {
-		return
-	}
-	user, ok := requireUser(w, r)
+	repo, ok := s.resolveRepo(w, r, true, false)
 	if !ok {
 		return
 	}
@@ -942,11 +944,6 @@ func (s *Server) handleSetPRAssignees(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	if user.ID != pr.AuthorID && !repo.ViewerCanWrite {
-		writeError(w, http.StatusForbidden, "forbidden")
-		return
-	}
-
 	var req struct {
 		UserIDs []int64 `json:"user_ids"`
 	}
@@ -962,8 +959,12 @@ func (s *Server) handleSetPRAssignees(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"assignees": assignees})
 }
 
+// handleSetPRReviewers replaces a PR's requested reviewers. Only users with
+// write access may call it, so a PR author without write access cannot drop a
+// reviewer whose verdict counts toward the approval gate. The store checks
+// that each new reviewer is requestable.
 func (s *Server) handleSetPRReviewers(w http.ResponseWriter, r *http.Request) {
-	repo, ok := s.resolveRepo(w, r, false, false)
+	repo, ok := s.resolveRepo(w, r, true, false)
 	if !ok {
 		return
 	}
@@ -983,32 +984,11 @@ func (s *Server) handleSetPRReviewers(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	if user.ID != pr.AuthorID && !repo.ViewerCanWrite {
-		writeError(w, http.StatusForbidden, "forbidden")
-		return
-	}
-
 	var req struct {
 		UserIDs []int64 `json:"user_ids"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
-	}
-
-	// A reviewer who has already approved or requested changes counts toward
-	// the approval gate. Only users with write access may remove them, so a PR
-	// author without write access cannot drop a reviewer who blocks the merge.
-	if !repo.ViewerCanWrite {
-		requested := make(map[int64]bool, len(req.UserIDs))
-		for _, id := range req.UserIDs {
-			requested[id] = true
-		}
-		for _, rv := range pr.Reviewers {
-			if !requested[rv.User.ID] && rv.State != "pending" {
-				writeError(w, http.StatusForbidden, "only users with write access can remove a reviewer who has already reviewed")
-				return
-			}
-		}
 	}
 
 	reviewers, added, err := s.store.SetPRReviewers(r.Context(), repo.ID, pr.ID, req.UserIDs, user.ID)

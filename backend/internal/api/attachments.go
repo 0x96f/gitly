@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -152,6 +153,25 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// Per-user quota, checked twice. This first check refuses an upload that
+	// is clearly over the quota before anything is stored. It can race with
+	// parallel uploads by the same user, so CreateAttachmentWithinQuota checks
+	// again atomically with the insert, and the object is deleted if that
+	// second check refuses it.
+	quota := s.cfg.AttachmentQuota
+	size := int64(len(data))
+	if quota > 0 {
+		used, err := s.store.AttachmentBytesByUploader(r.Context(), user.ID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if used+size > quota {
+			writeError(w, http.StatusRequestEntityTooLarge, attachmentQuotaMessage(quota))
+			return
+		}
+	}
+
 	id, err := newUUIDv4()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate attachment id")
@@ -163,10 +183,14 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	att, err := s.store.CreateAttachment(r.Context(), id, repo.ID, user.ID, origName, mimeType, int64(len(data)), id)
+	att, err := s.store.CreateAttachmentWithinQuota(r.Context(), id, repo.ID, user.ID, origName, mimeType, size, id, quota)
 	if err != nil {
 		// Best effort: do not leave an object that no row points to.
 		_ = s.storage.Delete(context.WithoutCancel(r.Context()), id)
+		if errors.Is(err, store.ErrQuotaExceeded) {
+			writeError(w, http.StatusRequestEntityTooLarge, attachmentQuotaMessage(quota))
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}
@@ -178,6 +202,26 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		"content_type": att.ContentType,
 		"size_bytes":   att.SizeBytes,
 	})
+}
+
+// attachmentQuotaMessage is the 413 error text for an upload that would take
+// the uploader over their attachment quota.
+func attachmentQuotaMessage(quota int64) string {
+	return fmt.Sprintf("attachment quota exceeded: each user may store at most %d bytes of attachments", quota)
+}
+
+// deleteRepoAttachmentObjects deletes stored attachment objects by key. It is
+// best effort: failures and invalid keys are logged and skipped.
+func (s *Server) deleteRepoAttachmentObjects(ctx context.Context, repoID int64, keys []string) {
+	for _, key := range keys {
+		if err := storage.ValidateKey(key); err != nil {
+			log.Printf("delete repo %d: refusing to delete invalid attachment key %q", repoID, key)
+			continue
+		}
+		if err := s.storage.Delete(ctx, key); err != nil {
+			log.Printf("delete repo %d: delete attachment object %s: %v", repoID, key, err)
+		}
+	}
 }
 
 func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {

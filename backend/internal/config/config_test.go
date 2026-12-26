@@ -325,3 +325,121 @@ func TestTrustedProxies(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachmentQuotaDefault(t *testing.T) {
+	cfg := LoadFromEnv(func(string) string { return "" })
+	if cfg.AttachmentQuota != 250<<20 {
+		t.Fatalf("AttachmentQuota = %d, want %d (250 MiB)", cfg.AttachmentQuota, int64(250<<20))
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() = %v, want nil", err)
+	}
+}
+
+func TestAttachmentQuotaParse(t *testing.T) {
+	cases := map[string]int64{
+		"0":          0,
+		"1048576":    1 << 20,
+		" 512 ":      512,
+		"10KiB":      10 << 10,
+		"10 kib":     10 << 10,
+		"250MiB":     250 << 20,
+		"250mib":     250 << 20,
+		"2GiB":       2 << 30,
+		"2 GIB":      2 << 30,
+		"0MiB":       0,
+		"8589934592": 8 << 30,
+	}
+	for raw, want := range cases {
+		cfg := LoadFromEnv(func(k string) string {
+			if k == "GITLY_ATTACHMENT_QUOTA" {
+				return raw
+			}
+			return ""
+		})
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("%q: Validate() = %v", raw, err)
+		}
+		if cfg.AttachmentQuota != want {
+			t.Fatalf("%q: AttachmentQuota = %d, want %d", raw, cfg.AttachmentQuota, want)
+		}
+	}
+}
+
+func TestAttachmentQuotaInvalid(t *testing.T) {
+	for _, raw := range []string{
+		"-1", "abc", "10MB", "10 M", "1.5GiB", "GiB", "10TiB", "0x10",
+		"9223372036854775808",  // does not fit in int64
+		"99999999999999999GiB", // overflows when multiplied
+	} {
+		cfg := LoadFromEnv(func(k string) string {
+			if k == "GITLY_ATTACHMENT_QUOTA" {
+				return raw
+			}
+			return ""
+		})
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "GITLY_ATTACHMENT_QUOTA") {
+			t.Fatalf("%q: Validate() = %v, want a GITLY_ATTACHMENT_QUOTA error", raw, err)
+		}
+	}
+}
+
+func maxPushEnv(raw string) func(string) string {
+	return func(k string) string {
+		if k == "GITLY_MAX_PUSH_SIZE" {
+			return raw
+		}
+		return ""
+	}
+}
+
+func TestMaxPushSizeDefault(t *testing.T) {
+	cfg := LoadFromEnv(func(string) string { return "" })
+	if cfg.MaxPushSize != 1<<30 {
+		t.Fatalf("MaxPushSize = %d, want %d (1 GiB)", cfg.MaxPushSize, int64(1<<30))
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() = %v, want nil", err)
+	}
+}
+
+func TestMaxPushSizeParse(t *testing.T) {
+	cases := map[string]int64{
+		"1":          1,
+		"1048576":    1 << 20,
+		"512KiB":     512 << 10,
+		"100 mib":    100 << 20,
+		"500MIB":     500 << 20,
+		"1GiB":       1 << 30,
+		"1 gib":      1 << 30,
+		"1073741824": 1 << 30,
+	}
+	for raw, want := range cases {
+		cfg := LoadFromEnv(maxPushEnv(raw))
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("%q: Validate() = %v", raw, err)
+		}
+		if cfg.MaxPushSize != want {
+			t.Fatalf("%q: MaxPushSize = %d, want %d", raw, cfg.MaxPushSize, want)
+		}
+	}
+}
+
+func TestMaxPushSizeInvalid(t *testing.T) {
+	for _, raw := range []string{
+		"0", "0MiB", "-1", "abc", "1GB", "1.5GiB", "GiB",
+		"1073741825", "2GiB", "1025MiB", // above the 1 GiB ceiling
+		"99999999999999999GiB", // overflows when multiplied
+	} {
+		cfg := LoadFromEnv(maxPushEnv(raw))
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "GITLY_MAX_PUSH_SIZE") {
+			t.Fatalf("%q: Validate() = %v, want a GITLY_MAX_PUSH_SIZE error", raw, err)
+		}
+		// A caller that skips Validate still gets a safe limit.
+		if cfg.MaxPushSize <= 0 || cfg.MaxPushSize > 1<<30 {
+			t.Fatalf("%q: MaxPushSize = %d, want a value in (0, 1 GiB]", raw, cfg.MaxPushSize)
+		}
+	}
+}

@@ -7,7 +7,7 @@ export interface User {
   display_name: string;
   role: UserRole;
   is_active: boolean;
-  must_change_password?: boolean;
+  pending_setup?: boolean;
   avatar_url?: string;
   created_at: string;
 }

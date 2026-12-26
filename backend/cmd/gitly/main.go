@@ -314,11 +314,16 @@ func cmdServe() error {
 	}
 	apiServer := api.NewServer(cfg, st, engine, api.WithMailer(mailer), api.WithStorage(attachments))
 
-	sshServer, err := gitssh.NewServer(cfg.SSHAddr, cfg.SSHHostKeyPath(), engine, apiServer.Transport().SSHBackend())
+	// api.NewServer passes cfg.MaxPushSize to the Git HTTP handler.
+	sshServer, err := gitssh.NewServer(cfg.SSHAddr, cfg.SSHHostKeyPath(), engine, apiServer.Transport().SSHBackend(),
+		gitssh.WithMaxPushSize(cfg.MaxPushSize))
 	if err != nil {
 		return fmt.Errorf("init ssh server: %w", err)
 	}
 
+	// There is no server-wide ReadTimeout or WriteTimeout, because those
+	// would cut off long Git HTTP transfers. The API and Git HTTP handlers
+	// set per-request deadlines instead.
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           apiServer.Handler(),

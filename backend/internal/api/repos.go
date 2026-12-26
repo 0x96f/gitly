@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
@@ -147,11 +149,20 @@ func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Read the attachment keys first: deleting the repo row deletes the
+	// attachment rows by cascade. A failure here only leaves objects behind,
+	// so it does not stop the delete.
+	attachmentKeys, err := s.store.ListRepoAttachmentKeys(r.Context(), repo.ID)
+	if err != nil {
+		log.Printf("delete repo %d: list attachment keys: %v", repo.ID, err)
+	}
+
 	if err := s.store.DeleteRepo(r.Context(), repo.ID); err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	_ = s.git.DeleteRepo(repo.ID)
+	s.deleteRepoAttachmentObjects(context.WithoutCancel(r.Context()), repo.ID, attachmentKeys)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

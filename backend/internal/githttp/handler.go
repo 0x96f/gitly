@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"gitly/internal/auth"
 	"gitly/internal/git"
@@ -61,6 +62,71 @@ type Handler struct {
 	engine  *git.Engine
 	backend Backend
 	trusted auth.TrustedProxies
+
+	// maxPushSize is the largest pack one push may send. It is passed to
+	// git as receive.maxInputSize and also caps the request body.
+	maxPushSize int64
+	// uploadPackLimit caps the (decoded) request body of a fetch or clone,
+	// which holds only "want" and "have" negotiation lines.
+	uploadPackLimit int64
+	// idleTimeout is how long a request may go without reading request
+	// body data or writing response data before the connection is cut.
+	idleTimeout time.Duration
+	// maxDuration caps a whole request, however much data flows.
+	maxDuration time.Duration
+}
+
+const (
+	// DefaultMaxPushSize is the push size limit when WithMaxPushSize is not
+	// used: 1 GiB, the same as the config default.
+	DefaultMaxPushSize int64 = 1 << 30
+
+	// pushBodySlack is added to the push size limit to get the receive-pack
+	// request body cap. The body holds the ref update commands and push
+	// options before the pack, and 16 MiB fits well over 100,000 of them.
+	pushBodySlack int64 = 16 << 20
+
+	// defaultUploadPackLimit caps the body of a fetch or clone request.
+	// 64 MiB of "have" lines is over a million commits of negotiation in
+	// one round, far more than any real client sends.
+	defaultUploadPackLimit int64 = 64 << 20
+
+	// defaultIdleTimeout is how long a Git HTTP request may stall. Git
+	// sends side-band keepalives every 5 seconds while it works, so a
+	// healthy transfer never comes close.
+	defaultIdleTimeout = 60 * time.Second
+
+	// defaultMaxDuration caps one Git HTTP request, even one that keeps
+	// making progress.
+	defaultMaxDuration = time.Hour
+)
+
+// errBodyTooLarge is returned by a capped request body once it passes its
+// limit.
+var errBodyTooLarge = errors.New("request body too large")
+
+// WithMaxPushSize sets the largest pack, in bytes, one push may send. Zero
+// or a negative value keeps DefaultMaxPushSize.
+func WithMaxPushSize(n int64) Option {
+	return func(h *Handler) {
+		if n > 0 {
+			h.maxPushSize = n
+		}
+	}
+}
+
+// receivePackBodyLimit is the cap on a push request body: the push size
+// limit plus room for the ref update commands.
+func (h *Handler) receivePackBodyLimit() int64 {
+	return h.maxPushSize + pushBodySlack
+}
+
+// bodyLimit returns the request body cap for service.
+func (h *Handler) bodyLimit(service string) int64 {
+	if service == serviceReceivePack {
+		return h.receivePackBodyLimit()
+	}
+	return h.uploadPackLimit
 }
 
 // Option configures a Handler.
@@ -76,8 +142,12 @@ func WithTrustedProxies(tp auth.TrustedProxies) Option {
 // NewHandler creates a new Git Smart HTTP handler.
 func NewHandler(engine *git.Engine, backend Backend, opts ...Option) *Handler {
 	h := &Handler{
-		engine:  engine,
-		backend: backend,
+		engine:          engine,
+		backend:         backend,
+		maxPushSize:     DefaultMaxPushSize,
+		uploadPackLimit: defaultUploadPackLimit,
+		idleTimeout:     defaultIdleTimeout,
+		maxDuration:     defaultMaxDuration,
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -87,6 +157,20 @@ func NewHandler(engine *git.Engine, backend Backend, opts ...Option) *Handler {
 
 // ServeHTTP handles Git Smart HTTP discovery (GET /info/refs) and RPC (POST /git-*-pack).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Bound the request in time: it is cut off after idleTimeout without
+	// progress, and after maxDuration in any case. Git runs under the same
+	// overall deadline.
+	end := time.Now().Add(h.maxDuration)
+	ctx, cancel := context.WithDeadline(r.Context(), end)
+	defer cancel()
+	r = r.WithContext(ctx)
+	pd := &progressDeadline{rc: http.NewResponseController(w), idle: h.idleTimeout, end: end}
+	pd.extend()
+	if r.Body != nil && r.Body != http.NoBody {
+		r.Body = &progressBody{ReadCloser: r.Body, pd: pd}
+	}
+	w = &progressWriter{ResponseWriter: w, pd: pd}
+
 	owner, repo, action, service, status := parseSmartHTTPPath(r)
 	if status != 0 {
 		http.Error(w, http.StatusText(status), status)
@@ -298,19 +382,32 @@ func (h *Handler) serveInfoRefs(w http.ResponseWriter, r *http.Request, service,
 }
 
 func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repoPath string, repoID, pusherID int64) {
-	var body io.Reader = r.Body
+	// Cap the body both as sent and after gzip decoding. The first cap
+	// stops a client that streams endless bytes, the second a gzip bomb.
+	limit := h.bodyLimit(service)
+	if r.ContentLength > limit {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	var body io.Reader = &cappedReader{r: r.Body, left: limit}
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
-		gz, err := gzip.NewReader(r.Body)
+		gz, err := gzip.NewReader(body)
 		if err != nil {
 			http.Error(w, "invalid gzip body", http.StatusBadRequest)
 			return
 		}
 		defer gz.Close()
-		body = gz
+		body = &cappedReader{r: gz, left: limit}
 	}
 
 	subcmd := strings.TrimPrefix(service, "git-")
-	cmd := exec.CommandContext(r.Context(), "git", subcmd, "--stateless-rpc", repoPath)
+	args := []string{subcmd, "--stateless-rpc", repoPath}
+	if service == serviceReceivePack {
+		// git stops reading and rejects the push once the pack passes
+		// the limit, before any ref is updated.
+		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", h.maxPushSize)}, args...)
+	}
+	cmd := exec.CommandContext(r.Context(), "git", args...)
 	cmd.Env = gitEnv(r.Header.Get("Git-Protocol"))
 	cmd.Stdin = body
 
@@ -339,6 +436,72 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repo
 		h.backend.OnPush(r.Context(), repoID, pusherID)
 	}
 }
+
+// cappedReader reads at most left bytes from r and then fails with
+// errBodyTooLarge. Unlike io.LimitReader it does not end in a clean EOF, so
+// git sees a broken request rather than a short one.
+type cappedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errBodyTooLarge
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	return n, err
+}
+
+// progressDeadline keeps a connection's read and write deadlines at idle
+// from the last progress, but never past end. Both deadlines move together:
+// once the request body is read, net/http keeps a background read pending
+// on the connection, and if that read times out the request is canceled.
+type progressDeadline struct {
+	rc   *http.ResponseController
+	idle time.Duration
+	end  time.Time
+}
+
+func (p *progressDeadline) extend() {
+	d := time.Now().Add(p.idle)
+	if d.After(p.end) {
+		d = p.end
+	}
+	// Errors mean the writer does not support deadlines, such as a test
+	// recorder. The context deadline still applies.
+	_ = p.rc.SetReadDeadline(d)
+	_ = p.rc.SetWriteDeadline(d)
+}
+
+// progressBody extends the deadlines before each read of the request body.
+type progressBody struct {
+	io.ReadCloser
+	pd *progressDeadline
+}
+
+func (b *progressBody) Read(p []byte) (int, error) {
+	b.pd.extend()
+	return b.ReadCloser.Read(p)
+}
+
+// progressWriter extends the deadlines before each response write.
+type progressWriter struct {
+	http.ResponseWriter
+	pd *progressDeadline
+}
+
+func (w *progressWriter) Write(p []byte) (int, error) {
+	w.pd.extend()
+	return w.ResponseWriter.Write(p)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *progressWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func pktLine(s string) string {
 	return fmt.Sprintf("%04x%s", len(s)+4, s)

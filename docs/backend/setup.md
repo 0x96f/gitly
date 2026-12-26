@@ -130,6 +130,10 @@ The variable names, defaults, and meanings are in the [root README](../../README
 - Invalid values fall back silently, with no error or log line:
   - `GITLY_SSH_PORT` that is not an integer from 1 to 65535 becomes `2222`.
   - `GITLY_SECURE_COOKIES` that `strconv.ParseBool` cannot parse becomes `false`. Accepted values are `1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False`.
+- Some values are checked by `Config.Validate`, and an invalid one stops `serve` at startup:
+  - `GITLY_TRUSTED_PROXIES` that is not a comma-separated list of IPs or CIDRs, or `none`.
+  - `GITLY_ATTACHMENT_QUOTA` that is not a byte count or a number with `KiB`, `MiB`, or `GiB`. `0` is allowed and means no limit.
+  - `GITLY_MAX_PUSH_SIZE` that is not a valid size, is `0`, or is above `1GiB`.
 - `GITLY_SSH_HOST` and `GITLY_SSH_PORT` only change the clone URLs shown to users. The SSH listener uses `GITLY_SSH_ADDR`. Keep them consistent yourself.
 - The admin password is not trimmed. The admin username and email are.
 - When `GITLY_DB_PATH` is set, `<data>/gitly.db` exists, and no file exists at `GITLY_DB_PATH`, `serve` exits with an error (`Config.CheckLegacyDB`). This stops an upgraded install from starting on a new, empty database.

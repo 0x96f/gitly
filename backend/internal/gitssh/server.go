@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -29,6 +30,23 @@ const (
 	shellRejectMessage = "Gitly SSH only supports Git operations.\n"
 	handshakeTimeout   = 15 * time.Second
 	authTimeout        = 10 * time.Second
+
+	// DefaultMaxPushSize is the push size limit when WithMaxPushSize is not
+	// used: 1 GiB, the same as the config default.
+	DefaultMaxPushSize int64 = 1 << 30
+
+	// defaultIdleTimeout closes a connection after this long with no data
+	// read or written. Git sends side-band keepalives every 5 seconds while
+	// it works, and clients with ServerAliveInterval count as traffic too.
+	defaultIdleTimeout = 5 * time.Minute
+
+	// defaultMaxSessions caps the session channels open at once on one
+	// connection. Git uses one per command.
+	defaultMaxSessions = 10
+
+	// defaultCommandTimeout stops a git command that runs longer than this,
+	// even one that keeps making progress.
+	defaultCommandTimeout = time.Hour
 )
 
 // RepoAccess describes the resolved repository and permissions for an SSH user.
@@ -64,6 +82,29 @@ type Server struct {
 	closed bool
 
 	wg sync.WaitGroup
+
+	// maxPushSize is the largest pack one push may send, passed to git as
+	// receive.maxInputSize.
+	maxPushSize int64
+	// maxSessions caps the open session channels per connection.
+	maxSessions int
+	// idleTimeout closes a connection with no traffic, after the handshake.
+	idleTimeout time.Duration
+	// commandTimeout caps how long one git command may run.
+	commandTimeout time.Duration
+}
+
+// Option configures a Server.
+type Option func(*Server)
+
+// WithMaxPushSize sets the largest pack, in bytes, one push may send. Zero
+// or a negative value keeps DefaultMaxPushSize.
+func WithMaxPushSize(n int64) Option {
+	return func(s *Server) {
+		if n > 0 {
+			s.maxPushSize = n
+		}
+	}
 }
 
 // LoadOrGenerateHostKey loads an SSH host private key from path, or generates a new
@@ -125,7 +166,7 @@ func LoadOrGenerateHostKey(path string) (ssh.Signer, error) {
 }
 
 // NewServer constructs a Git SSH server bound to addr using the host key at hostKeyPath.
-func NewServer(addr, hostKeyPath string, engine *git.Engine, backend Backend) (*Server, error) {
+func NewServer(addr, hostKeyPath string, engine *git.Engine, backend Backend, opts ...Option) (*Server, error) {
 	if engine == nil {
 		return nil, errors.New("git engine is required")
 	}
@@ -147,6 +188,14 @@ func NewServer(addr, hostKeyPath string, engine *git.Engine, backend Backend) (*
 		ctx:     ctx,
 		cancel:  cancel,
 		conns:   make(map[net.Conn]struct{}),
+
+		maxPushSize:    DefaultMaxPushSize,
+		maxSessions:    defaultMaxSessions,
+		idleTimeout:    defaultIdleTimeout,
+		commandTimeout: defaultCommandTimeout,
+	}
+	for _, opt := range opts {
+		opt(s)
 	}
 
 	cfg := &ssh.ServerConfig{
@@ -280,12 +329,15 @@ func (s *Server) trackConn(c net.Conn, add bool) {
 func (s *Server) handleConn(rawConn net.Conn) {
 	defer rawConn.Close()
 
+	conn := &idleConn{Conn: rawConn, idle: s.idleTimeout}
 	_ = rawConn.SetDeadline(time.Now().Add(handshakeTimeout))
-	sshConn, chans, reqs, err := ssh.NewServerConn(rawConn, s.sshConfig)
+	sshConn, chans, reqs, err := ssh.NewServerConn(conn, s.sshConfig)
 	if err != nil {
 		return
 	}
-	_ = rawConn.SetDeadline(time.Time{})
+	// From here on, each read or write pushes the deadline idleTimeout
+	// ahead, so only a connection with no traffic at all is closed.
+	conn.start()
 	defer sshConn.Close()
 
 	if sshConn.Permissions == nil {
@@ -302,10 +354,20 @@ func (s *Server) handleConn(rawConn net.Conn) {
 
 	go ssh.DiscardRequests(reqs)
 
+	// connCtx is canceled when the connection ends, which stops any git
+	// command still running for it.
+	connCtx, cancelConn := context.WithCancel(s.ctx)
+	defer cancelConn()
+
 	var chWG sync.WaitGroup
+	var open atomic.Int32
 	for newChannel := range chans {
 		if newChannel.ChannelType() != "session" {
 			_ = newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
+			continue
+		}
+		if int(open.Load()) >= s.maxSessions {
+			_ = newChannel.Reject(ssh.ResourceShortage, "too many open sessions")
 			continue
 		}
 
@@ -314,16 +376,50 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			continue
 		}
 
+		open.Add(1)
 		chWG.Add(1)
 		go func(channel ssh.Channel, reqCh <-chan *ssh.Request) {
 			defer chWG.Done()
-			s.handleSession(channel, reqCh, userID, fingerprint)
+			defer open.Add(-1)
+			s.handleSession(connCtx, channel, reqCh, userID, fingerprint)
 		}(ch, requests)
 	}
+	cancelConn()
 	chWG.Wait()
 }
 
-func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, userID int64, fingerprint string) {
+// idleConn closes the connection after idle without a read or write, once
+// start is called. Before that, the handshake deadline set by the caller
+// applies unchanged.
+type idleConn struct {
+	net.Conn
+	idle   time.Duration
+	active atomic.Bool
+}
+
+func (c *idleConn) start() {
+	c.active.Store(true)
+	c.extend()
+}
+
+func (c *idleConn) extend() {
+	if c.active.Load() {
+		// Moves the deadline of a read or write already waiting too.
+		_ = c.Conn.SetDeadline(time.Now().Add(c.idle))
+	}
+}
+
+func (c *idleConn) Read(p []byte) (int, error) {
+	c.extend()
+	return c.Conn.Read(p)
+}
+
+func (c *idleConn) Write(p []byte) (int, error) {
+	c.extend()
+	return c.Conn.Write(p)
+}
+
+func (s *Server) handleSession(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request, userID int64, fingerprint string) {
 	defer ch.Close()
 
 	var gitProtocol string
@@ -372,7 +468,7 @@ func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, use
 			if req.WantReply {
 				_ = req.Reply(true, nil)
 			}
-			exitCode := s.handleExec(ch, execReq.Command, userID, fingerprint, gitProtocol)
+			exitCode := s.handleExec(ctx, ch, execReq.Command, userID, fingerprint, gitProtocol)
 			sendExitStatus(ch, exitCode)
 			return
 
@@ -384,7 +480,7 @@ func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, use
 	}
 }
 
-func (s *Server) handleExec(ch ssh.Channel, rawCmd string, userID int64, fingerprint, gitProtocol string) uint32 {
+func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd string, userID int64, fingerprint, gitProtocol string) uint32 {
 	// A connection can stay open and run many commands. Re-check the key on
 	// each one, so deleting the key or moving it to another user stops new
 	// commands. A command that is already running finishes.
@@ -399,7 +495,8 @@ func (s *Server) handleExec(ch ssh.Channel, rawCmd string, userID int64, fingerp
 		return 1
 	}
 
-	ctx := s.ctx
+	ctx, cancel := context.WithTimeout(connCtx, s.commandTimeout)
+	defer cancel()
 	access, err := s.backend.ResolveRepoAccess(ctx, owner, repo, userID)
 	if err != nil || access == nil {
 		_, _ = io.WriteString(ch.Stderr(), "ERROR: repository not found\n")
@@ -433,7 +530,13 @@ func (s *Server) handleExec(ch ssh.Channel, rawCmd string, userID int64, fingerp
 	}
 
 	subcmd := strings.TrimPrefix(cmdName, "git-")
-	cmd := exec.CommandContext(ctx, "git", subcmd, repoPath)
+	args := []string{subcmd, repoPath}
+	if cmdName == cmdReceivePack {
+		// git stops reading and rejects the push once the pack passes the
+		// limit, before any ref is updated.
+		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", s.maxPushSize)}, args...)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = gitEnv(gitProtocol)
 	cmd.Stdout = ch
 	cmd.Stderr = ch.Stderr()

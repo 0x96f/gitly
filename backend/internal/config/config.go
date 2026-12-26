@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -52,6 +53,17 @@ type Config struct {
 	// app two-factor is off unless it is set (at least 32 characters).
 	SecretKey string
 
+	// AttachmentQuota is the total size in bytes of attachments one user
+	// may have stored, across all repos. It comes from
+	// GITLY_ATTACHMENT_QUOTA (default 250 MiB). 0 means no limit, which is
+	// also what the zero value of Config gives.
+	AttachmentQuota int64
+
+	// MaxPushSize is the largest pack, in bytes, one Git push may send over
+	// Git HTTP or SSH. It comes from GITLY_MAX_PUSH_SIZE (default and
+	// maximum 1 GiB). It must be above 0.
+	MaxPushSize int64
+
 	// TrustedProxies lists the proxies whose X-Forwarded-For entries are
 	// believed when working out a client's IP for rate limits. It comes from
 	// GITLY_TRUSTED_PROXIES. The default is loopback and private ranges.
@@ -61,6 +73,54 @@ type Config struct {
 	// trustedProxiesErr is set when GITLY_TRUSTED_PROXIES does not parse.
 	// Validate returns it.
 	trustedProxiesErr error
+
+	// attachmentQuotaErr is set when GITLY_ATTACHMENT_QUOTA does not parse.
+	// Validate returns it.
+	attachmentQuotaErr error
+
+	// maxPushSizeErr is set when GITLY_MAX_PUSH_SIZE does not parse or is
+	// out of range. Validate returns it.
+	maxPushSizeErr error
+}
+
+// DefaultAttachmentQuota is the per-user attachment quota used when
+// GITLY_ATTACHMENT_QUOTA is not set: 250 MiB.
+const DefaultAttachmentQuota int64 = 250 << 20
+
+// DefaultMaxPushSize is the push size limit used when GITLY_MAX_PUSH_SIZE is
+// not set: 1 GiB. It is also the largest value allowed, so one user cannot
+// fill the data disk that also holds the database.
+const DefaultMaxPushSize int64 = 1 << 30
+
+// ParseByteSize parses a size such as "1048576", "512KiB", "250 MiB", or
+// "2gib". The suffixes KiB, MiB, and GiB are case-insensitive and may follow
+// the number after spaces. Only whole, non-negative numbers are accepted.
+func ParseByteSize(raw string) (int64, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	mult := int64(1)
+	for _, u := range []struct {
+		suffix string
+		mult   int64
+	}{{"kib", 1 << 10}, {"mib", 1 << 20}, {"gib", 1 << 30}} {
+		if strings.HasSuffix(s, u.suffix) {
+			s = strings.TrimSpace(strings.TrimSuffix(s, u.suffix))
+			mult = u.mult
+			break
+		}
+	}
+	if s == "" {
+		return 0, fmt.Errorf("invalid size %q: want a whole number of bytes, optionally followed by KiB, MiB, or GiB", raw)
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("invalid size %q: want a whole number of bytes, optionally followed by KiB, MiB, or GiB", raw)
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n > math.MaxInt64/mult {
+		return 0, fmt.Errorf("invalid size %q: too large", raw)
+	}
+	return n * mult, nil
 }
 
 // Load reads configuration from process environment variables with safe defaults.
@@ -105,6 +165,38 @@ func LoadFromEnv(getenv func(string) string) Config {
 		}
 	}
 
+	attachmentQuota := DefaultAttachmentQuota
+	var attachmentQuotaErr error
+	if raw := strings.TrimSpace(getenv("GITLY_ATTACHMENT_QUOTA")); raw != "" {
+		q, err := ParseByteSize(raw)
+		if err != nil {
+			// Keep the default so a caller that skips Validate still has a
+			// limit. Validate reports the error so the server does not start.
+			attachmentQuotaErr = fmt.Errorf("GITLY_ATTACHMENT_QUOTA: %w", err)
+		} else {
+			attachmentQuota = q
+		}
+	}
+
+	maxPushSize := DefaultMaxPushSize
+	var maxPushSizeErr error
+	if raw := strings.TrimSpace(getenv("GITLY_MAX_PUSH_SIZE")); raw != "" {
+		n, err := ParseByteSize(raw)
+		switch {
+		case err != nil:
+			maxPushSizeErr = fmt.Errorf("GITLY_MAX_PUSH_SIZE: %w", err)
+		case n <= 0:
+			maxPushSizeErr = fmt.Errorf("GITLY_MAX_PUSH_SIZE: %q must be above 0", raw)
+		case n > DefaultMaxPushSize:
+			maxPushSizeErr = fmt.Errorf("GITLY_MAX_PUSH_SIZE: %q is above the 1GiB maximum", raw)
+		default:
+			maxPushSize = n
+		}
+		// On error the default stays, so a caller that skips Validate
+		// still has a limit. Validate reports the error so the server
+		// does not start.
+	}
+
 	return Config{
 		HTTPAddr:       get("GITLY_HTTP_ADDR", "127.0.0.1:8080"),
 		SSHAddr:        get("GITLY_SSH_ADDR", "127.0.0.1:2222"),
@@ -136,13 +228,19 @@ func LoadFromEnv(getenv func(string) string) Config {
 
 		TrustedProxies:    trustedProxies,
 		trustedProxiesErr: trustedProxiesErr,
+
+		AttachmentQuota:    attachmentQuota,
+		attachmentQuotaErr: attachmentQuotaErr,
+
+		MaxPushSize:    maxPushSize,
+		maxPushSizeErr: maxPushSizeErr,
 	}
 }
 
 // Validate returns an error for settings that were set but could not be
 // parsed. The serve command refuses to start when it fails.
 func (c Config) Validate() error {
-	return c.trustedProxiesErr
+	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr)
 }
 
 // MailConfigured reports whether every setting needed to send email is set.

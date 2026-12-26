@@ -289,6 +289,21 @@ function PullDetailPage() {
     else map.delete(pull.author.id);
     return Array.from(map.values());
   })();
+  // Only the owner and active write collaborators other than the PR author
+  // can be requested. The author may still review when the repo allows it.
+  const requestableReviewers = reviewerCandidates.filter(
+    (u) => u.id !== pull.author.id && u.is_active !== false,
+  );
+  // On a public repo the author, commenters, and reviewers may be assigned
+  // too. On a private repo only the owner and collaborators can be assigned.
+  const assigneeParticipants = repoData.is_private
+    ? []
+    : [
+        pull.author,
+        ...comments.map((c) => c.author),
+        ...reviews.map((r) => r.author),
+        ...inlineComments.map((c) => c.author),
+      ];
   const viewerIsEligibleReviewer = Boolean(
     currentUser && reviewerCandidates.some((u) => u.id === currentUser.id),
   );
@@ -1032,17 +1047,18 @@ function PullDetailPage() {
               onChangeLabels={canEditPull ? handleUpdateLabels : undefined}
               selectedAssignees={pull.assignees}
               onChangeAssignees={
-                canEditPull ? handleUpdateAssignees : undefined
+                repoData.viewer_can_write ? handleUpdateAssignees : undefined
               }
               reviewers={pull.reviewers ?? []}
-              reviewerCandidates={reviewerCandidates}
+              reviewerCandidates={requestableReviewers}
               onChangeReviewers={
-                canEditPull && pull.state === "open"
+                repoData.viewer_can_write && pull.state === "open"
                   ? handleUpdateReviewers
                   : undefined
               }
               repoOwner={repoData.owner}
               collaborators={collaborators}
+              participants={assigneeParticipants}
               currentUser={currentUser}
               viewerCanWrite={repoData.viewer_can_write}
               canEdit={canEditPull}

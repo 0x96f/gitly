@@ -121,6 +121,11 @@ function IssueDetailPage() {
   const canEditIssue = Boolean(
     currentUser && (repoData.viewer_can_write || isAuthor),
   );
+  // On a public repo the author and commenters may be assigned too. On a
+  // private repo only the owner and collaborators can be assigned.
+  const assigneeParticipants = repoData.is_private
+    ? []
+    : [issue.author, ...comments.map((c) => c.author)];
 
   const handleStartEditTitle = () => {
     setTitleDraft(issue.title);
@@ -537,10 +542,14 @@ function IssueDetailPage() {
             selectedLabels={issue.labels}
             onChangeLabels={canEditIssue ? handleUpdateLabels : undefined}
             selectedAssignees={issue.assignees}
-            onChangeAssignees={canEditIssue ? handleUpdateAssignees : undefined}
+            onChangeAssignees={
+              repoData.viewer_can_write ? handleUpdateAssignees : undefined
+            }
             repoOwner={repoData.owner}
             collaborators={collaborators}
+            participants={assigneeParticipants}
             currentUser={currentUser}
+            viewerCanWrite={repoData.viewer_can_write}
             canEdit={canEditIssue}
             className="lg:sticky lg:top-14"
           />

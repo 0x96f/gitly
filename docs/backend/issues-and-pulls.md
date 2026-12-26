@@ -5,6 +5,7 @@
 - States: `open` and `closed`. `UpdateIssue` sets `closed_by_id` and `closed_at` when closing and clears them when reopening.
 - Numbers come from the per-repo counter shared with PRs.
 - Labels belong to a repo. `validateRepoLabelsTx` rejects label IDs from other repos with 400 `one or more labels do not belong to this repository`. `SetIssueLabels` and `SetIssueAssignees` replace the whole set.
+- Assignees: see [Assignees](#assignees) below. Issues and PRs follow the same rules.
 - Comments: any reader can comment. Editing or deleting needs the comment author or a writer. The handler also checks that the comment belongs to the issue in the URL (404 if not).
 - Creating items updates `repositories.updated_at`.
 
@@ -32,12 +33,20 @@
   If the Git merge succeeds but `MarkPullRequestMerged` fails, the repo is merged but the PR stays open. There is no rollback.
 - Deleting a head repo does not delete PRs in other repos. They are repointed to their base repo ([database.md](database.md#schema-overview)).
 
+## Assignees
+
+- **Who may set them.** Only users with write access (the repo owner and write collaborators). `PUT .../issues/{number}/assignees` and `PUT .../pulls/{number}/assignees` use `resolveRepo` with `requireWrite`, so a reader gets 403 `repository write permission required`, even the item's author, and a viewer who cannot read a private repo gets 404. Readers may still open issues and PRs, but sending a non-empty `assignee_ids` on create gives 403 `only users with write access can set assignees`, and nothing is created.
+- **Who may be assigned.** Active users who are the repo owner, a collaborator (any permission), or, on a public repo only, a participant: the item's author or someone who commented on it (for PRs, a comment, review, or inline comment counts). On a private repo only the owner and collaborators can read it, so only they qualify. At creation the only participant is the author. Anyone else gives 400 `user cannot be assigned: assignees must be active users who are the repository owner, a collaborator, the author, or a commenter`.
+- **Limit.** At most 10 assignees (`store.MaxAssignees`). More gives 400 `at most 10 assignees are allowed`.
+- **Existing assignees.** Only newly added users are checked. A user who lost eligibility (deactivated, or removed as a collaborator) can stay on the list and can always be removed.
+- **Where.** The store checks this in SQL in every write path: `CreateIssue`, `SetIssueAssignees`, `CreatePullRequest`, and `SetPRAssignees` (`eligibleIssueAssignee`, `eligiblePRAssignee`, `checkNewAssignees`). The handlers check write access.
+
 ## Required approvals
 
 Four owner-only repo settings control this: `require_approvals` (default off), `required_approval_pct` (1 to 100, default 100, 400 otherwise), `allow_author_review` (default off), and `record_approval_bypass` (default off). They are set with `PATCH /repos/{owner}/{repo}`.
 
 - **Eligible reviewer.** The repo owner, or a collaborator with `write` permission. The PR author counts only when `allow_author_review` is on, even if the author is the owner. Eligibility is checked when the PR is read, not stored. A collaborator who is removed or downgraded to read stops counting, and no cleanup is needed.
-- **Requested reviewers.** Stored in `pr_reviewers`. `PUT .../pulls/{number}/reviewers` with `{user_ids}` replaces the set. The PR author or anyone with write access may call it (403 otherwise, 404 if the viewer cannot read a private repo). It returns 400 if any newly requested ID is not an eligible reviewer, and 409 if the PR is not open. Reviewers already on the PR are not checked again. A reviewer who lost eligibility can stay on the list, and can always be removed. Only users with write access may remove a reviewer whose latest verdict is `approved` or `changes_requested`. A PR author without write access gets 403 (`only users with write access can remove a reviewer who has already reviewed`), but may still add reviewers and remove pending ones.
+- **Requested reviewers.** Stored in `pr_reviewers`. `PUT .../pulls/{number}/reviewers` with `{user_ids}` replaces the set. Only users with write access may call it. Others get 403 `repository write permission required`, including a PR author without write access, and a viewer who cannot read a private repo gets 404. Because only writers can change the list, a reviewer whose verdict counts can only be removed by a writer. A newly requested user must be requestable (`requestableReviewer`): an active repo owner or write collaborator who is not the PR author. The author is never requestable, even when `allow_author_review` is on. They can still review, and their verdict then counts and auto-adds them. Anyone else gives 400 `user cannot be requested as a reviewer: reviewers must be active users who are the repository owner or a write collaborator, and not the pull request author`. It returns 409 if the PR is not open. Reviewers already on the PR are not checked again. A reviewer who lost eligibility can stay on the list, and can always be removed.
 - **Auto-add.** When an eligible user submits an `approved` or `changes_requested` review, they are added as a reviewer with `auto_added = true`. This raises N (below).
 - **Who may review.** When `require_approvals` is on, a user who is not an eligible reviewer gets 403 for `approved` and `changes_requested` reviews. `commented` reviews are always allowed. When it is off, anyone who can read may approve.
 - **Math.** N is the number of eligible requested reviewers. `needed = ceil(N * pct / 100)`. For example, 75% of 4 is 3, 50% of 2 is 1, and 50% of 3 is 2. A reviewer's state is their latest `approved` or `changes_requested` review. A `commented` review never overrides it. With no such review the state is `pending`. Approvals stay valid after new pushes.
@@ -60,9 +69,10 @@ Four owner-only repo settings control this: `require_approvals` (default off), `
 5. The type comes from the bytes with `http.DetectContentType`, not from the client. Allowed: `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `application/pdf`, `text/plain`.
 6. If the extension is `.png .jpg .jpeg .gif .webp .pdf`, the detected type must match it (400 `file content does not match extension`).
 7. Plain text is accepted only with extensions `""`, `.txt .log .md .csv .json .yaml .yml .patch .diff`, and only if the first 4 KiB do not look like active markup (`<svg`, `<script`, `<html`, `<iframe`, `onerror=`, `javascript:`, and similar, see `looksLikeActiveMarkup`).
-8. The object is put in storage under a new UUID key, then the row is inserted. If the insert fails, the object is deleted. Storage is local disk (`attachments/<uuid>`, 0600) or S3, see [architecture.md](architecture.md#data-directory-layout).
+8. Quota: if `GITLY_ATTACHMENT_QUOTA` is above 0 and the uploader's stored attachments plus this file would exceed it, 413 `attachment quota exceeded: …`. The quota counts all of the user's attachments in all repos.
+9. The object is put in storage under a new UUID key, then the row is inserted. The quota is checked again in the same SQL statement as the insert, so parallel uploads cannot go over it. If the insert is refused or fails, the object is deleted. Storage is local disk (`attachments/<uuid>`, 0600) or S3, see [architecture.md](architecture.md#data-directory-layout).
 
-Attachments belong to a repo, not to an issue or PR. The editor in the UI stores the returned `url` in Markdown.
+Attachments belong to a repo, not to an issue or PR. Deleting a repo also deletes its attachment objects from storage, best effort (failures are logged). The editor in the UI stores the returned `url` in Markdown.
 
 **Download** (`GET /attachments/{id}`):
 

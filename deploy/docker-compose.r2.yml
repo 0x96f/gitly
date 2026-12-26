@@ -37,6 +37,10 @@ services:
       GITLY_MAIL_FROM: ${GITLY_MAIL_FROM:-}
       GITLY_MAIL_FROM_NAME: ${GITLY_MAIL_FROM_NAME:-Gitly}
       GITLY_SECRET_KEY: ${GITLY_SECRET_KEY:-}
+      # Optional limits. Empty means the default (see README).
+      GITLY_TRUSTED_PROXIES: ${GITLY_TRUSTED_PROXIES:-}
+      GITLY_ATTACHMENT_QUOTA: ${GITLY_ATTACHMENT_QUOTA:-}
+      GITLY_MAX_PUSH_SIZE: ${GITLY_MAX_PUSH_SIZE:-}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 10s

@@ -11,7 +11,7 @@ import (
 	"gitly/internal/auth"
 )
 
-// User represents a Gitly account. Private fields (Email, MustChangePassword)
+// User represents a Gitly account. Private fields (Email, PendingSetup)
 // are omitted from public projections and only populated when includePrivate is true.
 type User struct {
 	ID                 int64  `json:"id"`
@@ -21,7 +21,8 @@ type User struct {
 	PasswordHash       string `json:"-"`
 	Role               string `json:"role"`
 	IsActive           bool   `json:"is_active"`
-	MustChangePassword bool   `json:"must_change_password,omitempty"`
+	MustChangePassword bool   `json:"-"`                       // Unused column; never sent to clients.
+	PendingSetup       bool   `json:"pending_setup,omitempty"` // Admin-only: no password set yet.
 	CreatedAt          string `json:"created_at"`
 	UpdatedAt          string `json:"-"`
 	AvatarKey          string `json:"-"`
@@ -42,6 +43,7 @@ func (u User) Public() User {
 	u.Email = ""
 	u.PasswordHash = ""
 	u.MustChangePassword = false
+	u.PendingSetup = false
 	return u
 }
 
@@ -144,6 +146,7 @@ func scanUser(sc rowScanner, includePrivate bool) (User, error) {
 		if passwordHash.Valid {
 			u.PasswordHash = passwordHash.String
 		}
+		u.PendingSetup = u.PasswordHash == ""
 	}
 	return u, nil
 }

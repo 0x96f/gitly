@@ -355,7 +355,9 @@ func (s *Store) getPullRequestByID(ctx context.Context, prID int64) (*PullReques
 	return &slice[0], nil
 }
 
-// CreatePullRequest creates a new pull request in repoID using the shared issue/PR sequence.
+// CreatePullRequest creates a new pull request in repoID using the shared
+// issue/PR sequence. Every assignee must be eligible (see eligiblePRAssignee).
+// The caller checks that the author may set assignees at all.
 func (s *Store) CreatePullRequest(
 	ctx context.Context,
 	repoID, authorID int64,
@@ -414,6 +416,12 @@ func (s *Store) CreatePullRequest(
 		if _, err := tx.ExecContext(ctx, `INSERT INTO pr_labels (pr_id, label_id) VALUES (?, ?)`, prID, lid); err != nil {
 			return nil, fmt.Errorf("insert pr label: %w", err)
 		}
+	}
+	// The PR row exists now, so the author counts as a participant.
+	if err := checkNewAssignees(cleanAssignees, nil, func(uid int64) (bool, error) {
+		return eligiblePRAssignee(ctx, tx, repoID, prID, uid)
+	}); err != nil {
+		return nil, err
 	}
 	for _, uid := range cleanAssignees {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO pr_assignees (pr_id, user_id) VALUES (?, ?)`, prID, uid); err != nil {
@@ -915,7 +923,28 @@ func (s *Store) SetPRLabels(ctx context.Context, repoID, prID int64, labelIDs []
 	return labels, nil
 }
 
-// SetPRAssignees replaces all assignees on prID and returns public User records.
+// prAssigneeSQL counts the PR author and anyone who commented, reviewed, or
+// left an inline comment on the PR as participants.
+var prAssigneeSQL = assigneeEligibilitySQL(`
+	EXISTS(SELECT 1 FROM pull_requests p WHERE p.id = ? AND p.repo_id = r.id AND p.author_id = u.id)
+	OR EXISTS(SELECT 1 FROM pr_comments c WHERE c.pr_id = ? AND c.author_id = u.id)
+	OR EXISTS(SELECT 1 FROM pr_reviews rv WHERE rv.pr_id = ? AND rv.author_id = u.id)
+	OR EXISTS(SELECT 1 FROM pr_inline_comments ic WHERE ic.pr_id = ? AND ic.author_id = u.id)`)
+
+// eligiblePRAssignee reports whether userID may be newly assigned to prID in
+// repoID: an active owner or collaborator, or the PR author or a commenter or
+// reviewer while the repo is public.
+func eligiblePRAssignee(ctx context.Context, q queryRower, repoID, prID, userID int64) (bool, error) {
+	var ok int
+	if err := q.QueryRowContext(ctx, prAssigneeSQL, repoID, userID, prID, prID, prID, prID).Scan(&ok); err != nil {
+		return false, fmt.Errorf("check eligible pr assignee: %w", err)
+	}
+	return ok == 1, nil
+}
+
+// SetPRAssignees replaces all assignees on prID and returns public User
+// records. Newly added users must be eligible (see eligiblePRAssignee), and
+// the set holds at most MaxAssignees users.
 func (s *Store) SetPRAssignees(ctx context.Context, prID int64, userIDs []int64) ([]User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -923,15 +952,25 @@ func (s *Store) SetPRAssignees(ctx context.Context, prID int64, userIDs []int64)
 	}
 	defer tx.Rollback()
 
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pull_requests WHERE id = ?)`, prID).Scan(&exists); err != nil {
-		return nil, fmt.Errorf("verify pr exists: %w", err)
-	}
-	if exists == 0 {
+	var repoID int64
+	err = tx.QueryRowContext(ctx, `SELECT repo_id FROM pull_requests WHERE id = ?`, prID).Scan(&repoID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("verify pr exists: %w", err)
 	}
 
 	cleanUsers := dedupInt64(userIDs)
+	existing, err := assignedUserIDs(ctx, tx, "pr_assignees", "pr_id", prID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNewAssignees(cleanUsers, existing, func(uid int64) (bool, error) {
+		return eligiblePRAssignee(ctx, tx, repoID, prID, uid)
+	}); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pr_assignees WHERE pr_id = ?`, prID); err != nil {
 		return nil, fmt.Errorf("clear pr assignees: %w", err)
 	}
@@ -1597,6 +1636,34 @@ func eligibleReviewer(ctx context.Context, q queryRower, repoID, prAuthorID, use
 	return ok == 1, nil
 }
 
+// reviewerRuleMsg is the 400 message for a user who cannot be requested.
+const reviewerRuleMsg = "user cannot be requested as a reviewer: reviewers must be active users who are the repository owner or a write collaborator, and not the pull request author"
+
+// requestableReviewer reports whether userID may be newly requested as a
+// reviewer on a PR by prAuthorID in repoID: an active owner or write
+// collaborator who is not the PR author. The author is never requestable,
+// even when allow_author_review is on. They can still review, and then
+// eligibleReviewer decides whether their verdict counts.
+func requestableReviewer(ctx context.Context, q queryRower, repoID, prAuthorID, userID int64) (bool, error) {
+	var ok int
+	err := q.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM users u JOIN repositories r ON r.id = ?
+			WHERE u.id = ? AND u.id <> ? AND u.is_active = 1 AND (
+				r.owner_id = u.id OR EXISTS(
+					SELECT 1 FROM repo_collaborators rc
+					WHERE rc.repo_id = r.id AND rc.user_id = u.id AND rc.permission = 'write'
+				)
+			)
+		)`,
+		repoID, userID, prAuthorID,
+	).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("check requestable reviewer: %w", err)
+	}
+	return ok == 1, nil
+}
+
 // IsEligibleReviewer reports whether userID can be a reviewer on a PR by prAuthorID.
 func (s *Store) IsEligibleReviewer(ctx context.Context, repoID, prAuthorID, userID int64) (bool, error) {
 	return eligibleReviewer(ctx, s.db, repoID, prAuthorID, userID)
@@ -1726,7 +1793,7 @@ func (s *Store) PRApprovalStatus(ctx context.Context, repoID, prID int64) (*Appr
 }
 
 // SetPRReviewers replaces the requested reviewers on an open PR. Every newly
-// requested user must be an eligible reviewer. Existing reviewers who stay keep
+// requested user must be requestable (see requestableReviewer). Existing reviewers who stay keep
 // their rows, even if they are no longer eligible. added holds only the newly
 // requested users, with email, for notifications.
 func (s *Store) SetPRReviewers(ctx context.Context, repoID int64, prID int64, userIDs []int64, requestedByID int64) ([]PRReviewer, []User, error) {
@@ -1777,12 +1844,12 @@ func (s *Store) SetPRReviewers(ctx context.Context, repoID int64, prID int64, us
 		if existing[uid] {
 			continue
 		}
-		ok, err := eligibleReviewer(ctx, tx, repoID, prAuthorID, uid)
+		ok, err := requestableReviewer(ctx, tx, repoID, prAuthorID, uid)
 		if err != nil {
 			return nil, nil, err
 		}
 		if !ok {
-			return nil, nil, fmt.Errorf("%w: user cannot be requested as a reviewer", ErrInvalidInput)
+			return nil, nil, fmt.Errorf("%w: %s", ErrInvalidInput, reviewerRuleMsg)
 		}
 	}
 
@@ -1798,7 +1865,7 @@ func (s *Store) SetPRReviewers(ctx context.Context, repoID int64, prID int64, us
 			INSERT INTO pr_reviewers (pr_id, user_id, requested_by_id, auto_added, created_at)
 			VALUES (?, ?, ?, 0, ?)`, prID, uid, requestedByID, now); err != nil {
 			if isForeignKeyErr(err) {
-				return nil, nil, fmt.Errorf("%w: user cannot be requested as a reviewer", ErrInvalidInput)
+				return nil, nil, fmt.Errorf("%w: %s", ErrInvalidInput, reviewerRuleMsg)
 			}
 			return nil, nil, fmt.Errorf("insert pr reviewer: %w", err)
 		}

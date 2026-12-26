@@ -64,6 +64,11 @@ type Server struct {
 	// secretBox encrypts TOTP secrets. It is nil when GITLY_SECRET_KEY is
 	// unset, and then authenticator apps cannot be set up.
 	secretBox *auth.SecretBox
+
+	// restDeadlines applies to every /api/v1 route not in routeDeadlines,
+	// which is keyed by the route's mux pattern.
+	restDeadlines  deadlinePolicy
+	routeDeadlines map[string]deadlinePolicy
 }
 
 // Option configures optional Server dependencies.
@@ -112,7 +117,7 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 		store:             st,
 		git:               engine,
 		transport:         transport,
-		gitHTTP:           githttp.NewHandler(engine, transport.HTTPBackend(), githttp.WithTrustedProxies(cfg.TrustedProxies)),
+		gitHTTP:           githttp.NewHandler(engine, transport.HTTPBackend(), githttp.WithTrustedProxies(cfg.TrustedProxies), githttp.WithMaxPushSize(cfg.MaxPushSize)),
 		mux:               http.NewServeMux(),
 		loginLimiter:      auth.NewRateLimiter(30, 5*time.Minute),
 		setupLimiter:      auth.NewRateLimiter(30, 5*time.Minute),
@@ -127,6 +132,9 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 
 		passwords:             transport.passwords,
 		changePasswordLimiter: auth.NewRateLimiter(changePasswordLimit, changePasswordWindow),
+
+		restDeadlines:  restDeadlines,
+		routeDeadlines: make(map[string]deadlinePolicy),
 	}
 	if cfg.SecretKey != "" {
 		box, err := auth.NewSecretBox(cfg.SecretKey)
@@ -185,6 +193,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
+	w, r = s.setDeadlines(w, r)
+
 	// CSRF protection on all mutating /api/v1/ requests unless authenticated purely via Bearer PAT.
 	if isMutatingMethod(r.Method) {
 		hasBearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -237,9 +247,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/user/profile", s.handleUpdateProfile)
 	s.mux.HandleFunc("PUT /api/v1/user/pinned-repos", s.handleSetPinnedRepos)
 	s.mux.HandleFunc("PUT /api/v1/user/profile-readme", s.handleSetProfileReadme)
-	s.mux.HandleFunc("PUT /api/v1/user/avatar", s.rateLimit(s.avatarLimiter, s.handleUploadAvatar))
+	s.handleWithDeadlines("PUT /api/v1/user/avatar", uploadDeadlines, s.rateLimit(s.avatarLimiter, s.handleUploadAvatar))
 	s.mux.HandleFunc("DELETE /api/v1/user/avatar", s.rateLimit(s.avatarLimiter, s.handleDeleteAvatar))
-	s.mux.HandleFunc("GET /api/v1/avatars/{key}", s.handleGetAvatar)
+	s.handleWithDeadlines("GET /api/v1/avatars/{key}", downloadDeadlines, s.handleGetAvatar)
 	s.mux.HandleFunc("GET /api/v1/user/dashboard", s.handleUserDashboard)
 	s.mux.HandleFunc("GET /api/v1/user/ssh-keys", s.handleListSSHKeys)
 	s.mux.HandleFunc("POST /api/v1/user/ssh-keys", s.handleCreateSSHKey)
@@ -282,12 +292,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/overview", s.handleRepoOverview)
 	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/tree", s.handleRepoTree)
 	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/blob", s.handleRepoBlob)
-	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/raw", s.handleRepoRaw)
+	s.handleWithDeadlines("GET /api/v1/repos/{owner}/{repo}/raw", downloadDeadlines, s.handleRepoRaw)
 	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/commits", s.handleRepoCommits)
 	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/commits/{sha}", s.handleRepoCommitDetail)
 	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/branches", s.handleRepoBranches)
 	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/tags", s.handleRepoTags)
-	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/archive/{ref...}", s.handleRepoArchive)
+	s.handleWithDeadlines("GET /api/v1/repos/{owner}/{repo}/archive/{ref...}", downloadDeadlines, s.handleRepoArchive)
 	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/compare", s.handleRepoCompare)
 
 	// Labels
@@ -326,8 +336,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/repos/{owner}/{repo}/pulls/{number}/reviewers", s.handleSetPRReviewers)
 
 	// Attachments
-	s.mux.HandleFunc("POST /api/v1/repos/{owner}/{repo}/attachments", s.rateLimit(s.attachmentLimiter, s.handleUploadAttachment))
-	s.mux.HandleFunc("GET /api/v1/attachments/{id}", s.handleGetAttachment)
+	s.handleWithDeadlines("POST /api/v1/repos/{owner}/{repo}/attachments", uploadDeadlines, s.rateLimit(s.attachmentLimiter, s.handleUploadAttachment))
+	s.handleWithDeadlines("GET /api/v1/attachments/{id}", downloadDeadlines, s.handleGetAttachment)
 }
 
 func isGitSmartHTTPPath(p string) bool {

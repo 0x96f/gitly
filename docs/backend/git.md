@@ -119,12 +119,20 @@ A nonexistent repo and an unreadable private repo look the same to anonymous cal
 
 **Protocol.** `info/refs` runs git with the request's `Git-Protocol` header as `GIT_PROTOCOL`, but only if it contains just letters, digits, and `= : . - _` (max 128 chars). The POST body can be gzip-encoded (`Content-Encoding: gzip`). The handler streams git's stdout to the response. After a successful `receive-pack` (no copy error and git exited cleanly) it calls `Backend.OnPush`.
 
+**Size limits.** The push size limit comes from `GITLY_MAX_PUSH_SIZE` (default and maximum 1 GiB), passed in with `WithMaxPushSize`.
+
+- `receive-pack` runs as `git -c receive.maxInputSize=<limit> receive-pack`. Once the pack passes the limit, git stops reading and rejects the push before any ref is updated. The client sees `remote: fatal: pack exceeds maximum allowed size` and `! [remote rejected] ... (unpacker error)`.
+- The request body is capped too, both as sent and after gzip decoding, so a gzip bomb cannot inflate past the cap. The cap is the push size limit plus 16 MiB (`pushBodySlack`) for `receive-pack`, which leaves room for the ref update commands before the pack. For `upload-pack` it is 64 MiB (`defaultUploadPackLimit`), which holds over a million `have` lines. A `Content-Length` over the cap gets 413 before git starts. A body that passes the cap while streaming is cut off, and git fails on the broken input.
+
+**Timeouts.** Each Git HTTP request has an idle deadline of 60 seconds (`defaultIdleTimeout`): every read of the request body and every write of the response moves the connection's read and write deadlines 60 seconds ahead. A request is also capped at 1 hour (`defaultMaxDuration`) in total, and git runs under a context with the same deadline. Git sends side-band keepalives every 5 seconds while it works without output, so a healthy transfer never stalls for 60 seconds. Both deadlines move together because, once the body is read, net/http keeps a background read pending and cancels the request if that read times out.
+
 ### SSH (`backend/internal/gitssh/server.go`)
 
 - **Host key:** see [architecture.md](architecture.md#data-directory-layout). `ServerVersion` is `SSH-2.0-Gitly`.
 - **Authentication:** public key only. `PublicKeyCallback` computes `ssh.FingerprintSHA256(key)` and calls `Backend.AuthenticateSSHKey`. The store looks up `ssh_keys.fingerprint`, requires an active user, and updates `last_used_at`. On success the user ID is stored in the connection's permissions. There is no password or keyboard-interactive auth.
-- **Timeouts:** 15 seconds for the SSH handshake, 10 seconds for the key lookup. There are no per-command timeouts.
-- **Channels:** only `session` channels. Other types are rejected.
+- **Timeouts:** 15 seconds for the SSH handshake, 10 seconds for the key lookup. After the handshake, the connection is closed when nothing is read or written for 5 minutes (`defaultIdleTimeout`). Each read or write moves the deadline ahead. Each git command runs under its own context, canceled after 1 hour (`defaultCommandTimeout`) or when the connection ends.
+- **Channels:** only `session` channels. Other types are rejected. One connection may have at most 10 session channels open at once (`defaultMaxSessions`). More are rejected with `too many open sessions`.
+- **Push size:** `receive-pack` runs as `git -c receive.maxInputSize=<limit> receive-pack`, with the limit from `GITLY_MAX_PUSH_SIZE` (`WithMaxPushSize`). A larger push is rejected before any ref is updated, as over HTTP.
 - **Session requests:**
   - `env`: only `GIT_PROTOCOL` with a safe value is accepted. Others are refused.
   - `pty-req`: refused.

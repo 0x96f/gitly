@@ -268,7 +268,9 @@ func validateRepoLabelsTx(ctx context.Context, tx *sql.Tx, repoID int64, labelID
 }
 
 // CreateIssue creates a new issue in repoID using the shared issue/PR sequence,
-// validating that all labelIDs belong to repoID.
+// validating that all labelIDs belong to repoID and that every assignee is
+// eligible (see eligibleIssueAssignee). The caller checks that the author may
+// set assignees at all.
 func (s *Store) CreateIssue(
 	ctx context.Context,
 	repoID, authorID int64,
@@ -318,6 +320,12 @@ func (s *Store) CreateIssue(
 		if _, err := tx.ExecContext(ctx, `INSERT INTO issue_labels (issue_id, label_id) VALUES (?, ?)`, issueID, lid); err != nil {
 			return nil, fmt.Errorf("insert issue label: %w", err)
 		}
+	}
+	// The issue row exists now, so the author counts as a participant.
+	if err := checkNewAssignees(cleanAssignees, nil, func(uid int64) (bool, error) {
+		return eligibleIssueAssignee(ctx, tx, repoID, issueID, uid)
+	}); err != nil {
+		return nil, err
 	}
 	for _, uid := range cleanAssignees {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO issue_assignees (issue_id, user_id) VALUES (?, ?)`, issueID, uid); err != nil {
@@ -805,7 +813,97 @@ func (s *Store) SetIssueLabels(ctx context.Context, repoID, issueID int64, label
 	return labels, nil
 }
 
-// SetIssueAssignees replaces all assignees on issueID and returns public User records.
+// MaxAssignees is the most users one issue or pull request can have assigned.
+const MaxAssignees = 10
+
+// Error texts for the assignee rules. The API returns them as 400 messages.
+const (
+	assigneeRuleMsg = "user cannot be assigned: assignees must be active users who are the repository owner, a collaborator, the author, or a commenter"
+	assigneeCapMsg  = "at most 10 assignees are allowed"
+)
+
+// assigneeEligibilitySQL returns a query that reports whether an active user
+// may be assigned in a repo. Arguments: repo ID, user ID, then the arguments
+// of participant. Eligible users are the repo owner, any collaborator, and,
+// only while the repo is public, a participant (participant is an SQL
+// condition on u.id). On a private repo only the owner and collaborators can
+// read it, so only they are eligible there.
+func assigneeEligibilitySQL(participant string) string {
+	return `
+		SELECT EXISTS(
+			SELECT 1 FROM users u JOIN repositories r ON r.id = ?
+			WHERE u.id = ? AND u.is_active = 1 AND (
+				r.owner_id = u.id
+				OR EXISTS(SELECT 1 FROM repo_collaborators rc WHERE rc.repo_id = r.id AND rc.user_id = u.id)
+				OR (r.is_private = 0 AND (` + participant + `))
+			)
+		)`
+}
+
+// issueAssigneeSQL counts the issue author and its commenters as participants.
+var issueAssigneeSQL = assigneeEligibilitySQL(`
+	EXISTS(SELECT 1 FROM issues i WHERE i.id = ? AND i.repo_id = r.id AND i.author_id = u.id)
+	OR EXISTS(SELECT 1 FROM issue_comments c WHERE c.issue_id = ? AND c.author_id = u.id)`)
+
+// eligibleIssueAssignee reports whether userID may be newly assigned to
+// issueID in repoID: an active owner or collaborator, or the issue author or
+// a commenter while the repo is public.
+func eligibleIssueAssignee(ctx context.Context, q queryRower, repoID, issueID, userID int64) (bool, error) {
+	var ok int
+	if err := q.QueryRowContext(ctx, issueAssigneeSQL, repoID, userID, issueID, issueID).Scan(&ok); err != nil {
+		return false, fmt.Errorf("check eligible issue assignee: %w", err)
+	}
+	return ok == 1, nil
+}
+
+// checkNewAssignees enforces the assignee rules on the final set clean. It
+// allows at most MaxAssignees users, and every user not already in existing
+// must pass eligible. Users already assigned are not checked again, so one
+// who lost eligibility can stay and can always be removed.
+func checkNewAssignees(clean []int64, existing map[int64]bool, eligible func(userID int64) (bool, error)) error {
+	if len(clean) > MaxAssignees {
+		return fmt.Errorf("%w: %s", ErrInvalidInput, assigneeCapMsg)
+	}
+	for _, uid := range clean {
+		if existing[uid] {
+			continue
+		}
+		ok, err := eligible(uid)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrInvalidInput, assigneeRuleMsg)
+		}
+	}
+	return nil
+}
+
+// assignedUserIDs returns the user IDs in the assignee table (issue_assignees
+// or pr_assignees) for one item. table and column are constants from callers.
+func assignedUserIDs(ctx context.Context, tx *sql.Tx, table, column string, itemID int64) (map[int64]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT user_id FROM `+table+` WHERE `+column+` = ?`, itemID)
+	if err != nil {
+		return nil, fmt.Errorf("list current assignees: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("scan current assignee: %w", err)
+		}
+		out[uid] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list current assignees rows: %w", err)
+	}
+	return out, nil
+}
+
+// SetIssueAssignees replaces all assignees on issueID and returns public User
+// records. Newly added users must be eligible (see eligibleIssueAssignee), and
+// the set holds at most MaxAssignees users.
 func (s *Store) SetIssueAssignees(ctx context.Context, issueID int64, userIDs []int64) ([]User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -813,15 +911,25 @@ func (s *Store) SetIssueAssignees(ctx context.Context, issueID int64, userIDs []
 	}
 	defer tx.Rollback()
 
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issues WHERE id = ?)`, issueID).Scan(&exists); err != nil {
-		return nil, fmt.Errorf("verify issue exists: %w", err)
-	}
-	if exists == 0 {
+	var repoID int64
+	err = tx.QueryRowContext(ctx, `SELECT repo_id FROM issues WHERE id = ?`, issueID).Scan(&repoID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("verify issue exists: %w", err)
 	}
 
 	cleanUsers := dedupInt64(userIDs)
+	existing, err := assignedUserIDs(ctx, tx, "issue_assignees", "issue_id", issueID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNewAssignees(cleanUsers, existing, func(uid int64) (bool, error) {
+		return eligibleIssueAssignee(ctx, tx, repoID, issueID, uid)
+	}); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM issue_assignees WHERE issue_id = ?`, issueID); err != nil {
 		return nil, fmt.Errorf("clear issue assignees: %w", err)
 	}

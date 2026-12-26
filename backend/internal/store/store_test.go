@@ -911,13 +911,12 @@ func TestPRReviewersAndApprovals(t *testing.T) {
 		t.Fatalf("expected no new users, got %+v %v", added, err)
 	}
 
-	// Author accepted once allowed.
+	// The author is never requestable, even when author review is allowed.
 	if _, err := st.UpdateRepo(ctx, repo.ID, nil, nil, nil, nil, nil, store.ApprovalSettingsUpdate{AllowAuthorReview: boolPtr(true), RequireApprovals: boolPtr(true)}); err != nil {
 		t.Fatal(err)
 	}
-	_, added, err = st.SetPRReviewers(ctx, repo.ID, pr.ID, []int64{writer.ID, owner.ID, author.ID}, owner.ID)
-	if err != nil || len(added) != 1 || added[0].ID != author.ID {
-		t.Fatalf("author allowed: %+v %v", added, err)
+	if _, _, err := st.SetPRReviewers(ctx, repo.ID, pr.ID, []int64{writer.ID, owner.ID, author.ID}, owner.ID); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("author with author review allowed: expected ErrInvalidInput, got %v", err)
 	}
 	if _, _, err := st.SetPRReviewers(ctx, repo.ID, pr.ID, []int64{writer.ID, owner.ID}, owner.ID); err != nil {
 		t.Fatal(err)

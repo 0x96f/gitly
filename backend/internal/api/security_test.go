@@ -1032,7 +1032,9 @@ func TestSecurityPRReviewersAndApprovalBypassPermissions(t *testing.T) {
 
 	// Who may change the reviewer list.
 	resp, data = f.setReviewers(t, "alice", pr, "wanda")
-	expectStatus(t, "author without write access", resp, data, http.StatusOK, "")
+	expectStatus(t, "author without write access", resp, data, http.StatusForbidden, "repository write permission required")
+	resp, data = f.setReviewers(t, "olivia", pr, "wanda")
+	expectStatus(t, "owner", resp, data, http.StatusOK, "")
 	resp, data = f.setReviewers(t, "rita", pr, "wanda", "wes")
 	expectStatus(t, "unrelated read collaborator", resp, data, http.StatusForbidden, "")
 	resp, data = f.setReviewers(t, "eve", pr, "wanda")
@@ -1066,17 +1068,17 @@ func TestSecurityPRReviewersAndApprovalBypassPermissions(t *testing.T) {
 		t.Fatalf("reviewers changed by a rejected request: %v", got)
 	}
 
-	// Author review: a writer who authored the PR may review it only when the
-	// owner allows it. A read-only author stays ineligible either way.
+	// The PR author is never requestable, even a writer and even when the
+	// owner allows author review.
 	wesPR := f.openPR(t, "wes", "feat2", "Writer work")
 	resp, data = f.setReviewers(t, "wes", wesPR, "wes")
-	expectStatus(t, "writer author self-request while off", resp, data, http.StatusBadRequest, "user cannot be requested as a reviewer")
+	expectStatus(t, "writer author self-request while off", resp, data, http.StatusBadRequest, reviewerRuleMsg)
 	resp, data = f.patchRepo(t, "olivia", map[string]any{"allow_author_review": true})
 	expectStatus(t, "allow author review", resp, data, http.StatusOK, "")
 	resp, data = f.setReviewers(t, "wes", wesPR, "wes")
-	expectStatus(t, "writer author self-request when allowed", resp, data, http.StatusOK, "")
-	resp, data = f.setReviewers(t, "alice", pr, "wanda", "alice")
-	expectStatus(t, "read-only author self-request", resp, data, http.StatusBadRequest, "user cannot be requested as a reviewer")
+	expectStatus(t, "writer author self-request when allowed", resp, data, http.StatusBadRequest, reviewerRuleMsg)
+	resp, data = f.setReviewers(t, "olivia", pr, "wanda", "alice")
+	expectStatus(t, "read-only author requested", resp, data, http.StatusBadRequest, reviewerRuleMsg)
 
 	// Non-readers learn nothing from reviews or merges either.
 	resp, data = f.review(t, "eve", pr, "approved")
@@ -1096,7 +1098,7 @@ func TestSecurityPRReviewersAndApprovalBypassPermissions(t *testing.T) {
 	// A closed PR cannot get new reviewers.
 	resp, data = f.clients["alice"].do(http.MethodPatch, fmt.Sprintf("/api/v1/repos/olivia/proj/pulls/%d", pr), map[string]any{"state": "closed"}, nil)
 	expectStatus(t, "close PR", resp, data, http.StatusOK, "")
-	resp, data = f.setReviewers(t, "alice", pr, "wes")
+	resp, data = f.setReviewers(t, "olivia", pr, "wes")
 	expectStatus(t, "reviewers on closed PR", resp, data, http.StatusConflict, "pull request is not open")
 }
 
@@ -1107,14 +1109,14 @@ func TestSecurityPRReviewerRemovalAfterVerdictNeedsWrite(t *testing.T) {
 	resp, data := f.patchRepo(t, "olivia", map[string]any{"require_approvals": true, "required_approval_pct": 100})
 	expectStatus(t, "enable approvals", resp, data, http.StatusOK, "")
 	pr := f.openPR(t, "alice", "feat1", "Private work")
-	resp, data = f.setReviewers(t, "alice", pr, "wanda", "wes", "olivia")
-	expectStatus(t, "author requests reviewers", resp, data, http.StatusOK, "")
+	resp, data = f.setReviewers(t, "olivia", pr, "wanda", "wes", "olivia")
+	expectStatus(t, "owner requests reviewers", resp, data, http.StatusOK, "")
 	resp, data = f.review(t, "wanda", pr, "approved")
 	expectStatus(t, "wanda approves", resp, data, http.StatusCreated, "")
 	resp, data = f.review(t, "wes", pr, "changes_requested")
 	expectStatus(t, "wes requests changes", resp, data, http.StatusCreated, "")
 
-	const msg = "only users with write access can remove a reviewer who has already reviewed"
+	const msg = "repository write permission required"
 	resp, data = f.setReviewers(t, "alice", pr, "wanda", "olivia")
 	expectStatus(t, "author removes changes_requested reviewer", resp, data, http.StatusForbidden, msg)
 	resp, data = f.setReviewers(t, "alice", pr, "wes", "olivia")
@@ -1123,9 +1125,10 @@ func TestSecurityPRReviewerRemovalAfterVerdictNeedsWrite(t *testing.T) {
 		t.Fatalf("refused removal changed the reviewer list: %v", names)
 	}
 
-	// The author may still remove a pending reviewer.
+	// The author cannot remove a pending reviewer either. Only writers may
+	// change the list.
 	resp, data = f.setReviewers(t, "alice", pr, "wanda", "wes")
-	expectStatus(t, "author removes pending reviewer", resp, data, http.StatusOK, "")
+	expectStatus(t, "author removes pending reviewer", resp, data, http.StatusForbidden, msg)
 
 	// A writer may remove a reviewer who requested changes.
 	resp, data = f.setReviewers(t, "wanda", pr, "wanda")

@@ -210,7 +210,9 @@ function NewIssuePage() {
           onChangeAssignees={(_ids, users) => setSelectedAssignees(users)}
           repoOwner={repoData.owner}
           collaborators={collaborators}
+          participants={currentUser ? [currentUser] : []}
           currentUser={currentUser}
+          viewerCanWrite={repoData.viewer_can_write}
           canEdit={Boolean(currentUser)}
         />
       </form>

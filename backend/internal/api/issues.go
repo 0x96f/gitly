@@ -142,6 +142,11 @@ func (s *Server) handleCreateIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(req.AssigneeIDs) > 0 && !repo.ViewerCanWrite {
+		writeError(w, http.StatusForbidden, errAssigneesNeedWrite)
+		return
+	}
+
 	issue, err := s.store.CreateIssue(r.Context(), repo.ID, user.ID, req.Title, req.Body, req.LabelIDs, req.AssigneeIDs)
 	if err != nil {
 		writeStoreError(w, err)
@@ -418,12 +423,14 @@ func (s *Server) handleSetIssueLabels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"labels": labels})
 }
 
+// errAssigneesNeedWrite is the 403 message when a reader without write
+// access sends assignees while creating an issue or pull request.
+const errAssigneesNeedWrite = "only users with write access can set assignees"
+
+// handleSetIssueAssignees replaces an issue's assignees. Only users with write
+// access may call it. The store checks that each new assignee is eligible.
 func (s *Server) handleSetIssueAssignees(w http.ResponseWriter, r *http.Request) {
-	repo, ok := s.resolveRepo(w, r, false, false)
-	if !ok {
-		return
-	}
-	user, ok := requireUser(w, r)
+	repo, ok := s.resolveRepo(w, r, true, false)
 	if !ok {
 		return
 	}
@@ -437,10 +444,6 @@ func (s *Server) handleSetIssueAssignees(w http.ResponseWriter, r *http.Request)
 	issue, _, err := s.store.GetIssue(r.Context(), repo.ID, number)
 	if err != nil {
 		writeStoreError(w, err)
-		return
-	}
-	if user.ID != issue.AuthorID && !repo.ViewerCanWrite {
-		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 

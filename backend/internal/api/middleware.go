@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -258,3 +259,146 @@ func accountKey(login string, user *store.User) string {
 	}
 	return accountKeyForLogin(login)
 }
+
+// Deadlines for REST API requests. They replace server-wide ReadTimeout and
+// WriteTimeout, which would also cut off long Git HTTP transfers. Git HTTP
+// sets its own deadlines in the githttp package.
+const (
+	// restReadTimeout is the time to read an ordinary request body. JSON
+	// bodies are at most 1 MiB, which needs only about 35 KB/s.
+	restReadTimeout = 30 * time.Second
+	// restWriteTimeout is the time from the start of an ordinary request
+	// until its response is written.
+	restWriteTimeout = 60 * time.Second
+
+	// uploadReadTimeout is the time to read an attachment or avatar
+	// upload, at most 12 MiB, which needs about 42 KB/s.
+	uploadReadTimeout = 5 * time.Minute
+	// uploadWriteTimeout leaves a minute after the upload deadline to
+	// store the file and answer.
+	uploadWriteTimeout = uploadReadTimeout + time.Minute
+
+	// downloadIdleTimeout cuts off a raw file, archive, attachment, or
+	// avatar download that writes nothing for this long. A download that
+	// keeps writing may run up to downloadMaxDuration.
+	downloadIdleTimeout = 60 * time.Second
+	downloadMaxDuration = time.Hour
+)
+
+// deadlinePolicy sets how long a REST request may take. When idle is zero,
+// the request body must arrive within read of the start and the response
+// must be written within write of the start. When idle is set, each read
+// or write moves both deadlines idle ahead, up to max from the start.
+type deadlinePolicy struct {
+	read, write time.Duration
+	idle, max   time.Duration
+}
+
+var (
+	restDeadlines     = deadlinePolicy{read: restReadTimeout, write: restWriteTimeout}
+	uploadDeadlines   = deadlinePolicy{read: uploadReadTimeout, write: uploadWriteTimeout}
+	downloadDeadlines = deadlinePolicy{idle: downloadIdleTimeout, max: downloadMaxDuration}
+)
+
+// handleWithDeadlines registers h for pattern with its own deadlines
+// instead of the REST default.
+func (s *Server) handleWithDeadlines(pattern string, d deadlinePolicy, h http.HandlerFunc) {
+	s.mux.HandleFunc(pattern, h)
+	s.routeDeadlines[pattern] = d
+}
+
+// setDeadlines applies the matched route's deadlines to the connection. It
+// may wrap the request body and the response writer to track progress.
+func (s *Server) setDeadlines(w http.ResponseWriter, r *http.Request) (http.ResponseWriter, *http.Request) {
+	d := s.restDeadlines
+	if _, pattern := s.mux.Handler(r); pattern != "" {
+		if rd, ok := s.routeDeadlines[pattern]; ok {
+			d = rd
+		}
+	}
+	rc := http.NewResponseController(w)
+	now := time.Now()
+	hasBody := r.Body != nil && r.Body != http.NoBody
+
+	if d.idle > 0 {
+		pd := &progressDeadline{rc: rc, idle: d.idle, end: now.Add(d.max)}
+		pd.extend()
+		if hasBody {
+			r.Body = &progressBody{ReadCloser: r.Body, pd: pd}
+		}
+		return &progressWriter{ResponseWriter: w, pd: pd}, r
+	}
+
+	// Errors mean the connection does not support deadlines, such as a
+	// test recorder.
+	writeBy := now.Add(d.write)
+	_ = rc.SetWriteDeadline(writeBy)
+	if !hasBody {
+		// Once the body is read, net/http keeps a background read pending
+		// to notice a client that goes away. If that read times out, the
+		// request context is canceled, so it gets the write deadline.
+		_ = rc.SetReadDeadline(writeBy)
+		return w, r
+	}
+	_ = rc.SetReadDeadline(now.Add(d.read))
+	r.Body = &eofHookBody{ReadCloser: r.Body, onEOF: func() { _ = rc.SetReadDeadline(writeBy) }}
+	return w, r
+}
+
+// eofHookBody calls onEOF once, when the body has been read to the end.
+type eofHookBody struct {
+	io.ReadCloser
+	onEOF func()
+	done  bool
+}
+
+func (b *eofHookBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF && !b.done {
+		b.done = true
+		b.onEOF()
+	}
+	return n, err
+}
+
+// progressDeadline keeps a connection's read and write deadlines idle ahead
+// of the last progress, but never past end.
+type progressDeadline struct {
+	rc   *http.ResponseController
+	idle time.Duration
+	end  time.Time
+}
+
+func (p *progressDeadline) extend() {
+	d := time.Now().Add(p.idle)
+	if d.After(p.end) {
+		d = p.end
+	}
+	_ = p.rc.SetReadDeadline(d)
+	_ = p.rc.SetWriteDeadline(d)
+}
+
+// progressBody extends the deadlines before each read of the request body.
+type progressBody struct {
+	io.ReadCloser
+	pd *progressDeadline
+}
+
+func (b *progressBody) Read(p []byte) (int, error) {
+	b.pd.extend()
+	return b.ReadCloser.Read(p)
+}
+
+// progressWriter extends the deadlines before each response write.
+type progressWriter struct {
+	http.ResponseWriter
+	pd *progressDeadline
+}
+
+func (w *progressWriter) Write(p []byte) (int, error) {
+	w.pd.extend()
+	return w.ResponseWriter.Write(p)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *progressWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

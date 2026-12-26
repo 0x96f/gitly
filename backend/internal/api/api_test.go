@@ -1093,8 +1093,8 @@ func TestPRRequiredApprovalsMergeGateAndBypass(t *testing.T) {
 	pr1 := f.openPR(t, "alice", "feat1", "First")
 	resp, data = f.merge(t, "olivia", pr1, false)
 	expectStatus(t, "merge with no reviewers", resp, data, http.StatusConflict, "no reviewers requested")
-	resp, data = f.setReviewers(t, "alice", pr1, "wanda", "wes")
-	expectStatus(t, "author requests reviewers", resp, data, http.StatusOK, "")
+	resp, data = f.setReviewers(t, "olivia", pr1, "wanda", "wes")
+	expectStatus(t, "owner requests reviewers", resp, data, http.StatusOK, "")
 	if got := decodeMap(t, data)["reviewers"].([]any); len(got) != 2 {
 		t.Fatalf("expected 2 reviewers, got %s", data)
 	}
@@ -1119,7 +1119,7 @@ func TestPRRequiredApprovalsMergeGateAndBypass(t *testing.T) {
 	resp, data = f.patchRepo(t, "olivia", map[string]any{"required_approval_pct": 50})
 	expectStatus(t, "set pct 50", resp, data, http.StatusOK, "")
 	pr2 := f.openPR(t, "alice", "feat2", "Second")
-	resp, data = f.setReviewers(t, "alice", pr2, "wanda", "wes")
+	resp, data = f.setReviewers(t, "olivia", pr2, "wanda", "wes")
 	expectStatus(t, "PR 2 reviewers", resp, data, http.StatusOK, "")
 	resp, data = f.review(t, "wanda", pr2, "approved")
 	expectStatus(t, "wanda approves PR 2", resp, data, http.StatusCreated, "")
@@ -1232,7 +1232,7 @@ func TestPRReviewersIneligibleKeepRemoveAndSatisfiedBypass(t *testing.T) {
 		t.Fatalf("reviewers after keep: %v", names)
 	}
 	resp, data = f.setReviewers(t, "olivia", pr1, "wanda", "rita")
-	expectStatus(t, "new read-only reviewer", resp, data, http.StatusBadRequest, "user cannot be requested as a reviewer")
+	expectStatus(t, "new read-only reviewer", resp, data, http.StatusBadRequest, reviewerRuleMsg)
 	resp, data = f.setReviewers(t, "olivia", pr1, "wanda")
 	expectStatus(t, "remove ineligible reviewer", resp, data, http.StatusOK, "")
 	if names := reviewerNames(f.getPull(t, pr1)); len(names) != 1 || !names["wanda"] {
@@ -1242,7 +1242,7 @@ func TestPRReviewersIneligibleKeepRemoveAndSatisfiedBypass(t *testing.T) {
 	// A writer who sends the bypass flag on a PR that already meets the gate
 	// merges normally, and no bypass is recorded.
 	pr2 := f.openPR(t, "alice", "feat2", "Second")
-	resp, data = f.setReviewers(t, "alice", pr2, "wanda")
+	resp, data = f.setReviewers(t, "olivia", pr2, "wanda")
 	expectStatus(t, "request wanda", resp, data, http.StatusOK, "")
 	resp, data = f.review(t, "wanda", pr2, "approved")
 	expectStatus(t, "wanda approves", resp, data, http.StatusCreated, "")

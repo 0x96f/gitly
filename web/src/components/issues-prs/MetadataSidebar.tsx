@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { Avatar, LabelChip } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { ApiError } from "~/lib/api";
 import type { Collaborator, Label, PRReviewer, User } from "~/lib/types";
 import { AppLink } from "./AppLink";
 
@@ -29,11 +29,19 @@ export interface MetadataSidebarProps {
   onChangeReviewers?: (userIds: number[]) => Promise<void> | void;
   repoOwner?: User;
   collaborators?: Collaborator[];
+  // Users who may be assigned because they took part in the item (its author
+  // and commenters). Pass them only for public repos: on a private repo only
+  // the owner and collaborators can be assigned.
+  participants?: User[];
   currentUser?: User | null;
+  // Only viewers with write access may change assignees or reviewers.
   viewerCanWrite?: boolean;
   canEdit?: boolean;
   className?: string;
 }
+
+// MAX_ASSIGNEES matches the server cap on assignees per issue or PR.
+const MAX_ASSIGNEES = 10;
 
 const REVIEWER_STATE: Record<
   PRReviewer["state"],
@@ -64,6 +72,7 @@ export function MetadataSidebar({
   onChangeReviewers,
   repoOwner,
   collaborators = [],
+  participants = [],
   currentUser,
   viewerCanWrite = false,
   canEdit = false,
@@ -74,8 +83,6 @@ export function MetadataSidebar({
   >(null);
   const [labelSearch, setLabelSearch] = useState("");
   const [assigneeSearch, setAssigneeSearch] = useState("");
-  const [searchedUsers, setSearchedUsers] = useState<User[]>([]);
-  const [searchingUsers, setSearchingUsers] = useState(false);
   const [savingLabels, setSavingLabels] = useState(false);
   const [savingAssignees, setSavingAssignees] = useState(false);
   const [savingReviewers, setSavingReviewers] = useState(false);
@@ -127,45 +134,6 @@ export function MetadataSidebar({
     };
   }, [openPopover]);
 
-  useEffect(() => {
-    if (openPopover !== "assignees" || !canEdit || !currentUser) return;
-    const q = assigneeSearch.trim();
-    if (!q) {
-      setSearchedUsers([]);
-      setSearchingUsers(false);
-      return;
-    }
-
-    let cancelled = false;
-    const controller = new AbortController();
-    setSearchingUsers(true);
-
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await api.user.searchUsers(q, {
-          signal: controller.signal,
-        });
-        if (!cancelled) {
-          setSearchedUsers(res.users ?? []);
-        }
-      } catch {
-        if (!cancelled) {
-          setSearchedUsers([]);
-        }
-      } finally {
-        if (!cancelled) {
-          setSearchingUsers(false);
-        }
-      }
-    }, 180);
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [assigneeSearch, openPopover, canEdit, currentUser]);
-
   const selectedLabelIds = useMemo(
     () => new Set(selectedLabels.map((l) => l.id)),
     [selectedLabels],
@@ -186,21 +154,26 @@ export function MetadataSidebar({
     );
   }, [availableLabels, labelSearch]);
 
+  // The server accepts only active users who are the repo owner, a
+  // collaborator, or a participant, so the picker suggests only those.
+  // Current assignees stay listed so they can always be removed.
+  const eligibleAssignees = useMemo(() => {
+    const map = new Map<number, User>();
+    const add = (user: User) => {
+      if (user.is_active !== false) map.set(user.id, user);
+    };
+    if (repoOwner) add(repoOwner);
+    for (const collab of collaborators) add(collab.user);
+    for (const user of participants) add(user);
+    return map;
+  }, [repoOwner, collaborators, participants]);
+
   const candidateAssignees = useMemo(() => {
     const map = new Map<number, User>();
     for (const user of selectedAssignees) {
       map.set(user.id, user);
     }
-    if (repoOwner) {
-      map.set(repoOwner.id, repoOwner);
-    }
-    if (currentUser) {
-      map.set(currentUser.id, currentUser);
-    }
-    for (const collab of collaborators) {
-      map.set(collab.user.id, collab.user);
-    }
-    for (const user of searchedUsers) {
+    for (const user of eligibleAssignees.values()) {
       map.set(user.id, user);
     }
 
@@ -212,14 +185,12 @@ export function MetadataSidebar({
         u.username.toLowerCase().includes(q) ||
         u.display_name.toLowerCase().includes(q),
     );
-  }, [
-    selectedAssignees,
-    repoOwner,
-    currentUser,
-    collaborators,
-    searchedUsers,
-    assigneeSearch,
-  ]);
+  }, [selectedAssignees, eligibleAssignees, assigneeSearch]);
+
+  const canAssign = Boolean(canEdit && viewerCanWrite && onChangeAssignees);
+  const canRequestReviewers = Boolean(
+    canEdit && viewerCanWrite && onChangeReviewers,
+  );
 
   const handleToggleLabel = async (labelId: number) => {
     if (!onChangeLabels || savingLabels) return;
@@ -246,7 +217,12 @@ export function MetadataSidebar({
 
   const handleToggleAssignee = async (user: User) => {
     if (!onChangeAssignees || savingAssignees) return;
-    const nextUsers = selectedAssigneeIds.has(user.id)
+    const removing = selectedAssigneeIds.has(user.id);
+    if (!removing && selectedAssignees.length >= MAX_ASSIGNEES) {
+      setError(`At most ${MAX_ASSIGNEES} assignees are allowed`);
+      return;
+    }
+    const nextUsers = removing
       ? selectedAssignees.filter((u) => u.id !== user.id)
       : [...selectedAssignees, user];
     const nextIds = nextUsers.map((u) => u.id);
@@ -277,20 +253,8 @@ export function MetadataSidebar({
     }
     return Array.from(map.values());
   })();
-  const REVIEWED_LOCK_HINT =
-    "Only users with write access can remove a reviewer who has already reviewed";
-  const isLockedReviewer = (userId: number) => {
-    const r = reviewers?.find((x) => x.user.id === userId);
-    return Boolean(
-      r &&
-      !viewerCanWrite &&
-      (r.state === "approved" || r.state === "changes_requested"),
-    );
-  };
-
   const handleToggleReviewer = async (user: User) => {
     if (!onChangeReviewers || savingReviewers || !reviewers) return;
-    if (isLockedReviewer(user.id)) return;
     const currentIds = reviewers.map((r) => r.user.id);
     const nextIds = currentIds.includes(user.id)
       ? currentIds.filter((id) => id !== user.id)
@@ -449,7 +413,7 @@ export function MetadataSidebar({
             <Users className="size-3.5 text-foreground-subtle" />
             Assignees
           </span>
-          {canEdit && onChangeAssignees ? (
+          {canAssign ? (
             <button
               type="button"
               onClick={() => {
@@ -493,7 +457,7 @@ export function MetadataSidebar({
                     {user.display_name || user.username}
                   </span>
                 </AppLink>
-                {canEdit && onChangeAssignees ? (
+                {canAssign ? (
                   <button
                     type="button"
                     disabled={savingAssignees}
@@ -510,7 +474,7 @@ export function MetadataSidebar({
         ) : (
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs text-foreground-subtle">No one assigned</p>
-            {canEdit && onChangeAssignees && currentUser ? (
+            {canAssign && currentUser && eligibleAssignees.has(currentUser.id) ? (
               <button
                 type="button"
                 disabled={savingAssignees}
@@ -523,7 +487,7 @@ export function MetadataSidebar({
           </div>
         )}
 
-        {openPopover === "assignees" && canEdit && onChangeAssignees ? (
+        {openPopover === "assignees" && canAssign ? (
           <div className="tngl-card absolute left-0 right-0 top-full z-30 mt-1.5 shadow-lg overflow-hidden">
             <div className="flex items-center justify-between border-b border-border-default bg-background-subtle px-2.5 py-1.5">
               <span className="text-[11px] font-semibold text-foreground-muted">
@@ -545,19 +509,16 @@ export function MetadataSidebar({
                   type="text"
                   value={assigneeSearch}
                   onChange={(e) => setAssigneeSearch(e.target.value)}
-                  placeholder="Search users..."
+                  placeholder="Filter people..."
                   autoFocus
                   className="h-7 w-full rounded border border-border-default bg-background-subtle pl-7 pr-6 text-xs text-foreground-default placeholder:text-foreground-placeholder focus:border-border-focus focus:bg-background-default focus:outline-none"
                 />
-                {searchingUsers ? (
-                  <Loader2 className="absolute right-2 top-1/2 size-3 -translate-y-1/2 animate-spin text-foreground-subtle" />
-                ) : null}
               </div>
             </div>
             <div className="max-h-56 overflow-y-auto p-1">
               {candidateAssignees.length === 0 ? (
                 <div className="px-2.5 py-3 text-center text-xs text-foreground-subtle">
-                  {searchingUsers ? "Searching..." : "No matching users."}
+                  No matching users.
                 </div>
               ) : (
                 candidateAssignees.map((user) => {
@@ -606,7 +567,7 @@ export function MetadataSidebar({
               <UserCheck className="size-3.5 text-foreground-subtle" />
               Reviewers
             </span>
-            {canEdit && onChangeReviewers ? (
+            {canRequestReviewers ? (
               <button
                 type="button"
                 onClick={() =>
@@ -682,7 +643,7 @@ export function MetadataSidebar({
             <p className="text-xs text-foreground-subtle">No reviewers</p>
           )}
 
-          {openPopover === "reviewers" && canEdit && onChangeReviewers ? (
+          {openPopover === "reviewers" && canRequestReviewers ? (
             <div className="tngl-card absolute left-0 right-0 top-full z-30 mt-1.5 shadow-lg overflow-hidden">
               <div className="flex items-center justify-between border-b border-border-default bg-background-subtle px-2.5 py-1.5">
                 <span className="text-[11px] font-semibold text-foreground-muted">
@@ -705,13 +666,11 @@ export function MetadataSidebar({
                 ) : (
                   pickerReviewers.map((user) => {
                     const active = reviewers.some((r) => r.user.id === user.id);
-                    const locked = active && isLockedReviewer(user.id);
                     return (
                       <button
                         key={user.id}
                         type="button"
-                        disabled={savingReviewers || locked}
-                        title={locked ? REVIEWED_LOCK_HINT : undefined}
+                        disabled={savingReviewers}
                         onClick={() => void handleToggleReviewer(user)}
                         className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-background-subtle disabled:opacity-50 cursor-pointer"
                       >

@@ -35,7 +35,7 @@ Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and
 
 | Table | Purpose | Notes |
 | --- | --- | --- |
-| `users` | Accounts | `username` and `email` are `UNIQUE COLLATE NOCASE`. `role` is `CHECK` in (`admin`, `user`). `password_hash` is nullable (invited users have none until setup). `is_active`, `must_change_password` are 0/1 ints. `avatar_key` is the storage key of the user's avatar, or NULL for none. It is `json:"-"`; the API exposes `avatar_url` instead. `profile_readme` is the user's profile README Markdown (`TEXT NOT NULL DEFAULT ''`). It is not part of the `User` JSON. Read it with `GetProfileReadme` and write it with `SetProfileReadme`. |
+| `users` | Accounts | `username` and `email` are `UNIQUE COLLATE NOCASE`. `role` is `CHECK` in (`admin`, `user`). `password_hash` is nullable (invited users have none until setup). `is_active` is a 0/1 int. `must_change_password` is an unused 0/1 column that the API never returns. `avatar_key` is the storage key of the user's avatar, or NULL for none. It is `json:"-"`; the API exposes `avatar_url` instead. `profile_readme` is the user's profile README Markdown (`TEXT NOT NULL DEFAULT ''`). It is not part of the `User` JSON. Read it with `GetProfileReadme` and write it with `SetProfileReadme`. |
 | `invite_tokens` | One-time invite and password reset links | `kind` is `CHECK` in (`invite`, `reset`). Stores `token_hash` only. Opening a link sets `claimed_at`, `claim_hash` (hash of the setup ticket, unique when set), and `claim_expires_at`. `used_at` is set when the password is saved, or when a newer link revokes this one. Cascade on user delete. See [security.md](security.md#invite-setup-and-reset). |
 | `sessions` | Web sessions | Stores `token_hash` only. `expires_at`, `last_seen_at`. Cascade on user delete. |
 | `ssh_keys` | User SSH public keys | `fingerprint` is globally `UNIQUE` (the same key cannot be on two accounts). |
@@ -54,7 +54,7 @@ Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and
 | `pinned_repos` | Repos a user pins to their profile | Primary key `(user_id, repo_id)`, `UNIQUE(user_id, position)`. `position` starts at 0 and sets the display order. Cascade on user and repo delete. `SetPinnedRepos` replaces all of a user's pins in one transaction, allows at most `MaxPinnedRepos` (6), and accepts only repos the user owns. `ListPinnedRepos` also filters on `owner_id`, so a pin for a repo the user no longer owns is not shown. |
 | `watches` | Who gets email about a repo | Primary key `(user_id, repo_id)`. Cascade on user and repo delete. A repo's creator watches it from the start (`CreateRepo`, including forks). The migration made every existing owner watch their repos. |
 | `labels` | Per-repo labels | `UNIQUE(repo_id, name)`, `NOCASE`. `color` is 6 hex digits without `#`. |
-| `attachments` | Uploaded files metadata | `id` is a TEXT UUID. Cascade on repo delete (the file on disk is not removed, see [known-issues.md](known-issues.md)). |
+| `attachments` | Uploaded files metadata | `id` is a TEXT UUID. Cascade on repo delete. `handleDeleteRepo` also deletes the stored objects, best effort. |
 
 **Issues and pull requests**
 
@@ -94,7 +94,7 @@ So the text after `"%w: "` is shown to API clients. Keep it safe and readable, a
 
 **Timestamps.** Stored as UTC strings in RFC 3339 format (`time.RFC3339`, for example `2026-01-02T15:04:05Z`) from `nowUTC()` or `formatTimeUTC()`. Comparisons such as `expires_at > ?` are plain string comparisons and work because the format is fixed-width UTC. Do not store other formats. The migration runner also writes `applied_at` in RFC 3339 UTC.
 
-**Public vs private user fields.** `store.User` has `Email`, `PasswordHash`, `MustChangePassword`. `PasswordHash` is `json:"-"`. `scanUser(sc, includePrivate)` fills the private fields only when `includePrivate` is true. Queries that embed users in other objects (issue authors, repo owners, collaborators, stargazers) select only public columns. `store_test.go` has `assertNoEmailInJSON` to guard against leaks. Follow this pattern when you add a model that embeds a user.
+**Public vs private user fields.** `store.User` has `Email`, `PasswordHash`, `PendingSetup` (admin-only, true when there is no password hash). `PasswordHash` and the unused `MustChangePassword` are `json:"-"`. `scanUser(sc, includePrivate)` fills the private fields only when `includePrivate` is true. Queries that embed users in other objects (issue authors, repo owners, collaborators, stargazers) select only public columns. `store_test.go` has `assertNoEmailInJSON` to guard against leaks. Follow this pattern when you add a model that embeds a user.
 
 **Pagination.** `normalizePagination(page, perPage)` clamps `page >= 1`, default `perPage` 30, max 100. The API layer's `parseQueryInt` falls back to the default for missing, non-numeric, or non-positive values.
 

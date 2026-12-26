@@ -471,7 +471,7 @@ function AdminUsersPage() {
                       <td className="px-4 py-3">
                         {!user.is_active ? (
                           <Badge variant="danger">Disabled</Badge>
-                        ) : user.must_change_password ? (
+                        ) : user.pending_setup ? (
                           <Badge variant="warning">Pending setup</Badge>
                         ) : (
                           <Badge variant="open">Active</Badge>

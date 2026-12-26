@@ -454,9 +454,9 @@ func TestReviewRequestedEmails(t *testing.T) {
 
 	// A newly requested reviewer gets one email, with the thread headers and
 	// the title escaped in HTML.
-	resp, data := f.setReviewers(t, "alice", pr, "wanda")
+	resp, data := f.setReviewers(t, "olivia", pr, "wanda")
 	expectStatus(t, "request wanda", resp, data, http.StatusOK, "")
-	expectOneEmail(t, f.env, "wanda@example.com", subject, "alice requested your review on pull request #1.")
+	expectOneEmail(t, f.env, "wanda@example.com", subject, "olivia requested your review on pull request #1.")
 	msg := f.env.mailbox.to("wanda@example.com")[0]
 	if msg.Headers["In-Reply-To"] == "" || msg.Headers["References"] != msg.Headers["In-Reply-To"] {
 		t.Fatalf("missing thread headers: %v", msg.Headers)
@@ -470,12 +470,12 @@ func TestReviewRequestedEmails(t *testing.T) {
 	expectRecipients(t, f.env, "request wanda", "wanda")
 
 	// Saving the same list again sends nothing.
-	resp, data = f.setReviewers(t, "alice", pr, "wanda")
+	resp, data = f.setReviewers(t, "olivia", pr, "wanda")
 	expectStatus(t, "same list", resp, data, http.StatusOK, "")
 	expectRecipients(t, f.env, "same list saved again")
 
 	// Only the newly added reviewer is emailed.
-	resp, data = f.setReviewers(t, "alice", pr, "wanda", "wes")
+	resp, data = f.setReviewers(t, "olivia", pr, "wanda", "wes")
 	expectStatus(t, "add wes", resp, data, http.StatusOK, "")
 	expectRecipients(t, f.env, "add wes", "wes")
 
@@ -506,7 +506,7 @@ func TestReviewRequestedEmails(t *testing.T) {
 	if !autoAdded {
 		t.Fatalf("expected olivia to be auto-added: %v", reviewers)
 	}
-	resp, data = f.setReviewers(t, "alice", pr, "wanda", "wes", "olivia")
+	resp, data = f.setReviewers(t, "olivia", pr, "wanda", "wes", "olivia")
 	expectStatus(t, "save list with auto-added reviewer", resp, data, http.StatusOK, "")
 	f.env.mailer.Wait()
 	for _, m := range f.env.mailbox.all() {
@@ -525,9 +525,13 @@ func TestReviewRequestedEmailSkipsInactiveUsers(t *testing.T) {
 	f.env.mailer.Wait()
 	f.env.mailbox.clear()
 
-	resp, data = f.setReviewers(t, "alice", pr, "wanda", "wes")
-	expectStatus(t, "request reviewers", resp, data, http.StatusOK, "")
-	expectRecipients(t, f.env, "inactive reviewer skipped", "wanda")
+	// An inactive user cannot be requested, so no email goes out.
+	resp, data = f.setReviewers(t, "olivia", pr, "wanda", "wes")
+	expectStatus(t, "request inactive reviewer", resp, data, http.StatusBadRequest, reviewerRuleMsg)
+	expectRecipients(t, f.env, "inactive reviewer refused")
+	resp, data = f.setReviewers(t, "olivia", pr, "wanda")
+	expectStatus(t, "request active reviewer", resp, data, http.StatusOK, "")
+	expectRecipients(t, f.env, "active reviewer emailed", "wanda")
 }
 
 // mentionEnv signs in boss plus the named users, each with an email address.

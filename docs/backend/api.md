@@ -34,7 +34,7 @@ Routes are registered in `backend/internal/api/server.go` `registerRoutes`, usin
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
-| GET | `/auth/me` | public | `{"user": User}` or `{"user": null}` when signed out. Includes `email` and `must_change_password`. |
+| GET | `/auth/me` | public | `{"user": User}` or `{"user": null}` when signed out. Includes `email`. |
 | POST | `/auth/login` | public, rate limited | Body `{identifier, password}` (username or email). Sets the session cookie. `{"user"}`. 401 `invalid credentials` for any failure, including inactive users and users with no password. When the user has two-factor on, it sets no cookie and returns `{two_factor_required: true, challenge, methods, expires_at}` instead. `methods` has `totp` and `recovery` when TOTP is on, and `email` when email codes are on. If `email` is the only method, the code is emailed right away and the reply adds `email_sent`. See [security.md](security.md#two-factor-sign-in). |
 | POST | `/auth/logout` | public | Deletes the session for the cookie and clears it. `{"ok": true}`. |
 | POST | `/auth/setup/{token}/claim` | public, rate limited | Opens an invite or reset link and spends it. `{kind, username, email, display_name, ticket, expires_at}`. `kind` is `invite` or `reset`. 404 when the link is spent, expired, or unknown. See [security.md](security.md#invite-setup-and-reset). |
@@ -48,7 +48,7 @@ Routes are registered in `backend/internal/api/server.go` `registerRoutes`, usin
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/admin/users` | `{"users": [...]}` with private fields |
+| GET | `/admin/users` | `{"users": [...]}` with private fields. Each user has `pending_setup: true` while they have not set a password yet. It is omitted when false. |
 | POST | `/admin/users` | Body `{username, email, display_name?, role?}`. `role` defaults to `user`. Creates the user without a password and emails an invite link. 201 `{user, email_sent}`, plus `setup_url` only when `email_sent` is false. A `mode` other than `invite` gets 400: admins cannot set passwords. |
 | PATCH | `/admin/users/{id}` | Body: any of `role`, `is_active`, `display_name`. Refuses to demote or deactivate the last active admin (400). Deactivating deletes the user's sessions. `{"user"}`. |
 | POST | `/admin/users/{id}/reset` | No body. Deletes the user's sessions and emails a new link: an invite if the user has no password, otherwise a reset link. `{ok, email_sent}`, plus `setup_url` only when `email_sent` is false. |
@@ -147,20 +147,20 @@ The archive handler writes headers and the 200 status before it starts `git arch
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/repos/{o}/{r}/issues` | public | Query `q` ([database.md](database.md#storequerygo-filter-query-parsing)), `page`, `per_page`. `{issues, counts: {open, closed}, total}` |
-| POST | `/repos/{o}/{r}/issues` | reader | Body `{title, body, label_ids, assignee_ids}`. 201 `{"issue"}`. Labels must belong to the repo. |
+| POST | `/repos/{o}/{r}/issues` | reader | Body `{title, body, label_ids, assignee_ids}`. 201 `{"issue"}`. Labels must belong to the repo. A non-empty `assignee_ids` needs write access (403 otherwise) and eligible assignees (400 otherwise, see [Assignees](issues-and-pulls.md#assignees)). |
 | GET | `/repos/{o}/{r}/issues/{number}` | public | `{issue, comments, mentioned_users}` (see below) |
 | PATCH | `/repos/{o}/{r}/issues/{number}` | author or writer | Any of `title`, `body`, `state` (`open` or `closed`). Closing records `closed_by` and `closed_at`; reopening clears them. Returns `{issue, mentioned_users}`. |
 | POST | `.../issues/{number}/comments` | reader | Body `{body}`. 201 `{comment, mentioned_users}` |
 | PATCH / DELETE | `.../issues/{number}/comments/{commentId}` | comment author or writer | PATCH returns `{comment, mentioned_users}`. |
 | PUT | `.../issues/{number}/labels` | author or writer | Body `{label_ids}`. Replaces the set. `{"labels"}` |
-| PUT | `.../issues/{number}/assignees` | author or writer | Body `{user_ids}`. Replaces the set. `{"assignees"}`. User IDs only need to exist. They are not required to be collaborators. |
+| PUT | `.../issues/{number}/assignees` | write | Body `{user_ids}`. Replaces the set. `{"assignees"}`. At most 10. Newly added users must be eligible ([Assignees](issues-and-pulls.md#assignees)), 400 otherwise. |
 
 ## Pull requests
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/repos/{o}/{r}/pulls` | public | Query `q`, `page`, `per_page`. `{pulls, counts: {open, merged, closed}, total}` |
-| POST | `/repos/{o}/{r}/pulls` | reader | Body `{title, body, base_branch, head_branch, head_repo?, label_ids, assignee_ids}`. `head_repo` is `owner/repo` (default: same repo). The viewer must be able to read the head repo. Same-repo PRs need different base and head branches. Both branches must exist. 201 `{"pull"}` |
+| POST | `/repos/{o}/{r}/pulls` | reader | Body `{title, body, base_branch, head_branch, head_repo?, label_ids, assignee_ids}`. `head_repo` is `owner/repo` (default: same repo). The viewer must be able to read the head repo. Same-repo PRs need different base and head branches. Both branches must exist. A non-empty `assignee_ids` needs write access (403 otherwise) and eligible assignees (400 otherwise). 201 `{"pull"}` |
 | GET | `/repos/{o}/{r}/pulls/{number}` | public | `{pull, comments, reviews, inline_comments, commits, mentioned_users}`. `pull.mergeable` is computed live for open PRs. `pull` also has `reviewers`, `approval_status`, and `approvals_bypassed_by` ([issues-and-pulls.md](issues-and-pulls.md#required-approvals)). |
 | GET | `.../pulls/{number}/diff` | public | `{base_sha, head_sha, mergeable, conflict_files, patch, patch_truncated, files, inline_comments}`. See the diff size limit under Git browsing. |
 | PATCH | `.../pulls/{number}` | author or writer | Any of `title`, `body`, `state` (`open` or `closed`). A merged PR cannot change state (409). Returns `{pull, mentioned_users}`. |
@@ -174,8 +174,8 @@ The archive handler writes headers and the 200 status before it starts `git arch
 `mentioned_users` lists the lowercase usernames of active users @mentioned in the returned text: the whole thread for the two GETs, or the one saved body for the others. Unknown and inactive names are left out. The web UI links only these names ([frontend markdown](../frontend/markdown.md)). Inline comments are shown as plain text, so their mentions are not listed. The rules are in [issues-and-pulls.md](issues-and-pulls.md#email-notifications).
 | POST | `.../pulls/{number}/merge` | write | Optional body `{strategy, commit_title, commit_message, delete_branch, bypass_approvals}`. With required approvals on, unmet approvals give 409. `bypass_approvals` is owner only when approvals are unmet (403 otherwise). When approvals are met, the flag is ignored for everyone. `strategy` is `merge` (default), `squash`, or `rebase`. `{"pull"}` |
 | PUT | `.../pulls/{number}/labels` | author or writer | Body `{label_ids}`. |
-| PUT | `.../pulls/{number}/assignees` | author or writer | Body `{user_ids}`. |
-| PUT | `.../pulls/{number}/reviewers` | author or writer | Body `{user_ids}`. Replaces the set and returns `{reviewers}`. 400 if a newly requested ID is not an eligible reviewer. Existing reviewers are not checked again, so an ineligible one can always be kept or removed. 403 if a user without write access removes a reviewer who has already approved or requested changes. 409 if the PR is not open. Emails newly added reviewers. |
+| PUT | `.../pulls/{number}/assignees` | write | Body `{user_ids}`. Same rules as issue assignees. `{"assignees"}` |
+| PUT | `.../pulls/{number}/reviewers` | write | Body `{user_ids}`. Replaces the set and returns `{reviewers}`. 400 if a newly requested ID is not an active owner or write collaborator, or is the PR author. Existing reviewers are not checked again, so an ineligible one can always be kept or removed. 409 if the PR is not open. Emails newly added reviewers. |
 
 Merge errors: 409 `pull request is not open`, 409 `merge conflict`, 409 `ref changed concurrently, please retry`, 400 for an invalid strategy.
 
@@ -183,7 +183,7 @@ Merge errors: 409 `pull request is not open`, 409 `merge conflict`, 409 `ref cha
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
-| POST | `/repos/{o}/{r}/attachments` | reader, rate limited | `multipart/form-data` with a `file` field. 201 `{id, filename, url, content_type, size_bytes}`. `url` is `/api/v1/attachments/<id>`. |
+| POST | `/repos/{o}/{r}/attachments` | reader, rate limited | `multipart/form-data` with a `file` field. 201 `{id, filename, url, content_type, size_bytes}`. `url` is `/api/v1/attachments/<id>`. 413 `file exceeds 10MB limit` or `upload exceeds maximum size` when the file is too big, and 413 `attachment quota exceeded: each user may store at most N bytes of attachments` when the upload would take the user over `GITLY_ATTACHMENT_QUOTA`. |
 | GET | `/attachments/{id}` | public (checks the repo) | Streams the file. See [issues-and-pulls.md](issues-and-pulls.md#attachments-apiattachmentsgo). |
 
 ## Dashboard
