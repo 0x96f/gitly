@@ -13,7 +13,11 @@ import {
   Shield,
   Star,
 } from "lucide-react";
-import { PinnedRepoCard, PinReposModal } from "~/components/profile";
+import {
+  PinnedRepoCard,
+  PinReposModal,
+  ProfileReadmeCard,
+} from "~/components/profile";
 import { PageContainer } from "~/components/shell";
 import {
   Avatar,
@@ -79,6 +83,7 @@ function UserProfilePage() {
   const { owner } = Route.useParams();
   const { currentUser } = Route.useRouteContext();
   const profile = Route.useLoaderData();
+  const router = useRouter();
 
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -205,6 +210,14 @@ function UserProfilePage() {
         </aside>
 
         <section className="min-w-0">
+          <ProfileReadmeCard
+            username={user.username}
+            readme={profile.readme ?? ""}
+            mentionedUsers={profile.readme_mentioned_users ?? []}
+            isSelf={isSelf}
+            onSaved={() => void router.invalidate()}
+          />
+
           {showPinned ? (
             <div className="mb-6">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

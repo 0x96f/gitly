@@ -399,6 +399,39 @@ func (s *Store) UpdateUserAdmin(
 	return s.GetUserByID(ctx, id, true)
 }
 
+// GetProfileReadme returns the user's profile README Markdown. It is an empty
+// string when the user has not written one.
+func (s *Store) GetProfileReadme(ctx context.Context, userID int64) (string, error) {
+	var readme string
+	err := s.db.QueryRowContext(ctx, `SELECT profile_readme FROM users WHERE id = ?`, userID).Scan(&readme)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("get profile readme: %w", err)
+	}
+	return readme, nil
+}
+
+// SetProfileReadme stores the user's profile README text verbatim.
+func (s *Store) SetProfileReadme(ctx context.Context, userID int64, readme string) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE users SET profile_readme = ?, updated_at = ? WHERE id = ?`,
+		readme, nowUTC(), userID,
+	)
+	if err != nil {
+		return fmt.Errorf("set profile readme: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set profile readme rows: %w", err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // UpdateUserProfile updates a user's display name.
 func (s *Store) UpdateUserProfile(ctx context.Context, id int64, displayName string) (*User, error) {
 	res, err := s.db.ExecContext(ctx, `

@@ -41,6 +41,7 @@ import type {
   TreeResponse,
   User,
   PinnedReposResponse,
+  ProfileReadmeResponse,
   UserDashboardResponse,
   UserProfileResponse,
   UserRole,
@@ -360,6 +361,12 @@ export const api = {
       return apiFetch<PinnedReposResponse>(
         "/user/pinned-repos",
         jsonRequest("PUT", { repo_ids: repoIds }),
+      );
+    },
+    setProfileReadme(readme: string) {
+      return apiFetch<ProfileReadmeResponse>(
+        "/user/profile-readme",
+        jsonRequest("PUT", { readme }),
       );
     },
     uploadAvatar(file: File) {

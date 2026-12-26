@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"gitly/internal/api"
 	"gitly/internal/auth"
@@ -1387,5 +1388,124 @@ func TestPinnedRepos(t *testing.T) {
 	resp, data = put(alice, map[string]any{})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"pinned_repos":[]`) {
 		t.Fatalf("clear pins with missing repo_ids: %d %s", resp.StatusCode, data)
+	}
+}
+
+func TestProfileReadme(t *testing.T) {
+	const readmeLimit = 4000 // keep in sync with maxProfileReadmeChars
+	env := newTestEnv(t)
+	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
+	boss := env.newClient()
+	boss.login("boss", "AdminPass123!")
+	createUserViaAdmin(t, boss, "alice", "alice@example.com", "AlicePass123!", "user")
+	createUserViaAdmin(t, boss, "bob", "bob@example.com", "BobPass123!", "user")
+	alice := env.newClient()
+	alice.login("alice", "AlicePass123!")
+	anon := env.newClient()
+
+	put := func(c *apiClient, readme string) (*http.Response, []byte) {
+		t.Helper()
+		return c.do(http.MethodPut, "/api/v1/user/profile-readme", map[string]any{"readme": readme}, nil)
+	}
+	profile := func() map[string]any {
+		t.Helper()
+		resp, data := anon.do(http.MethodGet, "/api/v1/users/alice", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("get profile: %d %s", resp.StatusCode, data)
+		}
+		return decodeMap(t, data)
+	}
+
+	// Empty by default, and mentioned users is [] not null.
+	resp, data := anon.do(http.MethodGet, "/api/v1/users/alice", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"readme":""`) ||
+		!strings.Contains(string(data), `"readme_mentioned_users":[]`) {
+		t.Fatalf("default profile: %d %s", resp.StatusCode, data)
+	}
+
+	if resp, data := put(anon, "x"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous PUT: %d %s, want 401", resp.StatusCode, data)
+	}
+
+	// Save, with mentions: bob exists, ghost does not.
+	text := "Hello @bob and @ghost\n"
+	resp, data = put(alice, text)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT: %d %s", resp.StatusCode, data)
+	}
+	got := decodeMap(t, data)
+	if got["readme"] != text {
+		t.Fatalf("PUT readme = %v", got["readme"])
+	}
+	if m, _ := got["mentioned_users"].([]any); len(m) != 1 || m[0] != "bob" {
+		t.Fatalf("PUT mentioned_users = %v, want [bob]", got["mentioned_users"])
+	}
+	p := profile()
+	if p["readme"] != text {
+		t.Fatalf("profile readme = %v", p["readme"])
+	}
+	if m, _ := p["readme_mentioned_users"].([]any); len(m) != 1 || m[0] != "bob" {
+		t.Fatalf("profile readme_mentioned_users = %v, want [bob]", p["readme_mentioned_users"])
+	}
+
+	// Limit counts characters, not bytes.
+	cases := []struct {
+		name   string
+		readme string
+		want   int
+	}{
+		{"4000 ascii", strings.Repeat("a", readmeLimit), http.StatusOK},
+		{"4001 ascii", strings.Repeat("a", readmeLimit+1), http.StatusBadRequest},
+		{"4000 multibyte", strings.Repeat("ł", readmeLimit), http.StatusOK},
+		{"4001 multibyte", strings.Repeat("ł", readmeLimit+1), http.StatusBadRequest},
+		{"NUL byte", "a\x00b", http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		if resp, data := put(alice, tc.readme); resp.StatusCode != tc.want {
+			t.Fatalf("%s: %d %.200s, want %d", tc.name, resp.StatusCode, data, tc.want)
+		}
+	}
+	// A rejected write leaves the last accepted readme in place.
+	if p := profile(); p["readme"] != strings.Repeat("ł", readmeLimit) {
+		t.Fatalf("readme changed by a rejected write")
+	}
+
+	// Invalid UTF-8 never reaches storage as-is. Go's JSON decoder turns bad
+	// bytes into U+FFFD, so the request is either rejected or stored as valid text.
+	req, err := http.NewRequest(http.MethodPut, alice.base+"/api/v1/user/profile-readme",
+		strings.NewReader("{\"readme\":\"a\xff\xfeb\"}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Gitly-CSRF", "1")
+	badResp, err := alice.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest && badResp.StatusCode != http.StatusOK {
+		t.Fatalf("invalid UTF-8: %d, want 400 or 200", badResp.StatusCode)
+	}
+	if s, _ := profile()["readme"].(string); !utf8.ValidString(s) {
+		t.Fatalf("stored readme is not valid UTF-8: %q", s)
+	}
+
+	// Hostile markup is stored byte for byte; the web renderer sanitizes it.
+	evil := "<script>alert(1)</script>\n[x](javascript:alert(1))"
+	if resp, data := put(alice, evil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT hostile: %d %s", resp.StatusCode, data)
+	}
+	if p := profile(); p["readme"] != evil {
+		t.Fatalf("hostile readme changed: %q", p["readme"])
+	}
+
+	// Clearing returns "" and [].
+	if resp, data := put(alice, ""); resp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(data), `"readme":""`) || !strings.Contains(string(data), `"mentioned_users":[]`) {
+		t.Fatalf("clear: %d %s", resp.StatusCode, data)
+	}
+	if p := profile(); p["readme"] != "" {
+		t.Fatalf("cleared readme = %q", p["readme"])
 	}
 }

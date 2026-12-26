@@ -228,6 +228,7 @@ func (s *Server) registerRoutes() {
 	// User settings & profiles
 	s.mux.HandleFunc("PATCH /api/v1/user/profile", s.handleUpdateProfile)
 	s.mux.HandleFunc("PUT /api/v1/user/pinned-repos", s.handleSetPinnedRepos)
+	s.mux.HandleFunc("PUT /api/v1/user/profile-readme", s.handleSetProfileReadme)
 	s.mux.HandleFunc("PUT /api/v1/user/avatar", s.rateLimit(s.avatarLimiter, s.handleUploadAvatar))
 	s.mux.HandleFunc("DELETE /api/v1/user/avatar", s.rateLimit(s.avatarLimiter, s.handleDeleteAvatar))
 	s.mux.HandleFunc("GET /api/v1/avatars/{key}", s.handleGetAvatar)

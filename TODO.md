@@ -12,6 +12,4 @@ Required approvals work, but these edges are known and not handled yet. See [doc
 
 ## Backlog
 
-- **Migrate repositories from GitHub.** Import a repository from GitHub, including pull requests and issues if possible.
-- **Avoid adding the port to SSH links.** Find a way to serve or format SSH clone links without including a port number.
-- **GitHub-style profile README.** When a user has a repository with the same name as their username, show its `README` on their profile page.
+- **Migrate repositories from GitHub.** Import a repository from GitHub, including pull requests and issues if possible (optional, checkboxes to import them).

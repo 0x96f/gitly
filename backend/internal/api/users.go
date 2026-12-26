@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gitly/internal/auth"
 	"gitly/internal/store"
@@ -250,6 +251,9 @@ func (s *Server) handleSearchUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
 }
 
+// maxProfileReadmeChars caps a profile README. It counts characters (runes), not bytes.
+const maxProfileReadmeChars = 4000
+
 func (s *Server) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
 	username := r.PathValue("username")
 	viewer := currentUser(r)
@@ -277,10 +281,18 @@ func (s *Server) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.populateReposCloneURLs(pinned)
 
+	readme, err := s.store.GetProfileReadme(r.Context(), target.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":         target,
-		"repos":        repos,
-		"pinned_repos": pinned,
+		"user":                   target,
+		"repos":                  repos,
+		"pinned_repos":           pinned,
+		"readme":                 readme,
+		"readme_mentioned_users": s.mentionedUsers(r.Context(), readme),
 	})
 }
 
@@ -325,4 +337,44 @@ func (s *Server) handleSetPinnedRepos(w http.ResponseWriter, r *http.Request) {
 	}
 	s.populateReposCloneURLs(pinned)
 	writeJSON(w, http.StatusOK, map[string]any{"pinned_repos": pinned})
+}
+
+// handleSetProfileReadme saves the signed-in user's profile README.
+// The text is stored verbatim: it is not trimmed or sanitized, because the
+// web renderer sanitizes HTML. The length limit counts characters, not bytes.
+// NUL bytes are rejected. The JSON decoder already replaces invalid UTF-8 with
+// U+FFFD, so the UTF-8 check is only a backstop.
+func (s *Server) handleSetProfileReadme(w http.ResponseWriter, r *http.Request) {
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Readme string `json:"readme"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !utf8.ValidString(req.Readme) {
+		writeError(w, http.StatusBadRequest, "readme must be valid UTF-8")
+		return
+	}
+	if strings.ContainsRune(req.Readme, 0) {
+		writeError(w, http.StatusBadRequest, "readme must not contain NUL characters")
+		return
+	}
+	if utf8.RuneCountInString(req.Readme) > maxProfileReadmeChars {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("readme must be at most %d characters", maxProfileReadmeChars))
+		return
+	}
+
+	if err := s.store.SetProfileReadme(r.Context(), user.ID, req.Readme); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"readme":          req.Readme,
+		"mentioned_users": s.mentionedUsers(r.Context(), req.Readme),
+	})
 }

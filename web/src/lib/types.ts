@@ -420,10 +420,17 @@ export interface UserProfileResponse {
   user: User;
   repos: Repo[];
   pinned_repos: Repo[];
+  readme: string;
+  readme_mentioned_users: string[];
 }
 
 export interface PinnedReposResponse {
   pinned_repos: Repo[];
+}
+
+export interface ProfileReadmeResponse {
+  readme: string;
+  mentioned_users: string[];
 }
 
 export interface StarResponse {

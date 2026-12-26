@@ -874,6 +874,7 @@ func TestSecurityCSRFInvitesDisabledAccountsAndPATScopes(t *testing.T) {
 		{http.MethodPost, "/api/v1/user/ssh-keys", map[string]any{"title": "escalate", "public_key": bobPub}},
 		{http.MethodPatch, "/api/v1/user/profile", map[string]any{"display_name": "pwn"}},
 		{http.MethodPut, "/api/v1/user/pinned-repos", map[string]any{"repo_ids": []int64{}}},
+		{http.MethodPut, "/api/v1/user/profile-readme", map[string]any{"readme": ""}},
 	}
 	for _, tc := range writeAPICalls {
 		resp, body := roClient.do(tc.method, tc.path, tc.body, nil)

@@ -480,3 +480,80 @@ html[data-theme="dark"],
   white-space: nowrap;
   border-width: 0;
 }
+
+/* ==========================================================================
+   Profile README rich editor
+   ========================================================================== */
+
+.profile-readme-editor-input {
+  min-height: 260px;
+  padding: 0.75rem 0.875rem;
+  outline: none;
+}
+
+.profile-readme-editor-placeholder {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.875rem;
+  color: var(--color-foreground-placeholder);
+  font-size: 0.875rem;
+  pointer-events: none;
+  user-select: none;
+}
+
+.profile-readme-editor img {
+  cursor: pointer;
+}
+
+.profile-readme-editor img.profile-readme-image-selected {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+.profile-readme-editor ul[__lexicalListType="check"] {
+  list-style-type: none;
+  padding-left: 0.25rem;
+}
+
+.profile-readme-editor li.profile-readme-check-checked,
+.profile-readme-editor li.profile-readme-check-unchecked {
+  position: relative;
+  padding-left: 1.5rem;
+  list-style-type: none;
+  cursor: pointer;
+}
+
+.profile-readme-editor li.profile-readme-check-checked::before,
+.profile-readme-editor li.profile-readme-check-unchecked::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.3em;
+  width: 0.9375rem;
+  height: 0.9375rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 3px;
+  background: var(--color-background-default);
+}
+
+.profile-readme-editor li.profile-readme-check-checked::before {
+  background: var(--color-background-info-emphasis);
+  border-color: var(--color-background-info-emphasis);
+}
+
+.profile-readme-editor li.profile-readme-check-checked::after {
+  content: "";
+  position: absolute;
+  left: 0.3rem;
+  top: 0.45em;
+  width: 0.25rem;
+  height: 0.5rem;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.profile-readme-editor li.profile-readme-check-checked {
+  text-decoration: line-through;
+  color: var(--color-foreground-muted);
+}

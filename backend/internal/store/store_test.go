@@ -1144,3 +1144,40 @@ func TestPinnedRepos(t *testing.T) {
 	}
 	assertIDs("cleared", pinnedIDs(true, &alice.ID))
 }
+
+func TestProfileReadme(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	alice := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+	bob := mustCreateUser(t, st, "bob", "bob@example.com", "Bob", "user")
+
+	got, err := st.GetProfileReadme(ctx, alice.ID)
+	if err != nil || got != "" {
+		t.Fatalf("default readme = %q, %v; want empty", got, err)
+	}
+
+	text := "# Hi\n\n<script>x</script>  \n"
+	if err := st.SetProfileReadme(ctx, alice.ID, text); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if got, _ := st.GetProfileReadme(ctx, alice.ID); got != text {
+		t.Fatalf("readme = %q, want %q", got, text)
+	}
+	if got, _ := st.GetProfileReadme(ctx, bob.ID); got != "" {
+		t.Fatalf("bob readme = %q, want empty", got)
+	}
+
+	if err := st.SetProfileReadme(ctx, alice.ID, ""); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if got, _ := st.GetProfileReadme(ctx, alice.ID); got != "" {
+		t.Fatalf("cleared readme = %q, want empty", got)
+	}
+
+	if _, err := st.GetProfileReadme(ctx, 999999); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("get missing user err = %v, want ErrNotFound", err)
+	}
+	if err := st.SetProfileReadme(ctx, 999999, "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("set missing user err = %v, want ErrNotFound", err)
+	}
+}
