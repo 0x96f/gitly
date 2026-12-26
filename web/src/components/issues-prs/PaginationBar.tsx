@@ -7,6 +7,8 @@ export interface PaginationBarProps {
   total: number;
   pageSize?: number;
   onPageChange: (nextPage: number) => void;
+  // Set to false to drop the top border, e.g. inside a bordered card.
+  bordered?: boolean;
 }
 
 export function PaginationBar({
@@ -15,6 +17,7 @@ export function PaginationBar({
   total,
   pageSize = 25,
   onPageChange,
+  bordered = true,
 }: PaginationBarProps) {
   const effectivePageSize =
     page === 1 && itemCount > 0 && itemCount < total ? itemCount : pageSize;
@@ -31,7 +34,9 @@ export function PaginationBar({
   const hasNext = page < totalPages;
 
   return (
-    <div className="flex items-center justify-between border-t border-border-default bg-background-subtle/50 px-3.5 py-2.5 text-xs text-foreground-muted">
+    <div
+      className={`flex items-center justify-between ${bordered ? "border-t border-border-default " : ""}bg-background-subtle/50 px-3.5 py-2.5 text-xs text-foreground-muted`}
+    >
       <span>
         Page{" "}
         <span className="font-mono font-medium text-foreground-default">

@@ -1,23 +1,19 @@
-import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import {
   BookMarked,
   Calendar,
-  CircleDot,
-  GitFork,
-  GitPullRequest,
-  Lock,
   Plus,
   Search,
   Settings,
   Shield,
-  Star,
 } from "lucide-react";
 import {
   PinnedRepoCard,
   PinReposModal,
   ProfileReadmeCard,
 } from "~/components/profile";
+import { PaginationBar } from "~/components/issues-prs";
 import { PageContainer } from "~/components/shell";
 import {
   Avatar,
@@ -28,7 +24,8 @@ import {
   RelativeTime,
 } from "~/components/ui";
 import { getUserProfileFn } from "~/lib/auth-server";
-import type { Repo } from "~/lib/types";
+
+const PROFILE_REPOS_PAGE_SIZE = 20;
 
 export const Route = createFileRoute("/$owner/")({
   loader: async ({ params }) => {
@@ -46,39 +43,6 @@ export const Route = createFileRoute("/$owner/")({
   component: UserProfilePage,
 });
 
-function DynamicLink({
-  href,
-  className = "",
-  children,
-}: {
-  href: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  const router = useRouter();
-
-  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    ) {
-      return;
-    }
-    event.preventDefault();
-    router.history.push(href);
-  };
-
-  return (
-    <a href={href} onClick={handleClick} className={className}>
-      {children}
-    </a>
-  );
-}
-
 function UserProfilePage() {
   const { owner } = Route.useParams();
   const { currentUser } = Route.useRouteContext();
@@ -90,6 +54,8 @@ function UserProfilePage() {
   const [visibility, setVisibility] = useState<"all" | "public" | "private">(
     "all",
   );
+  const [page, setPage] = useState(1);
+  const headingRef = useRef<HTMLDivElement>(null);
 
   const isSelf = Boolean(
     profile && currentUser && currentUser.id === profile.user.id,
@@ -110,6 +76,23 @@ function UserProfilePage() {
       );
     });
   }, [profile, query, visibility, isSelf]);
+
+  const lastPage = Math.max(
+    1,
+    Math.ceil(filteredRepos.length / PROFILE_REPOS_PAGE_SIZE),
+  );
+  const currentPage = Math.min(page, lastPage);
+  const pageRepos = filteredRepos.slice(
+    (currentPage - 1) * PROFILE_REPOS_PAGE_SIZE,
+    currentPage * PROFILE_REPOS_PAGE_SIZE,
+  );
+
+  // Scroll the heading into view only when a page change left it above the viewport.
+  const changePage = (next: number) => {
+    setPage(next);
+    const top = headingRef.current?.getBoundingClientRect().top ?? 0;
+    if (top < 0) headingRef.current?.scrollIntoView({ block: "start" });
+  };
 
   if (!profile) {
     return (
@@ -260,7 +243,10 @@ function UserProfilePage() {
             </div>
           ) : null}
 
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div
+            ref={headingRef}
+            className="mb-3 flex flex-wrap items-center justify-between gap-2"
+          >
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-foreground-default">
                 Repositories
@@ -281,157 +267,99 @@ function UserProfilePage() {
             ) : null}
           </div>
 
-          <div className="tngl-card overflow-hidden">
-            <div className="flex flex-wrap items-center gap-2 border-b border-border-default bg-background-subtle px-3.5 py-2.5">
-              <div className="relative flex-1 min-w-[12rem]">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-foreground-placeholder" />
-                <Input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Find a repository…"
-                  aria-label="Filter repositories"
-                  className="pl-8"
-                />
-              </div>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[12rem]">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-foreground-placeholder" />
+              <Input
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Find a repository…"
+                aria-label="Filter repositories"
+                className="pl-8"
+              />
+            </div>
 
-              {isSelf ? (
-                <div
-                  role="group"
-                  aria-label="Filter by visibility"
-                  className="inline-flex items-center rounded-md border border-border-default bg-background-default p-0.5 text-xs"
-                >
-                  {(["all", "public", "private"] as const).map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => setVisibility(option)}
-                      className={[
-                        "rounded px-2 py-1 font-medium capitalize transition-colors cursor-pointer",
-                        visibility === option
-                          ? "bg-background-inset text-foreground-default"
-                          : "text-foreground-muted hover:text-foreground-default",
-                      ].join(" ")}
-                    >
-                      {option}
-                    </button>
-                  ))}
+            {isSelf ? (
+              <div
+                role="group"
+                aria-label="Filter by visibility"
+                className="inline-flex items-center rounded-md border border-border-default bg-background-default p-0.5 text-xs"
+              >
+                {(["all", "public", "private"] as const).map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    onClick={() => {
+                      setVisibility(option);
+                      setPage(1);
+                    }}
+                    className={[
+                      "rounded px-2 py-1 font-medium capitalize transition-colors cursor-pointer",
+                      visibility === option
+                        ? "bg-background-inset text-foreground-default"
+                        : "text-foreground-muted hover:text-foreground-default",
+                    ].join(" ")}
+                  >
+                    {option}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          {filteredRepos.length === 0 ? (
+            <div className="tngl-card px-6 py-12 text-center">
+              <BookMarked className="mx-auto size-7 text-foreground-subtle/70" />
+              <p className="mt-2.5 text-sm font-medium text-foreground-default">
+                {query || visibility !== "all"
+                  ? "No matching repositories"
+                  : isSelf
+                    ? "You have no repositories yet"
+                    : `@${user.username} has no public repositories`}
+              </p>
+              {isSelf && !query && visibility === "all" ? (
+                <div className="mt-4">
+                  <Link
+                    to="/new"
+                    className={buttonVariants({
+                      variant: "primary",
+                      size: "sm",
+                    })}
+                  >
+                    <Plus className="size-3.5" />
+                    <span>Create repository</span>
+                  </Link>
                 </div>
               ) : null}
             </div>
-
-            {filteredRepos.length === 0 ? (
-              <div className="px-6 py-12 text-center">
-                <BookMarked className="mx-auto size-7 text-foreground-subtle/70" />
-                <p className="mt-2.5 text-sm font-medium text-foreground-default">
-                  {query || visibility !== "all"
-                    ? "No matching repositories"
-                    : isSelf
-                      ? "You have no repositories yet"
-                      : `@${user.username} has no public repositories`}
-                </p>
-                {isSelf && !query && visibility === "all" ? (
-                  <div className="mt-4">
-                    <Link
-                      to="/new"
-                      className={buttonVariants({
-                        variant: "primary",
-                        size: "sm",
-                      })}
-                    >
-                      <Plus className="size-3.5" />
-                      <span>Create repository</span>
-                    </Link>
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <ul className="divide-y divide-border-subtle">
-                {filteredRepos.map((repo) => (
-                  <ProfileRepoRow key={repo.id} repo={repo} />
+          ) : (
+            <>
+              <ul className="grid auto-rows-fr grid-cols-1 gap-3 sm:grid-cols-2">
+                {pageRepos.map((repo) => (
+                  <li key={repo.id}>
+                    <PinnedRepoCard repo={repo} showActivity />
+                  </li>
                 ))}
               </ul>
-            )}
-          </div>
+              {filteredRepos.length > PROFILE_REPOS_PAGE_SIZE ? (
+                <div className="tngl-card mt-3 overflow-hidden">
+                  <PaginationBar
+                    page={currentPage}
+                    itemCount={pageRepos.length}
+                    total={filteredRepos.length}
+                    pageSize={PROFILE_REPOS_PAGE_SIZE}
+                    onPageChange={changePage}
+                    bordered={false}
+                  />
+                </div>
+              ) : null}
+            </>
+          )}
         </section>
       </div>
     </PageContainer>
-  );
-}
-
-function ProfileRepoRow({ repo }: { repo: Repo }) {
-  const repoHref = `/${repo.owner.username}/${repo.name}`;
-
-  return (
-    <li className="px-4 py-3.5 transition-colors hover:bg-background-subtle/70">
-      <div className="flex flex-wrap items-center gap-2">
-        <DynamicLink
-          href={repoHref}
-          className="text-[14px] font-semibold text-foreground-default hover:text-foreground-info"
-        >
-          {repo.name}
-        </DynamicLink>
-
-        {repo.is_private ? (
-          <Badge variant="default">
-            <Lock className="size-2.5" />
-            <span>Private</span>
-          </Badge>
-        ) : null}
-
-        {repo.forked_from ? (
-          <span className="text-[11px] text-foreground-subtle">
-            forked from{" "}
-            <DynamicLink
-              href={`/${repo.forked_from.owner_username}/${repo.forked_from.name}`}
-              className="hover:text-foreground-default hover:underline"
-            >
-              {repo.forked_from.owner_username}/{repo.forked_from.name}
-            </DynamicLink>
-          </span>
-        ) : null}
-      </div>
-
-      {repo.description ? (
-        <p className="mt-1 line-clamp-2 text-[13px] text-foreground-muted">
-          {repo.description}
-        </p>
-      ) : null}
-
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-foreground-subtle">
-        <span className="inline-flex items-center gap-1">
-          <Star className="size-3.5" />
-          <span className="font-mono">{repo.stars_count}</span>
-        </span>
-
-        <span className="inline-flex items-center gap-1">
-          <GitFork className="size-3.5" />
-          <span className="font-mono">{repo.forks_count}</span>
-        </span>
-
-        {repo.open_issues_count > 0 ? (
-          <DynamicLink
-            href={`${repoHref}/issues`}
-            className="inline-flex items-center gap-1 hover:text-foreground-default"
-          >
-            <CircleDot className="size-3.5" />
-            <span className="font-mono">{repo.open_issues_count}</span>
-          </DynamicLink>
-        ) : null}
-
-        {repo.open_prs_count > 0 ? (
-          <DynamicLink
-            href={`${repoHref}/pulls`}
-            className="inline-flex items-center gap-1 hover:text-foreground-default"
-          >
-            <GitPullRequest className="size-3.5" />
-            <span className="font-mono">{repo.open_prs_count}</span>
-          </DynamicLink>
-        ) : null}
-
-        <span>
-          Updated <RelativeTime date={repo.updated_at} />
-        </span>
-      </div>
-    </li>
   );
 }

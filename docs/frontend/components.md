@@ -42,7 +42,7 @@ Each folder under `web/src/components` has an `index.ts` barrel. Import from the
 
 | Component | What it does |
 | --- | --- |
-| `PinnedRepoCard` | Card for one pinned repo on a user profile: name link, Private badge, "forked from" line, two-line description, and star and fork counts. Props: `repo`. |
+| `PinnedRepoCard` | Card for one pinned repo on a user profile: name link, Private badge, "forked from" line, two-line description, and star and fork counts. With `showActivity` the footer also shows open issue and PR counts and the update time; the profile repository grid uses this. Props: `repo`, `showActivity` (optional). |
 | `PinReposModal` | Modal where the profile owner picks up to `MAX_PINNED_REPOS` (6) repos. Props: `open`, `onClose`, `repos`, `pinned`. Checking a repo appends it, so selection order is display order. Save calls `api.user.setPinnedRepos`, then `router.invalidate()`. |
 | `ProfileReadmeCard` | The profile README at the top of the profile's main column. It renders `MarkdownView` inside `MentionsProvider`. Visitors see nothing when there is no README. The owner sees an "Add README" prompt, or an Edit button on an existing one. Props: `username`, `readme`, `mentionedUsers`, `isSelf`, `onSaved`. After a save the route calls `router.invalidate()`. |
 | `ProfileReadmeEditor` | Rich (Lexical) and Markdown editor for the profile README. Lazy-loaded by the card, so Lexical loads only when the owner clicks Edit. Opens in Markdown mode when the rendered HTML of a Lexical round trip differs from the original. Link and image buttons open an inline form under the toolbar. Images must be https, links allow http, https and mailto. Props: `initialValue`, `onSaved`, `onCancel`. See [markdown.md](markdown.md#profile-readme-editor). |
@@ -62,7 +62,7 @@ Details: [code-and-diffs.md](code-and-diffs.md).
 | --- | --- |
 | `AppLink` | Plain `<a href>` that does client-side navigation on a normal left click. Use it for string hrefs that do not fit the typed `Link`. |
 | `NotFoundCard` | Not-found card with a back link. |
-| `PaginationBar` | Previous and next buttons. Props: `page`, `itemCount`, `total`, `pageSize` (default 25), `onPageChange`. |
+| `PaginationBar` | Previous and next buttons. Props: `page`, `itemCount`, `total`, `pageSize` (default 25), `onPageChange`, `bordered` (default true; false removes the top border). |
 | `QueryFilterBar` | Search box, status tabs with counts, label filter, "New" button. |
 | `MetadataSidebar` | Labels and assignees. |
 | `CommentCard` | One comment or description, with edit and delete. |

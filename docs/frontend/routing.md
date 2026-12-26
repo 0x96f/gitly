@@ -37,7 +37,7 @@ The "Auth" column lists what the route file does itself. Pages that load private
 | `new.tsx` | `/new` | Create repository | none; `api.repos.create` | redirects to `/login?return_url=/new` |
 | `settings.tsx` | `/settings` | Tabs: profile and password, SSH keys, tokens. Search: `tab` (`profile`, `ssh-keys`, `tokens`) | loader: `getSettingsDataFn` | redirects to `/login` |
 | `admin.users.tsx` | `/admin/users` | User management console | loader: `getAdminUsersFn` | signed out goes to `/login`; non-admin goes to `/` |
-| `$owner/index.tsx` | `/:owner` | User profile: a grid of up to 6 pinned repos (owner edits them in a modal) above the repo list. `ProfileReadmeCard` sits at the top of the main column. After a README save the page calls `router.invalidate()` | loader: `getUserProfileFn` (404 becomes `null`) | none |
+| `$owner/index.tsx` | `/:owner` | User profile: a grid of up to 6 pinned repos (owner edits them in a modal) above the repo list. The repo list is a 2-column card grid, 20 per page, filtered client-side. `ProfileReadmeCard` sits at the top of the main column. After a README save the page calls `router.invalidate()` | loader: `getUserProfileFn` (404 becomes `null`) | none |
 | `$owner/$repo.tsx` | layout | see above | loader: `getRepoFn` | none |
 | `$owner/$repo/index.tsx` | `/:owner/:repo` | Overview: file tree, README, languages, clone box, or empty-repo help | loader: `getRepoOverviewFn`. Search: `ref` | none |
 | `$owner/$repo/tree.$.tsx` | `/:owner/:repo/tree/<ref>/<path>` | Directory listing | loader: `getRepoTreeFn`. Search: `ref` | none |
