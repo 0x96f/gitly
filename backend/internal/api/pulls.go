@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"gitly/internal/git"
 	"gitly/internal/mail"
@@ -852,7 +854,8 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		title = fmt.Sprintf("Merge pull request #%d: %s", pr.Number, pr.Title)
 	}
 
-	mergeSHA, err := s.git.MergePR(
+	// Build the merge commit first. This moves no branch.
+	mergeSHA, baseSHA, err := s.git.PrepareMerge(
 		ctx,
 		repo.ID,
 		pr.BaseBranch,
@@ -862,7 +865,6 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		req.CommitMessage,
 		userDisplayOrUsername(user),
 		user.Email,
-		allowDeleteBranch,
 		pr.HeadRepoID,
 		pr.HeadBranch,
 	)
@@ -871,10 +873,37 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mergedPR, err := s.store.MarkPullRequestMerged(ctx, pr.ID, user.ID, mergeSHA, strategy, bypassedByID)
+	// Mark the PR merged and move the base branch together: the branch moves
+	// inside the database transaction, right before the commit. A client
+	// disconnect must not cancel this part halfway.
+	txCtx := context.WithoutCancel(ctx)
+	var moveErr error
+	mergedPR, err := s.store.MarkPullRequestMergedThen(txCtx, pr.ID, user.ID, mergeSHA, strategy, bypassedByID, func() error {
+		moveErr = s.git.UpdateBranch(txCtx, repo.ID, pr.BaseBranch, mergeSHA, baseSHA)
+		return moveErr
+	})
 	if err != nil {
-		writeStoreError(w, err)
+		switch {
+		case moveErr != nil:
+			writeGitError(w, moveErr)
+		case errors.Is(err, store.ErrCommitFailed):
+			// The branch moved but the PR is still open. Move it back.
+			undoCtx, cancel := context.WithTimeout(txCtx, 30*time.Second)
+			if undoErr := s.git.UpdateBranch(undoCtx, repo.ID, pr.BaseBranch, baseSHA, mergeSHA); undoErr != nil {
+				log.Printf("merge: %s/%s#%d: database commit failed and branch %q could not be moved back from %s to %s: %v",
+					repo.Owner.Username, repo.Name, pr.Number, pr.BaseBranch, mergeSHA, baseSHA, undoErr)
+			}
+			cancel()
+			writeStoreError(w, err)
+		default:
+			writeStoreError(w, err)
+		}
 		return
+	}
+
+	// Delete the head branch only after the merge is recorded. Best effort.
+	if allowDeleteBranch {
+		s.git.DeleteHeadBranch(txCtx, repo.ID, pr.BaseBranch, pr.HeadRepoID, pr.HeadBranch)
 	}
 
 	_ = s.store.TouchRepoUpdatedAt(ctx, repo.ID)

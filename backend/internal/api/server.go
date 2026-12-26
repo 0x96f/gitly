@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gitly/internal/auth"
@@ -30,6 +32,12 @@ const (
 	maxJSONBodyBytes  = 1 << 20  // 1 MiB
 	maxUploadBody     = 12 << 20 // 12 MiB
 	maxAttachmentSize = 10 << 20 // 10 MiB
+
+	// maxBackgroundJobs caps the background jobs that may run at once.
+	// More are dropped, so a flood of requests cannot pile up goroutines.
+	maxBackgroundJobs = 8
+	// backgroundJobTimeout bounds each background job.
+	backgroundJobTimeout = 30 * time.Second
 )
 
 // Server serves Gitly's REST API and Git Smart HTTP endpoints.
@@ -69,6 +77,14 @@ type Server struct {
 	// which is keyed by the route's mux pattern.
 	restDeadlines  deadlinePolicy
 	routeDeadlines map[string]deadlinePolicy
+
+	// bgSlots and bgJobs track work that handlers start and do not wait
+	// for. See runInBackground and WaitBackground.
+	bgSlots chan struct{}
+	bgJobs  sync.WaitGroup
+	// bgHook, when set, runs at the start of every background job. Tests
+	// set it to hold jobs back.
+	bgHook func()
 }
 
 // Option configures optional Server dependencies.
@@ -112,6 +128,8 @@ func (u unavailableStorage) List(context.Context, func(string) error) error {
 // command checks this first and reports it as a startup error.
 func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...Option) *Server {
 	transport := NewTransportAdapter(st, engine)
+	transport.maxRepoSize = cfg.MaxRepoSize
+	transport.repoQuota = cfg.RepoQuota
 	s := &Server{
 		cfg:               cfg,
 		store:             st,
@@ -135,6 +153,8 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 
 		restDeadlines:  restDeadlines,
 		routeDeadlines: make(map[string]deadlinePolicy),
+
+		bgSlots: make(chan struct{}, maxBackgroundJobs),
 	}
 	if cfg.SecretKey != "" {
 		box, err := auth.NewSecretBox(cfg.SecretKey)
@@ -158,6 +178,51 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 	transport.notifier = s.notifier
 	s.registerRoutes()
 	return s
+}
+
+// runInBackground runs job in a new goroutine, so the reply does not wait
+// for it. The job's context keeps the request's values but not its
+// cancellation, and ends after backgroundJobTimeout. When maxBackgroundJobs
+// are already running, the job is logged and dropped. name labels the log
+// line.
+func (s *Server) runInBackground(r *http.Request, name string, job func(ctx context.Context)) {
+	select {
+	case s.bgSlots <- struct{}{}:
+	default:
+		log.Printf("%s: too many background jobs, dropped", name)
+		return
+	}
+	base := context.WithoutCancel(r.Context())
+	s.bgJobs.Add(1)
+	go func() {
+		defer s.bgJobs.Done()
+		defer func() { <-s.bgSlots }()
+		if s.bgHook != nil {
+			s.bgHook()
+		}
+		ctx, cancel := context.WithTimeout(base, backgroundJobTimeout)
+		defer cancel()
+		job(ctx)
+	}()
+}
+
+// WaitBackground waits until every background job started by a request
+// handler has finished, or until ctx ends, and then returns ctx.Err().
+// Background jobs include forgot-password lookups. Call it at shutdown after
+// the HTTP server has stopped taking requests, so no new jobs start while it
+// waits.
+func (s *Server) WaitBackground(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		s.bgJobs.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Transport returns the shared Git HTTP/SSH backend adapter.

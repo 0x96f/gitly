@@ -28,7 +28,7 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 | `ErrNotFound` | 404 `not found` |
 | `ErrInvalidRef`, `ErrInvalidPath`, `ErrInvalidArg` | 400 with the error text |
 | `ErrConflict` | 409 `merge conflict` |
-| `ErrNonFastForward` | 409 `ref changed concurrently, please retry` |
+| `ErrNonFastForward` | 409 `ref changed concurrently, please retry`. From a merge, it means the base branch moved after the merge commit was built. Nothing changed, so retry. |
 | `ErrOutputTooLarge` | 422 `diff is too large to display` on the commit, compare, and PR diff routes (`writeDiffError` in `api/git.go`). Other routes do not return it. |
 | anything else | 500 `git operation failed` |
 
@@ -38,12 +38,61 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 
 | Area | Methods | Notes |
 | --- | --- | --- |
-| Lifecycle | `InitBare`, `InitWithReadme`, `CloneBare`, `DeleteRepo`, `IsEmpty` | `InitWithReadme` makes a temp working dir, commits `README.md`, pushes it into the bare repo, then sets `HEAD`. `CloneBare` uses `git clone --bare --no-hardlinks`, so a fork is fully independent. |
-| Refs | `ResolveRef`, `DefaultBranch`, `SetDefaultBranch` | The default branch is the symbolic `HEAD` target. |
+| Lifecycle | `InitBare`, `InitWithReadme`, `CloneBare`, `TrashRepo`, `RestoreRepo`, `PurgeTrash`, `SweepTrash`, `IsEmpty` | `InitWithReadme` makes a temp working dir, commits `README.md`, pushes it into the bare repo, then sets `HEAD`. `CloneBare` uses `git clone --bare --no-hardlinks`, so a fork is fully independent. Deleting a repo uses the trash functions, see [Repository delete and trash](#repository-delete-and-trash). |
+| Size | `RepoSize` | Sums the size fields of `git count-objects -v`, see [Repository size limits](#repository-size-limits). |
+| Refs | `ResolveRef`, `DefaultBranch`, `SetDefaultBranch` | The default branch is the symbolic `HEAD` target. A repo update sets it inside the database transaction ([database.md](database.md#store-methods-that-also-change-git)). |
 | Browse | `ListBranches`, `ListTags`, `CountCommits`, `ListTree`, `ReadBlob`, `ReadRawBlob`, `FindReadme`, `ListCommits`, `GetCommitDiff` | `ListTree` fills `last_commit` for each entry from one `git log` pass over up to 250 commits, then falls back to per-path lookups. `FindReadme` tries `readme.md`, `readme.markdown`, `readme.txt`, `readme` (case-insensitive), up to 512 KiB. `ReadBlob` treats a file as binary if the first 8000 bytes contain a NUL. |
 | Archive | `WriteArchive` | `git archive --format=tar.gz|zip --prefix=<repo>-<ref>/`. Streams to the writer. |
-| Languages | `ComputeLanguages` | Sums blob sizes from `ls-tree -r -l` by file extension or file name (`extLanguages`, `filenameLanguages` in `languages.go`). Results are cached in memory by `(repoID, commit SHA)`. The cache is cleared when it reaches 1024 entries, and per repo on `DeleteRepo`. |
-| PR/merge | `SyncPRHead`, `CheckMergeable`, `Compare`, `MergePR` | See below. |
+| Languages | `ComputeLanguages` | Sums blob sizes from `ls-tree -r -l` by file extension or file name (`extLanguages`, `filenameLanguages` in `languages.go`). Results are cached in memory by `(repoID, commit SHA)`. The cache is cleared when it reaches 1024 entries, and per repo on `TrashRepo` (and `DeleteRepo`). |
+| PR/merge | `SyncPRHead`, `CheckMergeable`, `Compare`, `PrepareMerge`, `UpdateBranch`, `DeleteHeadBranch`, `MergePR` | See below. The API calls the three merge steps itself, so it can move the base branch inside the database transaction. `MergePR` runs them in order for callers without a database step. |
+
+### Repository delete and trash
+
+`TrashRepo` renames `repos/<id>.git` to `repos/<id>.git.deleting-<16 hex chars>` in the same directory, so the repo leaves its path in one step. `DELETE /repos/{owner}/{repo}` (`handleDeleteRepo`) then runs in this order:
+
+1. `TrashRepo`. If the rename fails, nothing has changed, and the response is 500 `failed to delete repository`.
+2. `Store.DeleteRepo` deletes the database row. If that fails, `RestoreRepo` renames the trash back to `<id>.git`, and the store error is returned.
+3. `PurgeTrash` removes the trash directory. If that fails, it is logged. The maintenance sweep removes the trash later.
+
+The database delete and the trash cleanup use a context that a client disconnect does not cancel, so the delete is not left half done.
+
+`SweepTrash` runs at startup and hourly from the [maintenance job](architecture.md#background-work). For each trash directory, it asks the store whether the repo row still exists:
+
+- Row gone: the trash is removed.
+- Row exists and `<id>.git` is missing: the server stopped between steps 1 and 2. The newest trash directory for that ID is restored. Any other trash for the ID is left alone.
+- Row exists and `<id>.git` exists: the trash is left alone.
+- Lookup error: the trash is left alone, and the error is returned.
+
+The sweep skips trash that this process still holds, and it never touches a plain `<id>.git` directory. Backups can contain `*.git.deleting-*` directories; see [setup.md](setup.md#backup-and-restore).
+
+`DeleteRepo` is the older delete. It removes `<id>.git` in place and ignores errors. The only caller now is the fork rollback in `handleForkRepo`, which deletes the new fork's row first, then the directory.
+
+### Repository size limits
+
+Repo size limits are set with `GITLY_MAX_REPO_SIZE` and `GITLY_REPO_QUOTA` (defaults 3 GiB and 10 GiB, `0` for no limit; see the [README](../../README.md)). The size of a repo is the sum of the `size`, `size-pack`, and `size-garbage` fields of `git count-objects -v` (`RepoSize`). Its last value is saved in `repositories.disk_size` ([schema](database.md#schema-overview)).
+
+When is the size measured:
+
+- On each Git request from a user with write access, pushes and fetches alike. The repo is measured fresh for the push limit (`TransportAdapter.pushLimit`).
+- After each successful push (`OnPush`), after a fork, and once at startup for repos created before this column existed (`BackfillRepoSizes`). These values are what the quota adds up.
+
+The push limit for a writer is the smallest of:
+
+- `GITLY_MAX_REPO_SIZE` minus the repo's measured size.
+- `GITLY_REPO_QUOTA` minus the sizes saved for the owner's other repos, minus this repo's measured size. Pushes by collaborators count against the owner's quota.
+
+The limit is never below 1 byte. It is 0, which means no extra limit, when neither setting is on, or when the size cannot be measured or read from the database. The Git transports use it as `receive.maxInputSize`, lowered from `GITLY_MAX_PUSH_SIZE` if it is smaller ([Smart HTTP](#smart-http-backendinternalgithttphandlergo), [SSH](#ssh-backendinternalgitsshservergo)). Read requests do not use it.
+
+A repo that is at its size limit, or whose owner is at the quota, gets a limit of 1 byte. Only pushes with no pack data pass. Deletes send no pack, so they work. Git also sends an empty pack for a branch create at an existing commit.
+
+Forks (`checkForkSize`, before the clone) get 413 when:
+
+- The source repo is over `GITLY_MAX_REPO_SIZE`: `repository too large to fork: each repository may be at most <n> bytes`.
+- The fork would take the forking user's repos over `GITLY_REPO_QUOTA`: `repository quota exceeded: each user may own at most <n> bytes of repositories`.
+
+If the source cannot be measured, the fork gets 500 `failed to fork git repository`.
+
+The limits are approximate. The check compares the pack size with the repo's size on disk, and packing or `git gc` can change the disk size by more than the pack. Pushes and forks that run at the same time can overshoot. The next push is checked again.
 
 ### Diff size caps
 
@@ -57,13 +106,15 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 
 - `Compare(baseRepoID, baseRef, headRepoID, headRef)` resolves the base in the base repo and the head in the head repo. A same-repo compare runs in that repo. A cross-fork compare never fetches into the base repo, because a fetch would leave the head repo's objects in the base repo's object store, where its readers could read them by SHA until the next gc. Instead, `tempCompareRepo` creates a temporary bare repo (in the OS temp dir) whose `objects/info/alternates` lists both repos' object dirs. The compare, including the `CheckMergeable` merge-tree run, happens in that repo, and it is deleted afterward, also on error. Nothing is written to either real repo.
 - The compare lists up to 250 commits in `base..head`, then produces `diff -M` output (name-status, numstat, patch) with the caps from [Diff size caps](#diff-size-caps). It uses `base...head` (merge-base diff), and falls back to `base..head` if there is no merge base.
-- `MergePR` still uses `fetchToTempRef` for a cross-fork head that is not in the base repo, because the merge result must be written to the base repo. It fetches the head into `refs/gitly-tmp/<random>` and deletes that ref when done. Every `git fetch` in the engine passes `--no-write-fetch-head`, so a cross-repo fetch leaves no `FETCH_HEAD` in the base repo that would point at the other repo's commit.
+- `PrepareMerge` still uses `fetchToTempRef` for a cross-fork head that is not in the base repo, because the merge result must be written to the base repo. It fetches the head into `refs/gitly-tmp/<random>` and deletes that ref when done. Every `git fetch` in the engine passes `--no-write-fetch-head`, so a cross-repo fetch leaves no `FETCH_HEAD` in the base repo that would point at the other repo's commit.
 - `CheckMergeable` runs `git merge-tree --write-tree --name-only <base> <head>`. Exit 0 means clean. Exit 1 means conflicts, and the file names after the tree line are returned as `conflict_files`. Other failures return an error, and `Compare` reports `mergeable: false` with no conflict files in that case. This needs Git 2.38 or newer.
 - `refs/pull/<n>/head` lives in the **base** repo. `SyncPRHead(baseRepoID, headRepoID, n, headBranch)` runs `git fetch --no-tags --force --no-write-fetch-head <head repo path> +refs/heads/<branch>:refs/pull/<n>/head` and returns the new SHA. It holds the base repo's lock. This is how cross-fork PRs get their head commits into the base repo, and how a PR keeps working after the head branch is deleted.
 
-### Merge strategies (`MergePR`)
+### Merge strategies (`PrepareMerge`, `UpdateBranch`, `DeleteHeadBranch`)
 
-`MergePR` validates the strategy (`merge`, `squash`, `rebase`), then `mergePRLocked` runs under the base repo's lock:
+A merge has three steps, and the base branch moves only in the second one. The API handler (`handleMergePull`) runs the three steps itself, so the branch can move inside the database transaction that marks the PR merged ([store methods that also change Git](database.md#store-methods-that-also-change-git)). `MergePR` runs all three in order for callers that have no database step. The API does not use it.
+
+**`PrepareMerge`** validates the strategy (`merge`, `squash`, `rebase`) and the refs, then builds the commit under the base repo's lock (`prepareMergeLocked`). It moves no branch. It returns the new SHA and the base SHA the commit was built on:
 
 1. Resolve the base branch SHA and the head SHA. If the head ref is not found in the base repo and the PR is cross-fork, fetch it to a temp ref.
 2. Build the commit message: title, plus a blank line and the optional body.
@@ -71,15 +122,20 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
    - `merge`: `git merge-tree --write-tree base head` gives a tree. `git commit-tree <tree> -p base -p head` makes a merge commit. A merge-tree exit 1 returns `ErrConflict`.
    - `squash`: the same tree, but `commit-tree` has only `-p base`, so the result is a single commit.
    - `rebase`: if base is already an ancestor of head, the result is the head SHA (fast-forward). Otherwise it creates a temporary `git worktree` at the head, runs `git rebase <base>`, and takes the new `HEAD`. A failed rebase is aborted and returns `ErrConflict`. The worktree is removed afterward.
-4. `git update-ref refs/heads/<base> <new> <old>` moves the base branch as a compare-and-swap. If another push moved the branch, it fails with `ErrNonFastForward`.
+The new commit objects stay in the object store, unreferenced, until something points at them or `git gc` prunes them.
 
-After the lock is released, if `deleteHeadBranch` is true and a head branch is known, `deleteBranchBestEffort` deletes `refs/heads/<head>` in the head repo. It never deletes the head repo's current default branch, and never deletes the base branch of a same-repo PR. Errors are ignored.
+**`UpdateBranch`** runs `git update-ref refs/heads/<base> <new> <old>` under the repo lock. It is a compare-and-swap: if the branch no longer points at the SHA the commit was built on, it fails with `ErrNonFastForward`. A merge returns that as 409 `ref changed concurrently, please retry`. Nothing has changed, so the client can retry. The handler calls `UpdateBranch` inside `MarkPullRequestMergedThen`, right before the database commit:
+
+- If the Git move fails, the transaction rolls back. The PR stays open, and the branch has not moved.
+- If the commit fails after the move (`ErrCommitFailed`), the handler calls `UpdateBranch` again with the two SHAs swapped, which moves the branch back. If that also fails, the handler logs it. The branch then stays on the merge commit while the PR is open.
+
+**`DeleteHeadBranch`** runs after the commit, only when the merger may delete the head branch. It deletes `refs/heads/<head>` in the head repo and ignores errors. It never deletes the head repo's default branch, or the base branch of a same-repo PR.
 
 The commit author and committer are the merging user (display name or username, and email). If the name or email is empty, `Gitly` and `noreply@gitly.local` are used.
 
 ### Concurrency and locking
 
-- `Engine` keeps a `map[repoID]*sync.Mutex` (guarded by `Engine.mu`). The per-repo lock is taken by `InitBare`, `InitWithReadme`, `DeleteRepo`, `SetDefaultBranch`, `SyncPRHead`, `mergePRLocked`, and `deleteBranchBestEffort`. `CloneBare` takes two locks through `lockTwo`, always in ascending ID order to avoid deadlocks.
+- `Engine` keeps a `map[repoID]*sync.Mutex` (guarded by `Engine.mu`). The per-repo lock is taken by `InitBare`, `InitWithReadme`, `DeleteRepo`, `TrashRepo`, `RestoreRepo`, `SetDefaultBranch`, `SyncPRHead`, `prepareMergeLocked`, `UpdateBranch`, and `deleteBranchBestEffort`. `CloneBare` takes two locks through `lockTwo`, always in ascending ID order to avoid deadlocks.
 - Read operations (browse, compare, archive) take no lock. Git's own ref locking and the compare-and-swap in `update-ref` protect against races with pushes. Pushes over HTTP and SSH also take no engine lock.
 - The locks are in-process only. The code assumes one backend process per data directory.
 - Lock map entries are never removed.
@@ -106,7 +162,7 @@ Wrong methods return 405. Any other `service` value returns 403 `service not all
 
 1. The password as a PAT, with the given username (the token's owner must match the username).
 2. If the password starts with `glp_` and the username is empty, `x-access-token`, `token`, `oauth2`, or `git` (case-insensitive), the PAT without the username check.
-3. The username (username or email) and password as account credentials. Inactive users and users with no password fail. Password auth returns nil scopes, which means full access.
+3. The username (username or email) and password as account credentials. Inactive users and users with no password fail, after one password check against a dummy hash, so the reply takes as long as a wrong password ([Sign-in timing](security.md#sign-in-timing)). Password auth returns nil scopes, which means full access.
 
 **Authorization (`authorize`):**
 
@@ -119,7 +175,7 @@ A nonexistent repo and an unreadable private repo look the same to anonymous cal
 
 **Protocol.** `info/refs` runs git with the request's `Git-Protocol` header as `GIT_PROTOCOL`, but only if it contains just letters, digits, and `= : . - _` (max 128 chars). The POST body can be gzip-encoded (`Content-Encoding: gzip`). The handler streams git's stdout to the response. After a successful `receive-pack` (no copy error and git exited cleanly) it calls `Backend.OnPush`.
 
-**Size limits.** The push size limit comes from `GITLY_MAX_PUSH_SIZE` (default and maximum 1 GiB), passed in with `WithMaxPushSize`.
+**Size limits.** The push size limit comes from `GITLY_MAX_PUSH_SIZE` (default and maximum 1 GiB), passed in with `WithMaxPushSize`. For a user with write access, the handler uses the lower of that and `RepoAccess.PushLimit`, which is set from the repo size limits ([Repository size limits](#repository-size-limits)).
 
 - `receive-pack` runs as `git -c receive.maxInputSize=<limit> receive-pack`. Once the pack passes the limit, git stops reading and rejects the push before any ref is updated. The client sees `remote: fatal: pack exceeds maximum allowed size` and `! [remote rejected] ... (unpacker error)`.
 - The request body is capped too, both as sent and after gzip decoding, so a gzip bomb cannot inflate past the cap. The cap is the push size limit plus 16 MiB (`pushBodySlack`) for `receive-pack`, which leaves room for the ref update commands before the pack. For `upload-pack` it is 64 MiB (`defaultUploadPackLimit`), which holds over a million `have` lines. A `Content-Length` over the cap gets 413 before git starts. A body that passes the cap while streaming is cut off, and git fails on the broken input.
@@ -132,7 +188,7 @@ A nonexistent repo and an unreadable private repo look the same to anonymous cal
 - **Authentication:** public key only. `PublicKeyCallback` computes `ssh.FingerprintSHA256(key)` and calls `Backend.AuthenticateSSHKey`. The store looks up `ssh_keys.fingerprint`, requires an active user, and updates `last_used_at`. On success the user ID is stored in the connection's permissions. There is no password or keyboard-interactive auth.
 - **Timeouts:** 15 seconds for the SSH handshake, 10 seconds for the key lookup. After the handshake, the connection is closed when nothing is read or written for 5 minutes (`defaultIdleTimeout`). Each read or write moves the deadline ahead. Each git command runs under its own context, canceled after 1 hour (`defaultCommandTimeout`) or when the connection ends.
 - **Channels:** only `session` channels. Other types are rejected. One connection may have at most 10 session channels open at once (`defaultMaxSessions`). More are rejected with `too many open sessions`.
-- **Push size:** `receive-pack` runs as `git -c receive.maxInputSize=<limit> receive-pack`, with the limit from `GITLY_MAX_PUSH_SIZE` (`WithMaxPushSize`). A larger push is rejected before any ref is updated, as over HTTP.
+- **Push size:** `receive-pack` runs as `git -c receive.maxInputSize=<limit> receive-pack`, with the limit from `GITLY_MAX_PUSH_SIZE` (`WithMaxPushSize`). A larger push is rejected before any ref is updated, as over HTTP. For a user with write access, the limit is also lowered by `RepoAccess.PushLimit` ([Repository size limits](#repository-size-limits)).
 - **Session requests:**
   - `env`: only `GIT_PROTOCOL` with a safe value is accepted. Others are refused.
   - `pty-req`: refused.
@@ -148,10 +204,13 @@ A nonexistent repo and an unreadable private repo look the same to anonymous cal
 
 `api.TransportAdapter` (`transport_adapter.go`) is built once in `NewServer`. `HTTPBackend()` and `SSHBackend()` return thin wrappers around it. Their `OnPush` methods call `TransportAdapter.OnPush(ctx, repoID, pusherID)`. Both transports pass the authenticated user who pushed. The `ctx` argument is ignored. `OnPush` creates its own context with a 30 second timeout, so a client disconnect does not cancel the sync.
 
-`OnPush` does, in order. All errors are ignored (best effort):
+`OnPush` does, in order. Each step is best effort. A failure is logged as `post-push: repo <id>: ...` (with `PR <id>` for a PR step), and the next step still runs:
 
 1. `TouchRepoUpdatedAt`.
-2. If `refs/heads/<default_branch>` does not exist (for example, the first push used a different branch name), takes the newest branch from `ListBranches`, sets `HEAD` to it with `SetDefaultBranch`, and saves it with `UpdateRepo`.
-3. For every open PR whose **head repo** is the pushed repo (`ListOpenPRsForHeadRepo`), skips the PR when it is cross-fork and its author is inactive or can no longer read the head repo (`prHeadAccessible`). Otherwise it runs `SyncPRHead` into the PR's base repo, resolves the base branch SHA, and saves both with `UpdatePRSHAs`. When the PR's head commit changed, it emails the PR's watchers and participants that the pusher pushed ([issues-and-pulls.md](issues-and-pulls.md#email-notifications)).
+2. Measures the repo and saves its size to `repositories.disk_size` ([Repository size limits](#repository-size-limits)).
+3. If `refs/heads/<default_branch>` does not exist (for example, the first push used a different branch name), takes the newest branch from `ListBranches`, sets `HEAD` to it with `SetDefaultBranch`, and saves it with `UpdateRepo`. If the save fails, `HEAD` is set back to the old default branch.
+4. For every open PR whose **head repo** is the pushed repo (`ListOpenPRsForHeadRepo`), skips the PR when it is cross-fork and its author is inactive or can no longer read the head repo (`prHeadAccessible`). Otherwise it runs `SyncPRHead` into the PR's base repo, resolves the base branch SHA, and saves both with `UpdatePRSHAs`. When the PR's head commit changed, it emails the PR's watchers and participants that the pusher pushed ([issues-and-pulls.md](issues-and-pulls.md#email-notifications)).
+
+Three cases are not logged. A PR skipped by the access check (including when the author or access lookup fails). A PR whose head branch was deleted. A base branch that cannot be resolved, where the stored base SHA is kept.
 
 `handleMergePull` also calls `OnPush` after a successful merge, with the merger as the pusher, because the base branch moved.

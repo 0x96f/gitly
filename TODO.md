@@ -12,4 +12,5 @@ Required approvals work, but these edges are known and not handled yet. See [doc
 
 ## Backlog
 
+- **Mark PRs merged by a plain push.** When someone merges a PR's head into its base branch outside Gitly and pushes, the PR stays open. `OnPush` could mark an open PR as merged when its head commit becomes reachable from the base branch. Squash merges cannot be detected this way.
 - **Migrate repositories from GitHub.** Import a repository from GitHub, including pull requests and issues if possible (optional, checkboxes to import them).

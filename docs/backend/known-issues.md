@@ -4,14 +4,7 @@ These are facts about the current code that are easy to trip over. "Open issues"
 
 ## Open issues
 
-- **Login timing shows which accounts exist.** `handleAuthLogin` runs Argon2id only when the account exists, is active, and has a password. An unknown login answers faster, so timing reveals whether an email or username has an account. Git HTTP Basic auth has the same pattern. Forgot password has a smaller difference: a real account also writes a token row. Its reply body is identical.
 - **Queued email can be lost.** Notifications wait in an in-memory queue (256 messages). A crash or a full queue drops them, and a failed send is retried only once. Forgot-password email uses the same queue, so a burst of notifications (for example many @mentions) can drop reset emails for other users. Invite and admin reset emails are sent before the response, so the admin sees a failure.
-- **Merge is not atomic across Git and the database.** If the Git merge succeeds and `MarkPullRequestMerged` then fails, the branch has moved but the PR is still open.
-- **Repo update is not atomic with `HEAD`.** `handleUpdateRepo` saves the new default branch in the database first, then updates `HEAD`. If the Git step fails, the response is 500 but the database already changed.
-- **`OnPush` ignores errors.** Failures while touching `updated_at`, adopting a default branch, or syncing PR heads are dropped without a log line.
-- **Expired sessions and used or expired invite tokens are never deleted.** Lookups ignore them, but they stay in the tables. No cleanup job exists.
-- **Repo delete order.** The store row is deleted first, then the bare repo. A failure to remove the directory is ignored and leaves an orphan `<id>.git`. IDs are never reused (`AUTOINCREMENT`), so orphans do not collide with new repos.
-- **Repos can outgrow the push limit.** `GITLY_MAX_PUSH_SIZE` caps one push, not a repo's total size. Many pushes can still fill the data disk.
 - **Edits can repeat a mention email.** Gitly does not store who was mentioned. An edit compares the old and new text, so removing a mention and adding it back in two edits emails that user again each time ([issues-and-pulls.md](issues-and-pulls.md#email-notifications)).
 
 ## By design
@@ -26,3 +19,6 @@ These are facts about the current code that are easy to trip over. "Open issues"
 - **Merging never waits for checks.** Gitly has no CI integration. Required approvals are off by default. When they are off, any writer can merge any open PR that has no conflicts. When they are on, only the repo owner can bypass them ([issues-and-pulls.md](issues-and-pulls.md#required-approvals)).
 - **Link scanners that run scripts can spend a setup link.** The setup page claims its link from the browser, so plain link scanners do not spend it, but a scanner that runs page scripts would. The admin can send a new link.
 - **Archives and raw blobs stream after sending 200.** An error partway through shows up as a truncated body, not an error status.
+- **Size limits are checked per push and are approximate.** Gitly compares the pack size with the repo's measured size before each push. Disk growth can differ from the pack size. Two pushes or forks that run at the same time can both pass and overshoot together. The next push is checked again ([git.md](git.md#repository-size-limits)).
+- **A full repo accepts only pushes that delete refs.** When a repo is at its size limit, or its owner is at the repo quota, each push may send at most 1 byte of pack. Deletes send no pack, so they still work. Git also sends an empty pack for a branch create at an existing commit, so that works too.
+- **Forgot-password jobs are dropped above 8 at once.** The reply is the same either way, so no email is sent and the user sees no error. A dropped request does not start the 5-minute reset cooldown, so the user can ask again ([security.md](security.md#sign-in-timing)).

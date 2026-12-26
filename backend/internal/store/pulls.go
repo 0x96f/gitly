@@ -814,6 +814,25 @@ func (s *Store) MarkPullRequestMerged(
 	mergeSHA, strategy string,
 	bypassedByID *int64,
 ) (*PullRequest, error) {
+	return s.MarkPullRequestMergedThen(ctx, prID, mergedByID, mergeSHA, strategy, bypassedByID, nil)
+}
+
+// MarkPullRequestMergedThen transitions an open PR to 'merged' like
+// MarkPullRequestMerged, and runs apply inside the same transaction right
+// before the commit. apply is where the caller moves the base branch in Git.
+// apply runs only after the update succeeded, so a missing PR (ErrNotFound) or
+// a PR that is not open (ErrConflict) never reaches Git. If apply fails, the
+// transaction rolls back and the returned error wraps apply's error. If the
+// commit fails after apply succeeded, the error wraps ErrCommitFailed and the
+// caller must undo what apply did. apply must not call the Store: the
+// transaction holds the only database connection.
+func (s *Store) MarkPullRequestMergedThen(
+	ctx context.Context,
+	prID, mergedByID int64,
+	mergeSHA, strategy string,
+	bypassedByID *int64,
+	apply func() error,
+) (*PullRequest, error) {
 	strategy = strings.TrimSpace(strings.ToLower(strategy))
 	mergeSHA = strings.TrimSpace(mergeSHA)
 	if mergeSHA == "" {
@@ -823,8 +842,14 @@ func (s *Store) MarkPullRequestMerged(
 		return nil, fmt.Errorf("%w: merge strategy must be 'merge', 'squash', or 'rebase'", ErrInvalidInput)
 	}
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin mark pull request merged: %w", err)
+	}
+	defer tx.Rollback()
+
 	now := nowUTC()
-	res, err := s.db.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		UPDATE pull_requests
 		SET state = 'merged',
 		    merge_commit_sha = ?,
@@ -848,7 +873,7 @@ func (s *Store) MarkPullRequestMerged(
 	}
 	if affected == 0 {
 		var exists int
-		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pull_requests WHERE id = ?)`, prID).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pull_requests WHERE id = ?)`, prID).Scan(&exists); err != nil {
 			return nil, fmt.Errorf("check pr exists: %w", err)
 		}
 		if exists == 0 {
@@ -856,7 +881,34 @@ func (s *Store) MarkPullRequestMerged(
 		}
 		return nil, fmt.Errorf("%w: pull request is not open", ErrConflict)
 	}
+
+	if err := commitAfterApply(tx, apply); err != nil {
+		return nil, err
+	}
 	return s.getPullRequestByID(ctx, prID)
+}
+
+// ErrCommitFailed means a transaction's commit failed after its apply hook
+// succeeded. The database change did not happen, so the caller must undo the
+// work apply did.
+var ErrCommitFailed = errors.New("commit failed after apply")
+
+// commitAfterApply runs apply (when not nil) and then commits tx. If apply
+// fails, tx is left for the caller's deferred Rollback and the error wraps
+// apply's error. If the commit fails, the error wraps ErrCommitFailed.
+func commitAfterApply(tx *sql.Tx, apply func() error) error {
+	if apply != nil {
+		if err := apply(); err != nil {
+			return fmt.Errorf("apply: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		if apply == nil {
+			return fmt.Errorf("commit: %w", err)
+		}
+		return fmt.Errorf("%w: %v", ErrCommitFailed, err)
+	}
+	return nil
 }
 
 // SetPRLabels replaces all labels on prID after verifying all labelIDs belong to repoID.

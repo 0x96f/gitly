@@ -80,6 +80,9 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil || !user.IsActive || user.PasswordHash == "" {
+		// Run Argon2id anyway, so this reply takes as long as a wrong
+		// password. The slot is kept, as for a wrong password.
+		s.passwords.verifyNoAccount(req.Password)
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
@@ -245,7 +248,11 @@ func (s *Server) handleAuthForgotPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.queuePasswordReset(r.Context(), login)
+	// The lookup and token write run after the reply, so the reply takes
+	// as long for unknown accounts as for real ones.
+	s.runInBackground(r, "forgot password", func(ctx context.Context) {
+		s.queuePasswordReset(ctx, login)
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"message": "If an account matches, we sent it an email with a link to reset the password.",
@@ -253,8 +260,8 @@ func (s *Server) handleAuthForgotPassword(w http.ResponseWriter, r *http.Request
 }
 
 // queuePasswordReset creates a reset link for login and queues the email.
-// Errors are logged, never returned, so the caller's reply does not depend on
-// whether the account exists.
+// It runs as a background job after the reply is sent. Errors are logged,
+// never returned.
 func (s *Server) queuePasswordReset(ctx context.Context, login string) {
 	if !s.mailer.Enabled() {
 		return
@@ -275,8 +282,8 @@ func (s *Server) queuePasswordReset(ctx context.Context, login string) {
 		log.Printf("forgot password: create reset token for user %d: %v", user.ID, err)
 		return
 	}
-	// Queue instead of sending inline, so the reply takes about as long for
-	// unknown accounts as for real ones.
+	// Queue instead of sending inline, so this job does not wait on the
+	// mail provider.
 	s.mailer.Enqueue(s.authLinkEmail(user, store.AuthTokenReset, plaintext, resetDuration, false))
 }
 

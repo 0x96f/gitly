@@ -275,6 +275,10 @@ func checkSecretKey(cfg config.Config) error {
 	return nil
 }
 
+// maintenanceInterval is how often the server deletes expired sign-in
+// records and leftover repository trash.
+const maintenanceInterval = time.Hour
+
 func cmdServe() error {
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
@@ -331,6 +335,11 @@ func cmdServe() error {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	// Maintenance deletes expired sign-in records and leftover repository
+	// trash now and every hour, and records repository sizes once at
+	// startup. It runs in the background, so startup does not wait for it.
+	maintenance := apiServer.StartMaintenance(context.Background(), maintenanceInterval)
+
 	errCh := make(chan error, 2)
 
 	go func() {
@@ -359,6 +368,8 @@ func cmdServe() error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)
+		_ = apiServer.WaitBackground(shutdownCtx)
+		_ = maintenance.Stop(shutdownCtx)
 		_ = mailer.Close(shutdownCtx)
 		return err
 	}
@@ -371,6 +382,14 @@ func cmdServe() error {
 	}
 	if err := sshServer.Close(); err != nil {
 		log.Printf("ssh shutdown error: %v", err)
+	}
+	// No new requests arrive now. Let jobs that requests started, such as
+	// forgot-password lookups, finish before email stops.
+	if err := apiServer.WaitBackground(shutdownCtx); err != nil {
+		log.Printf("background jobs shutdown: %v", err)
+	}
+	if err := maintenance.Stop(shutdownCtx); err != nil {
+		log.Printf("maintenance shutdown: %v", err)
 	}
 	// Send what is still queued, within the shutdown deadline.
 	if err := mailer.Close(shutdownCtx); err != nil {

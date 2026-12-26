@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -19,6 +21,12 @@ type TransportAdapter struct {
 	git       *git.Engine
 	notifier  *notifier
 	passwords *passwordLimits
+
+	// maxRepoSize caps the size of one repository and repoQuota the total
+	// size of all repositories one user owns, in bytes. 0 turns a limit
+	// off. NewServer sets them from the config.
+	maxRepoSize int64
+	repoQuota   int64
 }
 
 // NewTransportAdapter constructs a TransportAdapter.
@@ -49,24 +57,22 @@ func (t *TransportAdapter) OnPush(_ context.Context, repoID, pusherID int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	_ = t.store.TouchRepoUpdatedAt(ctx, repoID)
-
-	// If the repo's default branch ref does not exist yet (e.g., first push used a different branch),
-	// adopt the pushed branch as default_branch.
-	if repo, err := t.store.GetRepoByID(ctx, repoID, nil); err == nil && repo != nil {
-		if _, err := t.git.ResolveRef(ctx, repoID, "refs/heads/"+repo.DefaultBranch); err != nil {
-			if branches, bErr := t.git.ListBranches(ctx, repoID); bErr == nil && len(branches) > 0 {
-				newDefault := branches[0].Name
-				if err := t.git.SetDefaultBranch(ctx, repoID, newDefault); err == nil {
-					_, _ = t.store.UpdateRepo(ctx, repoID, nil, nil, nil, nil, &newDefault, store.ApprovalSettingsUpdate{})
-				}
-			}
-		}
+	if err := t.store.TouchRepoUpdatedAt(ctx, repoID); err != nil {
+		log.Printf("post-push: repo %d: touch updated_at: %v", repoID, err)
 	}
+
+	// Record the new size, which later pushes and forks check against
+	// the size limits.
+	if err := t.recordRepoSize(ctx, repoID); err != nil {
+		log.Printf("post-push: repo %d: %v", repoID, err)
+	}
+
+	t.adoptPushedDefaultBranch(ctx, repoID)
 
 	// Sync all open PRs whose head branch lives in this repository.
 	openPRs, err := t.store.ListOpenPRsForHeadRepo(ctx, repoID)
 	if err != nil {
+		log.Printf("post-push: repo %d: list open PRs: %v", repoID, err)
 		return
 	}
 	for _, pr := range openPRs {
@@ -76,17 +82,66 @@ func (t *TransportAdapter) OnPush(_ context.Context, repoID, pusherID int64) {
 			continue
 		}
 		newHeadSHA, err := t.git.SyncPRHead(ctx, pr.RepoID, pr.HeadRepoID, pr.Number, pr.HeadBranch)
-		if err != nil || newHeadSHA == "" {
+		if err != nil {
+			// A deleted head branch is expected and not logged. The
+			// fetch error does not say why it failed, so check the
+			// branch only on this error path.
+			if _, rErr := t.git.ResolveRef(ctx, pr.HeadRepoID, "refs/heads/"+pr.HeadBranch); rErr != nil {
+				continue
+			}
+			log.Printf("post-push: repo %d: PR %d: sync head: %v", repoID, pr.ID, err)
+			continue
+		}
+		if newHeadSHA == "" {
 			continue
 		}
 		baseSHA := pr.BaseSHA
 		if resolvedBase, err := t.git.ResolveRef(ctx, pr.RepoID, "refs/heads/"+pr.BaseBranch); err == nil && resolvedBase != "" {
 			baseSHA = resolvedBase
 		}
-		_ = t.store.UpdatePRSHAs(ctx, pr.ID, baseSHA, newHeadSHA)
+		if err := t.store.UpdatePRSHAs(ctx, pr.ID, baseSHA, newHeadSHA); err != nil {
+			log.Printf("post-push: repo %d: PR %d: update SHAs: %v", repoID, pr.ID, err)
+		}
 		if newHeadSHA != pr.HeadSHA && t.notifier != nil {
 			pr.HeadSHA = newHeadSHA
 			t.notifier.prPushed(ctx, pr, pusherID)
+		}
+	}
+}
+
+// adoptPushedDefaultBranch makes the first pushed branch the default branch
+// when the configured default branch does not exist yet, for example when the
+// first push used a different branch name. Git HEAD and the database must
+// agree, so if the database update fails, HEAD is pointed back.
+func (t *TransportAdapter) adoptPushedDefaultBranch(ctx context.Context, repoID int64) {
+	repo, err := t.store.GetRepoByID(ctx, repoID, nil)
+	if err != nil {
+		log.Printf("post-push: repo %d: load repo: %v", repoID, err)
+		return
+	}
+	if repo == nil {
+		return
+	}
+	if _, err := t.git.ResolveRef(ctx, repoID, "refs/heads/"+repo.DefaultBranch); err == nil {
+		return
+	}
+	branches, err := t.git.ListBranches(ctx, repoID)
+	if err != nil {
+		log.Printf("post-push: repo %d: list branches: %v", repoID, err)
+		return
+	}
+	if len(branches) == 0 {
+		return
+	}
+	newDefault := branches[0].Name
+	if err := t.git.SetDefaultBranch(ctx, repoID, newDefault); err != nil {
+		log.Printf("post-push: repo %d: set default branch %q: %v", repoID, newDefault, err)
+		return
+	}
+	if _, err := t.store.UpdateRepo(ctx, repoID, nil, nil, nil, nil, &newDefault, store.ApprovalSettingsUpdate{}); err != nil {
+		log.Printf("post-push: repo %d: save default branch %q: %v", repoID, newDefault, err)
+		if rErr := t.git.SetDefaultBranch(ctx, repoID, repo.DefaultBranch); rErr != nil {
+			log.Printf("post-push: repo %d: restore default branch %q: %v", repoID, repo.DefaultBranch, rErr)
 		}
 	}
 }
@@ -107,6 +162,69 @@ func (t *TransportAdapter) prHeadAccessible(ctx context.Context, pr *store.PullR
 	authorID := pr.AuthorID
 	canRead, err := t.store.CanReadRepo(ctx, pr.HeadRepoID, &authorID)
 	return err == nil && canRead
+}
+
+// recordRepoSize measures a repository on disk and saves the size in the
+// database, where the size limits read it.
+func (t *TransportAdapter) recordRepoSize(ctx context.Context, repoID int64) error {
+	size, err := t.git.RepoSize(ctx, repoID)
+	if err != nil {
+		return fmt.Errorf("measure size: %w", err)
+	}
+	if err := t.store.SetRepoDiskSize(ctx, repoID, size); err != nil {
+		return fmt.Errorf("save size: %w", err)
+	}
+	return nil
+}
+
+// currentRepoSize returns the size of a repository on disk, in bytes. It
+// measures the repository and falls back to the size recorded in the
+// database when measuring fails.
+func (t *TransportAdapter) currentRepoSize(ctx context.Context, repoID int64) (int64, error) {
+	size, err := t.git.RepoSize(ctx, repoID)
+	if err == nil {
+		return size, nil
+	}
+	log.Printf("repo size: repo %d: measure: %v; using recorded size", repoID, err)
+	size, err = t.store.RepoDiskSize(ctx, repoID)
+	if err != nil {
+		return 0, fmt.Errorf("recorded size: %w", err)
+	}
+	return size, nil
+}
+
+// pushLimit returns the largest pack, in bytes, a push to repo may send
+// under the size limits: the room left below maxRepoSize, and below
+// repoQuota for everything the repo's owner owns. Pushes by collaborators
+// count against the owner. The result is at least 1, so a push that only
+// deletes refs still works when the repo is already over a limit. It
+// returns 0, meaning only the transport's own limit applies, when no size
+// limit is on or the repo size cannot be found.
+func (t *TransportAdapter) pushLimit(ctx context.Context, repo *store.Repo) int64 {
+	if t.maxRepoSize <= 0 && t.repoQuota <= 0 {
+		return 0
+	}
+	cur, err := t.currentRepoSize(ctx, repo.ID)
+	if err != nil {
+		log.Printf("push limit: repo %d: %v; size limits not applied", repo.ID, err)
+		return 0
+	}
+	room := int64(-1) // -1 means no limit applies yet.
+	if t.maxRepoSize > 0 {
+		room = t.maxRepoSize - cur
+	}
+	if t.repoQuota > 0 {
+		others, err := t.store.OwnerRepoDiskUsage(ctx, repo.OwnerID, repo.ID)
+		if err != nil {
+			log.Printf("push limit: repo %d: owner usage: %v; quota not applied", repo.ID, err)
+		} else if q := t.repoQuota - others - cur; room == -1 || q < room {
+			room = q
+		}
+	}
+	if room == -1 {
+		return 0
+	}
+	return max(room, 1)
 }
 
 type httpTransportBackend struct {
@@ -162,6 +280,9 @@ func (h *httpTransportBackend) AuthenticateBasic(ctx context.Context, username, 
 		return nil, githttp.ErrTooManyAttempts
 	}
 	if user == nil || !user.IsActive || user.PasswordHash == "" {
+		// Run Argon2id anyway, so this reply takes as long as a wrong
+		// password. Both slots are kept, as for a wrong password.
+		limits.verifyNoAccount(secret)
 		return nil, errors.New("invalid credentials")
 	}
 	if !limits.verify(secret, user.PasswordHash) {
@@ -208,12 +329,16 @@ func (h *httpTransportBackend) ResolveRepoAccess(ctx context.Context, owner, rep
 			return nil, err
 		}
 	}
-	return &githttp.RepoAccess{
+	access := &githttp.RepoAccess{
 		RepoID:    repo.ID,
 		IsPrivate: repo.IsPrivate,
 		CanRead:   canRead,
 		CanWrite:  canWrite,
-	}, nil
+	}
+	if canWrite {
+		access.PushLimit = h.t.pushLimit(ctx, repo)
+	}
+	return access, nil
 }
 
 func (h *httpTransportBackend) OnPush(ctx context.Context, repoID, pusherID int64) {
@@ -256,12 +381,16 @@ func (s *sshTransportBackend) ResolveRepoAccess(ctx context.Context, owner, repo
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	return &gitssh.RepoAccess{
+	access := &gitssh.RepoAccess{
 		RepoID:    repo.ID,
 		IsPrivate: repo.IsPrivate,
 		CanRead:   canRead,
 		CanWrite:  canWrite,
-	}, nil
+	}
+	if canWrite {
+		access.PushLimit = s.t.pushLimit(ctx, repo)
+	}
+	return access, nil
 }
 
 func (s *sshTransportBackend) OnPush(ctx context.Context, repoID, pusherID int64) {

@@ -26,6 +26,7 @@ type testRepo struct {
 	isPrivate bool
 	readers   map[int64]bool
 	writers   map[int64]bool
+	pushLimit int64 // returned as RepoAccess.PushLimit
 }
 
 type fakeCredential struct {
@@ -93,6 +94,7 @@ func (m *mockBackend) ResolveRepoAccess(_ context.Context, owner, repo string, u
 		IsPrivate: r.isPrivate,
 		CanRead:   !r.isPrivate,
 		CanWrite:  false,
+		PushLimit: r.pushLimit,
 	}
 	if user != nil {
 		if r.readers[user.UserID] || r.writers[user.UserID] {

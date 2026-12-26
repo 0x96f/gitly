@@ -2,11 +2,15 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gitly/internal/auth"
@@ -229,6 +233,39 @@ type passwordLimits struct {
 	// verify checks a password against a stored hash. Tests wrap it to
 	// count calls.
 	verify func(password, hash string) bool
+
+	// dummy is an Argon2id hash of a random secret, made on first use by
+	// dummyHash. Sign-ins for a login with no usable password check
+	// against it, so they take as long as a wrong password.
+	dummyOnce sync.Once
+	dummy     string
+}
+
+// dummyHash returns a hash with the same Argon2id cost as real password
+// hashes. It is made once, the first time a login has no usable password,
+// because hashing at construction would slow every server start.
+func (p *passwordLimits) dummyHash() string {
+	p.dummyOnce.Do(func() {
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			log.Printf("password check: make dummy hash: %v", err)
+			return
+		}
+		hash, err := auth.HashPassword(hex.EncodeToString(secret))
+		if err != nil {
+			log.Printf("password check: make dummy hash: %v", err)
+			return
+		}
+		p.dummy = hash
+	})
+	return p.dummy
+}
+
+// verifyNoAccount runs one password check that always fails. Callers use it
+// when the login matches no active user with a password, so the reply takes
+// as long as for a wrong password and does not reveal which accounts exist.
+func (p *passwordLimits) verifyNoAccount(password string) {
+	p.verify(password, p.dummyHash())
 }
 
 func newPasswordLimits() *passwordLimits {

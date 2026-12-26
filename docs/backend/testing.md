@@ -32,6 +32,18 @@ cd backend && go test ./internal/git
 | `internal/api/api_test.go` | Full HTTP flows through `httptest`: auth, admin, CSRF, and invite flow; private repo isolation, collaborators, and attachments; issues, stars, forks, cross-fork PRs; merge and rebase strategies and SSH keys; pinned repos on the profile; profile README |
 | `internal/api/notify_test.go` | Every issue and PR email event and its recipients, edits that must not send email, unwatching, private repo access for watching and email, admin create with email off, and the forgot password flow (identical replies, cooldown, newest link wins, session sign-out, expired links, inactive users) |
 | `internal/api/security_test.go` | Path traversal, symlinks, and flag injection in Git endpoints and SSH exec. Private repo non-disclosure for guests, other users, and non-collaborator admins. CSRF variants. Invite single-use and expiry. Disabled-user lockout across session, PAT, Basic auth, and SSH. Read-only PAT rejection on all mutating routes. Upload and download hardening. File modes and default bind addresses. |
+| `internal/api/atomic_test.go` | Merge and default-branch changes leave the database or Git unchanged when the other side fails. Repo delete moves files aside and restores them when the database delete fails |
+| `internal/api/onpush_errors_test.go` | `OnPush` logs store and Git errors, and sets `HEAD` back when saving an adopted default branch fails |
+| `internal/api/maintenance_test.go` | The cleanup job (expired sessions and links, trash sweep), the size backfill, and the maintenance loop running at start and stopping on `Stop` |
+| `internal/api/repo_limits_test.go` | Per-repo and per-owner push limits, collaborator pushes counting against the owner, delete-only pushes on a full repo, fork 413 responses, and the push limit that `ResolveRepoAccess` returns |
+| `internal/api/login_timing_test.go` | A login with no usable account runs one password check, over REST and Git HTTP Basic |
+| `internal/api/forgot_background_test.go` | Forgot password replies before its lookup runs, sends one email after it runs, and drops jobs past the cap |
+| `internal/store/cleanup_test.go` | `DeleteExpiredAuthRecords`: which sessions, links, and challenges are deleted and which are kept |
+| `internal/store/apply_test.go` | `...Then` methods run `apply` inside the transaction, and roll back when `apply` fails |
+| `internal/store/repo_size_test.go` | Saving and reading `disk_size`, listing repo IDs for the size backfill, and `RepoExists` |
+| `internal/git/size_test.go` | `RepoSize` on a real repo and the `git count-objects -v` parser |
+| `internal/git/trash_test.go` | `TrashRepo`, `RestoreRepo`, `PurgeTrash`, and `SweepTrash` on real directories, and hostile trash paths |
+| `internal/githttp/push_limit_test.go`, `internal/gitssh/push_limit_test.go` | The push limit as `receive.maxInputSize` over each transport, and the body cap on Git HTTP |
 
 **Shared helpers.** Test helpers are local to each package (there is no shared test package). In `internal/api` (package `api_test`):
 
@@ -40,6 +52,8 @@ cd backend && go test ./internal/git
 - `env.createAdmin(username, email, password)` creates an admin directly through the store.
 - `env.newClient()` returns an `apiClient` with a cookie jar. `client.do(method, path, body, headers)` sends JSON and adds `X-Gitly-CSRF: 1` on mutating methods (pass a header with an empty value to remove it). `client.login(id, pw)` signs in. Set `client.bearer` for PAT calls.
 - `runGitCmd(t, dir, args...)` runs git with a clean environment and fixed author.
+- `api.WithBackgroundHook(hook)` is an `api.Option`, defined in `background_export_test.go` (package `api`, so only tests see it). Every background job calls `hook` before it starts, so a test can hold jobs back until it closes a channel. `gatedEnv` in `forgot_background_test.go` does this.
+- `atomic_test.go` and `onpush_errors_test.go` open a second handle with `db.Open(env.cfg.DBPath())` and create a trigger that aborts one write (`RAISE(ABORT, ...)`). A store write then fails while the Git side of the same request runs normally. Use this to make a store step fail partway through a handler.
 - In `security_test.go`: `createUserViaAdmin` (creates the user, then sets the password through the invite email), `generateSSHKeyPair`, `startTestSSHServer`, `validPNGBytes`, `uploadRawFile`.
 
 In `internal/store` tests, `newTestStore(t)` opens `:memory:` through `db.Open`, and `mustCreateUser` inserts a user with a dummy hash.

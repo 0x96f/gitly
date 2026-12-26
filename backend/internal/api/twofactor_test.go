@@ -660,6 +660,8 @@ func forgotAndSetup(t *testing.T, env *testEnv, login, addr, newPassword, displa
 	t.Helper()
 	resp, data := env.newClient().do(http.MethodPost, "/api/v1/auth/forgot-password", map[string]string{"login": login}, nil)
 	expectCode(t, "forgot password", resp, data, http.StatusOK)
+	// The reset link is made by a background job after the reply.
+	waitBackground(t, env)
 	env.mailer.Wait()
 	c := env.newClient()
 	ticket := c.claimLink(env.linkToken(addr))

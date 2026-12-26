@@ -86,6 +86,8 @@ This section covers the Docker Compose setup. What is stored where:
 
 Keep the database backup and the repos backup close in time. Repos are named by numeric repo ID, so a restored database must match the repos on disk.
 
+A backup taken during a repo delete can include `<id>.git.deleting-<hex>` directories under `repos/`. These are repos moved aside by a delete, not live repos. The backend removes them, or restores them if their repo row still exists, at startup and every hour ([git.md](git.md#repository-delete-and-trash)). Do not copy one over a live `<id>.git` directory.
+
 **Restore the database.** Stop the backend, remove the `gitly-db` volume, and start the stack again:
 
 ```bash
@@ -134,6 +136,7 @@ The variable names, defaults, and meanings are in the [root README](../../README
   - `GITLY_TRUSTED_PROXIES` that is not a comma-separated list of IPs or CIDRs, or `none`.
   - `GITLY_ATTACHMENT_QUOTA` that is not a byte count or a number with `KiB`, `MiB`, or `GiB`. `0` is allowed and means no limit.
   - `GITLY_MAX_PUSH_SIZE` that is not a valid size, is `0`, or is above `1GiB`.
+  - `GITLY_MAX_REPO_SIZE` and `GITLY_REPO_QUOTA` that are not a byte count or a number with `KiB`, `MiB`, or `GiB`. `0` is allowed and means no limit.
 - `GITLY_SSH_HOST` and `GITLY_SSH_PORT` only change the clone URLs shown to users. The SSH listener uses `GITLY_SSH_ADDR`. Keep them consistent yourself.
 - The admin password is not trimmed. The admin username and email are.
 - When `GITLY_DB_PATH` is set, `<data>/gitly.db` exists, and no file exists at `GITLY_DB_PATH`, `serve` exits with an error (`Config.CheckLegacyDB`). This stops an upgraded install from starting on a new, empty database.

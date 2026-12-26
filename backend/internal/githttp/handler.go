@@ -29,6 +29,10 @@ type RepoAccess struct {
 	IsPrivate bool
 	CanRead   bool
 	CanWrite  bool
+	// PushLimit is the largest pack, in bytes, this push may send to this
+	// repo. 0 means only the handler's own limit applies. The backend uses
+	// it to enforce per-repo and per-user size limits.
+	PushLimit int64
 }
 
 // AuthUser represents an authenticated Git HTTP user.
@@ -115,16 +119,29 @@ func WithMaxPushSize(n int64) Option {
 	}
 }
 
-// receivePackBodyLimit is the cap on a push request body: the push size
-// limit plus room for the ref update commands.
-func (h *Handler) receivePackBodyLimit() int64 {
-	return h.maxPushSize + pushBodySlack
+// pushLimit returns the largest pack, in bytes, a push to the repo in access
+// may send: the handler's own limit, lowered to access.PushLimit when that
+// is set and smaller. It is never below 1, because git treats
+// receive.maxInputSize=0 as no limit.
+func (h *Handler) pushLimit(access *RepoAccess) int64 {
+	limit := h.maxPushSize
+	if access != nil && access.PushLimit > 0 && access.PushLimit < limit {
+		limit = access.PushLimit
+	}
+	return max(limit, 1)
 }
 
-// bodyLimit returns the request body cap for service.
-func (h *Handler) bodyLimit(service string) int64 {
+// receivePackBodyLimit is the cap on a push request body: the push size
+// limit plus room for the ref update commands.
+func receivePackBodyLimit(pushLimit int64) int64 {
+	return pushLimit + pushBodySlack
+}
+
+// bodyLimit returns the request body cap for service. pushLimit is the
+// pack size limit for a push.
+func (h *Handler) bodyLimit(service string, pushLimit int64) int64 {
 	if service == serviceReceivePack {
-		return h.receivePackBodyLimit()
+		return receivePackBodyLimit(pushLimit)
 	}
 	return h.uploadPackLimit
 }
@@ -219,7 +236,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if user != nil {
 			pusherID = user.UserID
 		}
-		h.serveRPC(w, r, service, repoPath, access.RepoID, pusherID)
+		// access comes from this request, so a receive-pack POST uses the
+		// PushLimit the backend worked out for this push.
+		h.serveRPC(w, r, service, repoPath, access.RepoID, pusherID, h.pushLimit(access))
 	default:
 		http.Error(w, "not found", http.StatusNotFound)
 	}
@@ -381,10 +400,12 @@ func (h *Handler) serveInfoRefs(w http.ResponseWriter, r *http.Request, service,
 	_, _ = w.Write(stdout.Bytes())
 }
 
-func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repoPath string, repoID, pusherID int64) {
+// serveRPC runs upload-pack or receive-pack for one POST. pushLimit is the
+// largest pack a push may send; it is at least 1.
+func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repoPath string, repoID, pusherID, pushLimit int64) {
 	// Cap the body both as sent and after gzip decoding. The first cap
 	// stops a client that streams endless bytes, the second a gzip bomb.
-	limit := h.bodyLimit(service)
+	limit := h.bodyLimit(service, pushLimit)
 	if r.ContentLength > limit {
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
@@ -405,7 +426,7 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repo
 	if service == serviceReceivePack {
 		// git stops reading and rejects the push once the pack passes
 		// the limit, before any ref is updated.
-		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", h.maxPushSize)}, args...)
+		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", pushLimit)}, args...)
 	}
 	cmd := exec.CommandContext(r.Context(), "git", args...)
 	cmd.Env = gitEnv(r.Header.Get("Git-Protocol"))

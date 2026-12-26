@@ -55,6 +55,10 @@ type RepoAccess struct {
 	IsPrivate bool
 	CanRead   bool
 	CanWrite  bool
+	// PushLimit is the largest pack, in bytes, this push may send to this
+	// repo. 0 means only the server's own limit applies. The backend uses
+	// it to enforce per-repo and per-user size limits.
+	PushLimit int64
 }
 
 // Backend decouples the Git SSH server from storage internals.
@@ -105,6 +109,18 @@ func WithMaxPushSize(n int64) Option {
 			s.maxPushSize = n
 		}
 	}
+}
+
+// pushLimit returns the largest pack, in bytes, a push to the repo in access
+// may send: the server's own limit, lowered to access.PushLimit when that is
+// set and smaller. It is never below 1, because git treats
+// receive.maxInputSize=0 as no limit.
+func (s *Server) pushLimit(access *RepoAccess) int64 {
+	limit := s.maxPushSize
+	if access != nil && access.PushLimit > 0 && access.PushLimit < limit {
+		limit = access.PushLimit
+	}
+	return max(limit, 1)
 }
 
 // LoadOrGenerateHostKey loads an SSH host private key from path, or generates a new
@@ -534,7 +550,7 @@ func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd stri
 	if cmdName == cmdReceivePack {
 		// git stops reading and rejects the push once the pack passes the
 		// limit, before any ref is updated.
-		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", s.maxPushSize)}, args...)
+		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", s.pushLimit(access))}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = gitEnv(gitProtocol)

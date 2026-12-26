@@ -110,7 +110,7 @@ func TestPushSizeLimit(t *testing.T) {
 func TestPushContentLengthOverLimit(t *testing.T) {
 	srv, h, _, backend := newLimitsTestServer(t, nil)
 	h.maxPushSize = 1 << 10
-	body := bytes.Repeat([]byte("x"), int(h.receivePackBodyLimit())+1)
+	body := bytes.Repeat([]byte("x"), int(receivePackBodyLimit(h.maxPushSize))+1)
 	req, err := http.NewRequest(http.MethodPost, srv.URL+"/alice/demo.git/git-receive-pack", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)

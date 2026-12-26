@@ -9,8 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type langCacheKey struct {
@@ -36,6 +40,11 @@ type Engine struct {
 
 	langMu    sync.RWMutex
 	langCache map[langCacheKey][]LanguageStat
+
+	// trashInUse holds trash paths from TrashRepo that are not yet purged
+	// or restored. SweepTrash skips them.
+	trashMu    sync.Mutex
+	trashInUse map[string]bool
 }
 
 // NewEngine creates a new Git Engine rooted at reposDir.
@@ -46,6 +55,7 @@ func NewEngine(reposDir string) *Engine {
 		listLimit:  DefaultDiffListLimit,
 		locks:      make(map[int64]*sync.Mutex),
 		langCache:  make(map[langCacheKey][]LanguageStat),
+		trashInUse: make(map[string]bool),
 	}
 }
 
@@ -481,6 +491,256 @@ func (e *Engine) DeleteRepo(repoID int64) error {
 		return fmt.Errorf("remove repo dir: %w", err)
 	}
 	return nil
+}
+
+// trashSuffix separates "<id>.git" from the random part of a trash directory name.
+const trashSuffix = ".git.deleting-"
+
+// trashNamePattern matches only trash directory names made by TrashRepo:
+// "<id>.git.deleting-<hex>". Plain "<id>.git" repositories never match.
+var trashNamePattern = regexp.MustCompile(`^[0-9]+\.git\.deleting-[0-9a-f]+$`)
+
+// TrashRepo renames the repository directory "<id>.git" to
+// "<id>.git.deleting-<random hex>" in the same directory, so the repository is
+// gone from its path in one atomic step. It returns the trash path. Pass it to
+// PurgeTrash to remove the data, or to RestoreRepo to undo. When the repository
+// directory does not exist, it returns an empty path and no error, and
+// PurgeTrash and RestoreRepo treat the empty path as nothing to do.
+func (e *Engine) TrashRepo(repoID int64) (string, error) {
+	lock := e.repoLock(repoID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	e.invalidateLangCache(repoID)
+	src := e.RepoPath(repoID)
+	if _, err := os.Lstat(src); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("stat repo dir: %w", err)
+	}
+	trashPath := filepath.Join(e.reposDir, fmt.Sprintf("%d%s%s", repoID, trashSuffix, randomHex(8)))
+
+	// Mark the path as in use before it exists, so a concurrent SweepTrash
+	// never removes a repository that may still be restored.
+	e.trashMu.Lock()
+	e.trashInUse[trashPath] = true
+	e.trashMu.Unlock()
+
+	if err := os.Rename(src, trashPath); err != nil {
+		e.releaseTrash(trashPath)
+		return "", fmt.Errorf("move repo dir to trash: %w", err)
+	}
+	return trashPath, nil
+}
+
+// RestoreRepo moves a directory made by TrashRepo for repoID back to the
+// repository path. It fails if the repository path already exists.
+func (e *Engine) RestoreRepo(repoID int64, trashPath string) error {
+	if trashPath == "" {
+		return nil
+	}
+	if err := e.checkTrashPath(trashPath); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(filepath.Base(trashPath), fmt.Sprintf("%d%s", repoID, trashSuffix)) {
+		return fmt.Errorf("%w: trash path does not belong to repository %d", ErrInvalidArg, repoID)
+	}
+
+	lock := e.repoLock(repoID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	dst := e.RepoPath(repoID)
+	if _, err := os.Lstat(dst); err == nil {
+		return fmt.Errorf("restore repo dir: %s already exists", dst)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat repo dir: %w", err)
+	}
+	if err := os.Rename(trashPath, dst); err != nil {
+		return fmt.Errorf("restore repo dir: %w", err)
+	}
+	e.releaseTrash(trashPath)
+	e.invalidateLangCache(repoID)
+	return nil
+}
+
+// PurgeTrash removes a directory made by TrashRepo. If it fails, the directory
+// stays and a later SweepTrash removes it.
+func (e *Engine) PurgeTrash(trashPath string) error {
+	if trashPath == "" {
+		return nil
+	}
+	if err := e.checkTrashPath(trashPath); err != nil {
+		return err
+	}
+	// Release first: even if RemoveAll fails, SweepTrash may retry it.
+	e.releaseTrash(trashPath)
+	if err := os.RemoveAll(trashPath); err != nil {
+		return fmt.Errorf("purge trash: %w", err)
+	}
+	return nil
+}
+
+// RepoExistsFunc reports whether the database still has a row for repoID.
+// SweepTrash calls it to tell a deleted repository from a live one.
+type RepoExistsFunc func(ctx context.Context, repoID int64) (bool, error)
+
+// TrashSweepResult lists what SweepTrash did. Paths are full trash paths.
+type TrashSweepResult struct {
+	// Removed holds trash whose repository row is gone.
+	Removed []string
+	// Restored holds trash moved back to "<id>.git" because the repository
+	// row still exists and its directory was missing.
+	Restored []string
+	// Left holds trash kept for a live repository: its "<id>.git" exists,
+	// or a newer trash entry for the same repository was restored instead.
+	Left []string
+}
+
+// trashEntry is one trash directory found by SweepTrash.
+type trashEntry struct {
+	path    string
+	modTime time.Time
+}
+
+// SweepTrash cleans up "<id>.git.deleting-<hex>" directories in the repos
+// directory, such as those left by a crash during a repository delete. It
+// skips trash that a TrashRepo call in this process still holds (not yet
+// purged or restored), and never touches plain "<id>.git" directories.
+//
+// For each repository ID found in trash names it asks repoExists:
+//
+//   - Lookup error: the trash is left alone and the error is returned.
+//   - Row gone: the trash is removed.
+//   - Row exists and "<id>.git" is missing: a delete crashed after moving
+//     the files aside but before deleting the row. The newest trash entry
+//     (by modification time) is restored with RestoreRepo. Any other trash
+//     for that ID is left alone.
+//   - Row exists and "<id>.git" exists: the trash is left alone.
+//
+// It is safe to call at any time, including at startup and when the repos
+// directory does not exist yet. It keeps going after a failure and returns
+// all errors joined.
+func (e *Engine) SweepTrash(ctx context.Context, repoExists RepoExistsFunc) (TrashSweepResult, error) {
+	var res TrashSweepResult
+	if repoExists == nil {
+		return res, fmt.Errorf("%w: SweepTrash needs a repo lookup", ErrInvalidArg)
+	}
+	entries, err := os.ReadDir(e.reposDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return res, nil
+		}
+		return res, fmt.Errorf("read repos dir: %w", err)
+	}
+
+	var errs []error
+	byRepo := make(map[int64][]trashEntry)
+	var ids []int64
+	for _, entry := range entries {
+		name := entry.Name()
+		if !trashNamePattern.MatchString(name) {
+			continue
+		}
+		p := filepath.Join(e.reposDir, name)
+		if e.trashHeld(p) {
+			continue
+		}
+		id, err := strconv.ParseInt(name[:strings.IndexByte(name, '.')], 10, 64)
+		if err != nil || id <= 0 {
+			errs = append(errs, fmt.Errorf("sweep trash: %s: bad repository ID", name))
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			if !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("sweep trash: stat %s: %w", name, err))
+			}
+			continue
+		}
+		if _, seen := byRepo[id]; !seen {
+			ids = append(ids, id)
+		}
+		byRepo[id] = append(byRepo[id], trashEntry{path: p, modTime: info.ModTime()})
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		trash := byRepo[id]
+		exists, err := repoExists(ctx, id)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("sweep trash: look up repository %d: %w", id, err))
+			continue
+		}
+		if !exists {
+			for _, t := range trash {
+				if e.trashHeld(t.path) {
+					continue
+				}
+				if err := os.RemoveAll(t.path); err != nil {
+					errs = append(errs, fmt.Errorf("sweep trash: %w", err))
+					continue
+				}
+				res.Removed = append(res.Removed, t.path)
+			}
+			continue
+		}
+
+		if _, err := os.Lstat(e.RepoPath(id)); err == nil {
+			for _, t := range trash {
+				res.Left = append(res.Left, t.path)
+			}
+			continue
+		} else if !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("sweep trash: stat repository %d: %w", id, err))
+			continue
+		}
+
+		// Restore the newest entry. Ties go to the larger name so the
+		// choice is the same on every run.
+		sort.Slice(trash, func(i, j int) bool {
+			if !trash[i].modTime.Equal(trash[j].modTime) {
+				return trash[i].modTime.After(trash[j].modTime)
+			}
+			return trash[i].path > trash[j].path
+		})
+		if err := e.RestoreRepo(id, trash[0].path); err != nil {
+			errs = append(errs, fmt.Errorf("sweep trash: restore repository %d: %w", id, err))
+			continue
+		}
+		res.Restored = append(res.Restored, trash[0].path)
+		for _, t := range trash[1:] {
+			res.Left = append(res.Left, t.path)
+		}
+	}
+	return res, errors.Join(errs...)
+}
+
+// trashHeld reports whether a TrashRepo call in this process still holds
+// trashPath.
+func (e *Engine) trashHeld(trashPath string) bool {
+	e.trashMu.Lock()
+	defer e.trashMu.Unlock()
+	return e.trashInUse[trashPath]
+}
+
+// checkTrashPath accepts only trash directory names directly inside the repos directory.
+func (e *Engine) checkTrashPath(trashPath string) error {
+	if filepath.Dir(trashPath) != filepath.Clean(e.reposDir) || !trashNamePattern.MatchString(filepath.Base(trashPath)) {
+		return fmt.Errorf("%w: not a trash path", ErrInvalidArg)
+	}
+	return nil
+}
+
+func (e *Engine) releaseTrash(trashPath string) {
+	e.trashMu.Lock()
+	delete(e.trashInUse, trashPath)
+	e.trashMu.Unlock()
 }
 
 // IsEmpty reports whether the repository has no branch refs yet.

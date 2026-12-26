@@ -25,6 +25,7 @@ type sshRepo struct {
 	isPrivate bool
 	readers   map[int64]bool
 	writers   map[int64]bool
+	pushLimit int64 // returned as RepoAccess.PushLimit
 }
 
 type mockSSHBackend struct {
@@ -90,6 +91,7 @@ func (m *mockSSHBackend) ResolveRepoAccess(_ context.Context, owner, repo string
 		IsPrivate: r.isPrivate,
 		CanRead:   !r.isPrivate || r.readers[userID] || r.writers[userID],
 		CanWrite:  r.writers[userID],
+		PushLimit: r.pushLimit,
 	}, nil
 }
 

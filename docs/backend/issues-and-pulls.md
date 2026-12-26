@@ -26,11 +26,9 @@
   3. Best-effort `SyncPRHead`, then updates `base_sha` and `head_sha`.
   4. Picks `refs/pull/<n>/head` as the head ref (falls back to `head_sha`).
   5. Decides whether the head branch may be deleted. If `delete_branch` is true, it is allowed when the PR is same-repo, or when the merger has write access to the head repo (`Store.CanWriteRepo`).
-  6. `Engine.MergePR` ([git.md](git.md#merge-strategies-mergepr)). Default title: `Merge pull request #<n>: <title>`.
-  7. `MarkPullRequestMerged` stores the merge SHA, strategy, merger, and time.
-  8. `TouchRepoUpdatedAt` and `OnPush`, so other PRs that use the base repo as head repo are re-synced.
-  
-  If the Git merge succeeds but `MarkPullRequestMerged` fails, the repo is merged but the PR stays open. There is no rollback.
+  6. `Engine.PrepareMerge` builds the merge commit without moving any branch. Default title: `Merge pull request #<n>: <title>`.
+  7. `MarkPullRequestMergedThen` runs one database transaction. It marks the PR merged (merge SHA, strategy, merger, and time) and moves the base branch with `UpdateBranch` right before the commit. If the Git move or the commit fails, the PR stays open and the base branch is back where it was ([git.md](git.md#merge-strategies-preparemerge-updatebranch-deleteheadbranch)).
+  8. `DeleteHeadBranch` if step 5 allowed it, then `TouchRepoUpdatedAt`, the merge email, and `OnPush`, so other PRs that use the base repo as head repo are re-synced.
 - Deleting a head repo does not delete PRs in other repos. They are repointed to their base repo ([database.md](database.md#schema-overview)).
 
 ## Assignees

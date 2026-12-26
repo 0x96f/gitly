@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"gitly/internal/auth"
 	"gitly/internal/git"
@@ -55,6 +56,11 @@ func (s *Server) handleCreateRepo(w http.ResponseWriter, r *http.Request) {
 		_ = s.git.DeleteRepo(repo.ID)
 		writeError(w, http.StatusInternalServerError, "failed to initialize git repository")
 		return
+	}
+	// A new repo is small, so a failure here only leaves its recorded size
+	// at 0 until the first push.
+	if err := s.transport.recordRepoSize(r.Context(), repo.ID); err != nil {
+		log.Printf("create repo: repo %d: %v", repo.ID, err)
 	}
 
 	s.populateRepoCloneURLs(repo)
@@ -121,22 +127,47 @@ func (s *Server) handleUpdateRepo(w http.ResponseWriter, r *http.Request) {
 		req.DefaultBranch = &b
 	}
 
-	updated, err := s.store.UpdateRepo(r.Context(), repo.ID, req.Name, req.Description, req.Website, req.IsPrivate, req.DefaultBranch, store.ApprovalSettingsUpdate{
+	// When the default branch changes, point Git HEAD at it inside the
+	// database transaction, right before the commit, so both change together.
+	// A client disconnect must not cancel this part halfway.
+	txCtx := context.WithoutCancel(r.Context())
+	var apply func() error
+	var headErr error
+	prevHead := repo.DefaultBranch
+	if req.DefaultBranch != nil && *req.DefaultBranch != repo.DefaultBranch {
+		newHead := *req.DefaultBranch
+		apply = func() error {
+			if cur, err := s.git.DefaultBranch(txCtx, repo.ID); err == nil && cur != "" {
+				prevHead = cur
+			}
+			headErr = s.git.SetDefaultBranch(txCtx, repo.ID, newHead)
+			return headErr
+		}
+	}
+
+	updated, err := s.store.UpdateRepoThen(txCtx, repo.ID, req.Name, req.Description, req.Website, req.IsPrivate, req.DefaultBranch, store.ApprovalSettingsUpdate{
 		RequireApprovals:     req.RequireApprovals,
 		RequiredApprovalPct:  req.RequiredApprovalPct,
 		AllowAuthorReview:    req.AllowAuthorReview,
 		RecordApprovalBypass: req.RecordApprovalBypass,
-	})
+	}, apply)
 	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-
-	if req.DefaultBranch != nil && *req.DefaultBranch != repo.DefaultBranch {
-		if err := s.git.SetDefaultBranch(r.Context(), repo.ID, *req.DefaultBranch); err != nil {
+		switch {
+		case headErr != nil:
 			writeError(w, http.StatusInternalServerError, "failed to update git HEAD")
-			return
+		case errors.Is(err, store.ErrCommitFailed):
+			// HEAD moved but the database still has the old default branch. Move HEAD back.
+			undoCtx, cancel := context.WithTimeout(txCtx, 30*time.Second)
+			if undoErr := s.git.SetDefaultBranch(undoCtx, repo.ID, prevHead); undoErr != nil {
+				log.Printf("update repo: %s/%s: database commit failed and HEAD could not be moved back to %q: %v",
+					repo.Owner.Username, repo.Name, prevHead, undoErr)
+			}
+			cancel()
+			writeStoreError(w, err)
+		default:
+			writeStoreError(w, err)
 		}
+		return
 	}
 
 	s.populateRepoCloneURLs(updated)
@@ -157,12 +188,32 @@ func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 		log.Printf("delete repo %d: list attachment keys: %v", repo.ID, err)
 	}
 
-	if err := s.store.DeleteRepo(r.Context(), repo.ID); err != nil {
+	// Move the Git directory aside first. The rename is atomic, so on failure
+	// nothing has changed yet.
+	trashPath, err := s.git.TrashRepo(repo.ID)
+	if err != nil {
+		log.Printf("delete repo: %s/%s: move to trash: %v", repo.Owner.Username, repo.Name, err)
+		writeError(w, http.StatusInternalServerError, "failed to delete repository")
+		return
+	}
+
+	// A client disconnect must not leave the repository half deleted.
+	ctx := context.WithoutCancel(r.Context())
+	if err := s.store.DeleteRepo(ctx, repo.ID); err != nil {
+		if restoreErr := s.git.RestoreRepo(repo.ID, trashPath); restoreErr != nil {
+			log.Printf("delete repo: %s/%s: database delete failed and %s could not be restored: %v",
+				repo.Owner.Username, repo.Name, trashPath, restoreErr)
+		}
 		writeStoreError(w, err)
 		return
 	}
-	_ = s.git.DeleteRepo(repo.ID)
-	s.deleteRepoAttachmentObjects(context.WithoutCancel(r.Context()), repo.ID, attachmentKeys)
+
+	// The repository is deleted. If removing the files fails, the trash
+	// janitor (SweepTrash) removes them later.
+	if err := s.git.PurgeTrash(trashPath); err != nil {
+		log.Printf("delete repo: %s/%s: purge %s: %v", repo.Owner.Username, repo.Name, trashPath, err)
+	}
+	s.deleteRepoAttachmentObjects(ctx, repo.ID, attachmentKeys)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -347,6 +398,10 @@ func (s *Server) handleForkRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.checkForkSize(w, r, srcRepo.ID, user.ID) {
+		return
+	}
+
 	explicitName := strings.TrimSpace(strings.ToLower(req.Name))
 	forkedFromID := srcRepo.ID
 
@@ -399,9 +454,53 @@ func (s *Server) handleForkRepo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to fork git repository")
 		return
 	}
+	if err := s.transport.recordRepoSize(r.Context(), forked.ID); err != nil {
+		log.Printf("fork repo: repo %d: %v", forked.ID, err)
+	}
 
 	s.populateRepoCloneURLs(forked)
 	writeJSON(w, http.StatusCreated, map[string]any{"repo": forked})
+}
+
+// checkForkSize refuses, with 413, a fork that would break the size limits:
+// a source repo larger than MaxRepoSize, or a fork that would take the
+// forking user's repositories over RepoQuota. It reports whether the fork may
+// go ahead. Two forks at the same time may both pass; later pushes are still
+// limited.
+func (s *Server) checkForkSize(w http.ResponseWriter, r *http.Request, srcRepoID, forkerID int64) bool {
+	maxSize, quota := s.cfg.MaxRepoSize, s.cfg.RepoQuota
+	if maxSize <= 0 && quota <= 0 {
+		return true
+	}
+	size, err := s.transport.currentRepoSize(r.Context(), srcRepoID)
+	if err != nil {
+		log.Printf("fork repo: repo %d: %v", srcRepoID, err)
+		writeError(w, http.StatusInternalServerError, "failed to fork git repository")
+		return false
+	}
+	if maxSize > 0 && size > maxSize {
+		writeError(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("repository too large to fork: each repository may be at most %d bytes", maxSize))
+		return false
+	}
+	if quota > 0 {
+		used, err := s.store.OwnerRepoDiskUsage(r.Context(), forkerID, 0)
+		if err != nil {
+			writeStoreError(w, err)
+			return false
+		}
+		if used+size > quota {
+			writeError(w, http.StatusRequestEntityTooLarge, repoQuotaMessage(quota))
+			return false
+		}
+	}
+	return true
+}
+
+// repoQuotaMessage is the 413 error text for a fork that would take the user
+// over their repository quota.
+func repoQuotaMessage(quota int64) string {
+	return fmt.Sprintf("repository quota exceeded: each user may own at most %d bytes of repositories", quota)
 }
 
 func (s *Server) handleListForks(w http.ResponseWriter, r *http.Request) {

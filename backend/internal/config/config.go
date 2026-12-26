@@ -64,6 +64,18 @@ type Config struct {
 	// maximum 1 GiB). It must be above 0.
 	MaxPushSize int64
 
+	// MaxRepoSize is the largest size, in bytes, one repository may grow to
+	// on disk through pushes. It comes from GITLY_MAX_REPO_SIZE (default
+	// 3 GiB). 0 means no limit, which is also what the zero value of Config
+	// gives.
+	MaxRepoSize int64
+
+	// RepoQuota is the total size, in bytes, of all repositories one user
+	// owns. Pushes that would grow a repo past it are refused. It comes from
+	// GITLY_REPO_QUOTA (default 10 GiB). 0 means no limit, which is also
+	// what the zero value of Config gives.
+	RepoQuota int64
+
 	// TrustedProxies lists the proxies whose X-Forwarded-For entries are
 	// believed when working out a client's IP for rate limits. It comes from
 	// GITLY_TRUSTED_PROXIES. The default is loopback and private ranges.
@@ -81,6 +93,14 @@ type Config struct {
 	// maxPushSizeErr is set when GITLY_MAX_PUSH_SIZE does not parse or is
 	// out of range. Validate returns it.
 	maxPushSizeErr error
+
+	// maxRepoSizeErr is set when GITLY_MAX_REPO_SIZE does not parse.
+	// Validate returns it.
+	maxRepoSizeErr error
+
+	// repoQuotaErr is set when GITLY_REPO_QUOTA does not parse. Validate
+	// returns it.
+	repoQuotaErr error
 }
 
 // DefaultAttachmentQuota is the per-user attachment quota used when
@@ -91,6 +111,14 @@ const DefaultAttachmentQuota int64 = 250 << 20
 // not set: 1 GiB. It is also the largest value allowed, so one user cannot
 // fill the data disk that also holds the database.
 const DefaultMaxPushSize int64 = 1 << 30
+
+// DefaultMaxRepoSize is the per-repository size limit used when
+// GITLY_MAX_REPO_SIZE is not set: 3 GiB.
+const DefaultMaxRepoSize int64 = 3 << 30
+
+// DefaultRepoQuota is the per-user total repository size used when
+// GITLY_REPO_QUOTA is not set: 10 GiB.
+const DefaultRepoQuota int64 = 10 << 30
 
 // ParseByteSize parses a size such as "1048576", "512KiB", "250 MiB", or
 // "2gib". The suffixes KiB, MiB, and GiB are case-insensitive and may follow
@@ -197,6 +225,12 @@ func LoadFromEnv(getenv func(string) string) Config {
 		// does not start.
 	}
 
+	// On a parse error the default stays, so a caller that skips Validate
+	// still has a limit. Validate reports the error so the server does not
+	// start.
+	maxRepoSize, maxRepoSizeErr := parseSizeEnv(getenv, "GITLY_MAX_REPO_SIZE", DefaultMaxRepoSize)
+	repoQuota, repoQuotaErr := parseSizeEnv(getenv, "GITLY_REPO_QUOTA", DefaultRepoQuota)
+
 	return Config{
 		HTTPAddr:       get("GITLY_HTTP_ADDR", "127.0.0.1:8080"),
 		SSHAddr:        get("GITLY_SSH_ADDR", "127.0.0.1:2222"),
@@ -234,13 +268,34 @@ func LoadFromEnv(getenv func(string) string) Config {
 
 		MaxPushSize:    maxPushSize,
 		maxPushSizeErr: maxPushSizeErr,
+
+		MaxRepoSize:    maxRepoSize,
+		maxRepoSizeErr: maxRepoSizeErr,
+
+		RepoQuota:    repoQuota,
+		repoQuotaErr: repoQuotaErr,
 	}
+}
+
+// parseSizeEnv reads a byte size from the env var key with ParseByteSize.
+// An unset or blank value gives fallback. A value that does not parse gives
+// fallback and an error naming the variable.
+func parseSizeEnv(getenv func(string) string, key string, fallback int64) (int64, error) {
+	raw := strings.TrimSpace(getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	n, err := ParseByteSize(raw)
+	if err != nil {
+		return fallback, fmt.Errorf("%s: %w", key, err)
+	}
+	return n, nil
 }
 
 // Validate returns an error for settings that were set but could not be
 // parsed. The serve command refuses to start when it fails.
 func (c Config) Validate() error {
-	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr)
+	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr, c.maxRepoSizeErr, c.repoQuotaErr)
 }
 
 // MailConfigured reports whether every setting needed to send email is set.

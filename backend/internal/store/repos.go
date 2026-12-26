@@ -566,14 +566,26 @@ func (s *Store) UpdateRepo(
 	defaultBranch *string,
 	approvals ApprovalSettingsUpdate,
 ) (*Repo, error) {
-	var ownerID int64
-	if err := s.db.QueryRowContext(ctx, `SELECT owner_id FROM repositories WHERE id = ?`, repoID).Scan(&ownerID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("lookup repo for update: %w", err)
-	}
+	return s.UpdateRepoThen(ctx, repoID, name, description, website, isPrivate, defaultBranch, approvals, nil)
+}
 
+// UpdateRepoThen updates repository metadata like UpdateRepo, and runs apply
+// inside the same transaction right before the commit. apply is where the
+// caller changes Git, for example the HEAD branch. apply runs only after the
+// update succeeded, so a missing repo or a name conflict never reaches Git. If
+// apply fails, the transaction rolls back and the returned error wraps apply's
+// error. If the commit fails after apply succeeded, the error wraps
+// ErrCommitFailed and the caller must undo what apply did. apply must not call
+// the Store: the transaction holds the only database connection.
+func (s *Store) UpdateRepoThen(
+	ctx context.Context,
+	repoID int64,
+	name, description, website *string,
+	isPrivate *bool,
+	defaultBranch *string,
+	approvals ApprovalSettingsUpdate,
+	apply func() error,
+) (*Repo, error) {
 	var sets []string
 	var args []any
 
@@ -626,21 +638,35 @@ func (s *Store) UpdateRepo(
 		args = append(args, boolToInt(*approvals.RecordApprovalBypass))
 	}
 
-	if len(sets) == 0 {
-		return s.GetRepoByID(ctx, repoID, &ownerID)
-	}
-
-	sets = append(sets, "updated_at = ?")
-	args = append(args, nowUTC(), repoID)
-
-	_, err := s.db.ExecContext(ctx, `UPDATE repositories SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		if isUniqueConstraintErr(err) {
-			return nil, fmt.Errorf("%w: repository name already exists", ErrConflict)
+		return nil, fmt.Errorf("begin update repo: %w", err)
+	}
+	defer tx.Rollback()
+
+	var ownerID int64
+	if err := tx.QueryRowContext(ctx, `SELECT owner_id FROM repositories WHERE id = ?`, repoID).Scan(&ownerID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("update repo: %w", err)
+		return nil, fmt.Errorf("lookup repo for update: %w", err)
 	}
 
+	if len(sets) > 0 {
+		sets = append(sets, "updated_at = ?")
+		args = append(args, nowUTC(), repoID)
+
+		if _, err := tx.ExecContext(ctx, `UPDATE repositories SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+			if isUniqueConstraintErr(err) {
+				return nil, fmt.Errorf("%w: repository name already exists", ErrConflict)
+			}
+			return nil, fmt.Errorf("update repo: %w", err)
+		}
+	}
+
+	if err := commitAfterApply(tx, apply); err != nil {
+		return nil, err
+	}
 	return s.GetRepoByID(ctx, repoID, &ownerID)
 }
 

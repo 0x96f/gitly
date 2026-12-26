@@ -12,6 +12,34 @@
 - Inside a transaction, use `tx.ExecContext` and `tx.QueryRowContext` only. (`NextItemNumber` takes a `*sql.Tx` for this reason.)
 - Finish iterating (or close) one `Rows` before starting the next query. Hydration helpers such as `hydrateIssues` run their queries one after another.
 - Call `s.getIssueByID`-style reload helpers only after `tx.Commit()`.
+- Inside the `apply` callback of a `...Then` method, do not call the store at all ([below](#store-methods-that-also-change-git)).
+
+## Store methods that also change Git
+
+Some writes must match a Git change made in the same step. A PR merge moves the base branch, and a repo update points `HEAD` at a new default branch. `Store.UpdateRepoThen` and `Store.MarkPullRequestMergedThen` take an `apply func() error`. The store runs it inside the transaction, right before `Commit`. The plain methods (`UpdateRepo`, `MarkPullRequestMerged`) call the `...Then` version with a nil `apply`.
+
+- `apply` runs only after the database write succeeds. A missing row, a name conflict, or a PR that is not open never reaches Git.
+- If `apply` returns an error, the transaction rolls back and the error wraps `apply`'s error. The caller must make sure a failed `apply` leaves Git unchanged.
+- If the commit fails after `apply` succeeded, the error wraps `ErrCommitFailed`. The caller must undo what `apply` did. The API does this: it moves the branch or `HEAD` back, and logs it if that fails (`api/pulls.go`, `api/repos.go`).
+- `apply` must not call the store. The transaction holds the only connection ([single-connection rule](#opening-the-database-dbdbgo)), so the call would wait forever.
+
+Callers handle the errors like this:
+
+| Error from `...Then` | Meaning | API response |
+| --- | --- | --- |
+| `apply` error, from Git | Transaction rolled back, DB unchanged | Merge: the Git error (for example 409). Repo update: 500 `failed to update git HEAD` |
+| `ErrCommitFailed` | Git changed, DB did not. The caller then undoes the Git change | Store error (500). The undo is attempted first, and a failed undo is logged |
+| Store error | Transaction rolled back, Git was not called | Store error (404, 409, and so on) |
+
+## Cleanup
+
+`store.DeleteExpiredAuthRecords` deletes sign-in records that can never be used again, in one transaction. `api.RunMaintenance` calls it at startup and every hour ([background work](architecture.md#background-work)). It deletes:
+
+- Sessions whose `expires_at` has passed.
+- Invite and reset links created more than 24 hours ago that are used, or unclaimed and expired, or claimed with an expired setup ticket (`claim_expires_at`). A claimed link stays valid until its ticket expires, even after `expires_at`, so claimed links are judged by `claim_expires_at` only. The 24 hours keep recent reset rows for the forgot-password cooldown (`HasRecentAuthToken`).
+- Two-factor challenges that expired more than 24 hours ago. The rows stay for a day so the failed-code limit still counts them ([security.md](security.md#two-factor-sign-in)). Challenges are also cleaned up when a new one is created.
+
+The same job also clears the pending password of expired reset challenges, and sweeps repository trash ([git.md](git.md#repository-delete-and-trash)). The log lines are listed in [architecture.md](architecture.md#background-work).
 
 ## Migrations
 
@@ -29,15 +57,15 @@ Rules for new migrations:
 
 ## Schema overview
 
-Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. `003_pr_approvals.sql` adds the PR approval settings. `004_two_factor.sql` adds the two-factor tables. `005_user_avatars.sql` adds `users.avatar_key`. `006_pinned_repos.sql` adds `pinned_repos`. `007_profile_readme.sql` adds `users.profile_readme`. Timestamps are `TEXT` (see conventions below).
+Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. `003_pr_approvals.sql` adds the PR approval settings. `004_two_factor.sql` adds the two-factor tables. `005_user_avatars.sql` adds `users.avatar_key`. `006_pinned_repos.sql` adds `pinned_repos`. `007_profile_readme.sql` adds `users.profile_readme`. `008_attachments_uploader_index.sql` adds an index on `attachments.uploader_id`. `009_repo_disk_size.sql` adds `repositories.disk_size`. Timestamps are `TEXT` (see conventions below).
 
 **Accounts and credentials**
 
 | Table | Purpose | Notes |
 | --- | --- | --- |
 | `users` | Accounts | `username` and `email` are `UNIQUE COLLATE NOCASE`. `role` is `CHECK` in (`admin`, `user`). `password_hash` is nullable (invited users have none until setup). `is_active` is a 0/1 int. `must_change_password` is an unused 0/1 column that the API never returns. `avatar_key` is the storage key of the user's avatar, or NULL for none. It is `json:"-"`; the API exposes `avatar_url` instead. `profile_readme` is the user's profile README Markdown (`TEXT NOT NULL DEFAULT ''`). It is not part of the `User` JSON. Read it with `GetProfileReadme` and write it with `SetProfileReadme`. |
-| `invite_tokens` | One-time invite and password reset links | `kind` is `CHECK` in (`invite`, `reset`). Stores `token_hash` only. Opening a link sets `claimed_at`, `claim_hash` (hash of the setup ticket, unique when set), and `claim_expires_at`. `used_at` is set when the password is saved, or when a newer link revokes this one. Cascade on user delete. See [security.md](security.md#invite-setup-and-reset). |
-| `sessions` | Web sessions | Stores `token_hash` only. `expires_at`, `last_seen_at`. Cascade on user delete. |
+| `invite_tokens` | One-time invite and password reset links | `kind` is `CHECK` in (`invite`, `reset`). Stores `token_hash` only. Opening a link sets `claimed_at`, `claim_hash` (hash of the setup ticket, unique when set), and `claim_expires_at`. `used_at` is set when the password is saved, or when a newer link revokes this one. Cascade on user delete. Dead rows are deleted by the [cleanup job](#cleanup). See [security.md](security.md#invite-setup-and-reset). |
+| `sessions` | Web sessions | Stores `token_hash` only. `expires_at`, `last_seen_at`. Cascade on user delete. Expired rows are deleted by the [cleanup job](#cleanup). |
 | `ssh_keys` | User SSH public keys | `fingerprint` is globally `UNIQUE` (the same key cannot be on two accounts). |
 | `user_two_factor` | Two-factor settings, one row per user | Primary key `user_id`, cascade on user delete. `totp_secret` and `totp_pending_secret` are AES-GCM ciphertext (`auth.SecretBox`, context `totp:<user id>`), never plaintext. `totp_enabled_at` and `email_enabled_at` are set when a method is on. `totp_last_step` is the newest accepted TOTP time step; `AdvanceTOTPStep` only moves it forward, so a code cannot be used twice. No row means everything is off. |
 | `two_factor_recovery_codes` | Single-use recovery codes | SHA-256 of the normalized code only. `used_at` is set when used. Cascade on user delete. |
@@ -48,7 +76,7 @@ Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and
 
 | Table | Purpose | Notes |
 | --- | --- | --- |
-| `repositories` | Repos | `UNIQUE(owner_id, name)`, `name` is `NOCASE`. `owner_id` cascades on user delete. `forked_from_id` is `ON DELETE SET NULL`. `next_item_number` is the shared issue/PR counter. `require_approvals`, `required_approval_pct` (`CHECK` 1 to 100), `allow_author_review`, and `record_approval_bypass` hold the PR approval settings. `stars_count` and `forks_count` are denormalized counters kept in sync by the store. |
+| `repositories` | Repos | `UNIQUE(owner_id, name)`, `name` is `NOCASE`. `owner_id` cascades on user delete. `forked_from_id` is `ON DELETE SET NULL`. `next_item_number` is the shared issue/PR counter. `require_approvals`, `required_approval_pct` (`CHECK` 1 to 100), `allow_author_review`, and `record_approval_bypass` hold the PR approval settings. `stars_count` and `forks_count` are denormalized counters kept in sync by the store. `disk_size` is the repo's last measured size in bytes, from migration 009. It is `0` until the repo is measured ([Repository size limits](git.md#repository-size-limits)). |
 | `repo_collaborators` | Per-repo access | Primary key `(repo_id, user_id)`. `permission` is `CHECK` in (`read`, `write`). |
 | `stars` | Stars | Primary key `(user_id, repo_id)`. |
 | `pinned_repos` | Repos a user pins to their profile | Primary key `(user_id, repo_id)`, `UNIQUE(user_id, position)`. `position` starts at 0 and sets the display order. Cascade on user and repo delete. `SetPinnedRepos` replaces all of a user's pins in one transaction, allows at most `MaxPinnedRepos` (6), and accepts only repos the user owns. `ListPinnedRepos` also filters on `owner_id`, so a pin for a repo the user no longer owns is not shown. |

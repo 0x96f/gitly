@@ -26,11 +26,33 @@ Both share one `store.Store`, one `git.Engine`, and one `api.TransportAdapter`.
 9. `gitssh.NewServer(...)` loads or generates the host key. It gets `apiServer.Transport().SSHBackend()` as its backend.
 10. The HTTP server starts with `ReadHeaderTimeout` 10s and `IdleTimeout` 120s. There is no read, write, or request timeout, so long Git transfers are not cut off.
 11. The SSH server starts in its own goroutine.
+12. The maintenance loop starts (`StartMaintenance`). It runs in the background, so startup does not wait for it. See [Background work](#background-work).
 
 ### Shutdown
 
-- On SIGINT or SIGTERM, the HTTP server gets `Shutdown` with a 15 second context. Then the SSH server is closed (`Close` closes the listener and all live connections, and waits for handlers). Then the mailer stops taking email and sends what is queued, within the same 15 seconds. Whatever is still queued after that is dropped.
-- If either server returns an error, `cmdServe` closes SSH, shuts down HTTP with a 10 second context, and returns the error. So one failing server takes down the other.
+- On SIGINT or SIGTERM, the HTTP server gets `Shutdown` with a 15 second context, so no new requests start. Then the SSH server is closed (`Close` closes the listener and all live connections, and waits for handlers). Then `WaitBackground` waits for running background jobs, and the maintenance loop stops (a run in progress is canceled). Then the mailer stops taking email and sends what is queued, within the same 15 seconds. Whatever is still queued after that is dropped.
+- If either server returns an error, `cmdServe` closes SSH, shuts down HTTP with a 10 second context, waits for background jobs and the maintenance loop the same way, closes the mailer, and returns the error. So one failing server takes down the other.
+
+### Background work
+
+Three kinds of work run in the background of the backend process.
+
+- **Background jobs** (`Server.runInBackground`, `api/server.go`). A handler starts a job and replies without waiting. Forgot password uses this. Each job has the request's values but not its cancellation, and stops after 30 seconds. At most 8 run at once. Any more are logged (`<name>: too many background jobs, dropped`) and dropped. `WaitBackground` waits for running jobs at shutdown.
+- **Maintenance** (`Server.StartMaintenance`, `api/maintenance.go`). One goroutine. At startup it runs `RunMaintenance`, then `BackfillRepoSizes`. After that, `RunMaintenance` runs every hour. `RunMaintenance` deletes expired sign-in records ([database.md](database.md#cleanup)) and sweeps repository trash ([git.md](git.md#repository-delete-and-trash)). `BackfillRepoSizes` measures every repo and saves its size, and it runs only at startup ([git.md](git.md#repository-size-limits)). `Maintenance.Stop` cancels the loop and waits for it.
+- **Email queue** (`mail`). Notification email is sent from an in-memory queue. See [the package map](#package-map).
+
+The maintenance job logs these lines:
+
+| Line | When |
+| --- | --- |
+| `maintenance: deleted N expired sessions, N invite and reset links, N two-factor challenges` | Only when at least one row was deleted |
+| `maintenance: delete expired sign-in records: <error>` | The cleanup failed. The trash sweep still runs |
+| `maintenance: removed N deleted repository directories` | Trash whose repo row was gone was removed |
+| `maintenance: restored repository files from <path>: the repository was not deleted` | A crash left the files moved aside, so they were restored |
+| `maintenance: left <path> in place: its repository still exists` | Trash kept for a live repo |
+| `maintenance: sweep trash: <error>` | The sweep hit an error. Other trash is still handled |
+| `maintenance: recorded the size of N repositories` | Once, at startup, after the size backfill |
+| `maintenance: repo <id>: measure size: <error>` or `save size: <error>` | One repo was skipped in the backfill |
 
 ---
 
@@ -44,13 +66,13 @@ All packages are under `backend/internal/` unless noted.
 | `config` | Reads env vars, computes data paths, creates directories | `config.go` |
 | `db` | Opens SQLite, pragmas, embedded migrations | `db.go`, `migrations/001_initial.sql` |
 | `auth` | Password hashing, token generation and hashing, SSH key parsing, CSRF check, name validation, rate limiter | `auth.go`, `validate.go`, `ratelimit.go` |
-| `store` | All SQL. Models, queries, filter-query parsing | `store.go`, `users.go`, `repos.go`, `issues.go`, `pulls.go`, `attachments.go`, `query.go` |
+| `store` | All SQL. Models, queries, filter-query parsing, cleanup of expired sign-in records | `store.go`, `users.go`, `repos.go`, `issues.go`, `pulls.go`, `attachments.go`, `query.go`, `cleanup.go` |
 | `git` | Wraps the `git` CLI for bare repos: init, browse, diff, merge, archive | `engine.go`, `browse.go`, `merge.go`, `languages.go`, `types.go` |
 | `githttp` | Git Smart HTTP handler (`info/refs`, `git-upload-pack`, `git-receive-pack`) | `handler.go` |
 | `gitssh` | Built-in SSH server for Git commands | `server.go` |
 | `storage` | `Storage` interface (Put, Open, Delete, List) for attachment bytes. A local-disk version and an S3 version | `storage.go`, `local.go`, `s3.go` |
 | `mail` | Cloudflare Email Service client, background send queue, email templates (HTML with [templ](https://templ.guide/), text with embedded `.txt.tmpl` files) | `mail.go`, `cloudflare.go`, `templates.go`; wording and markup live in the subpackage `mail/templates/` (`*.templ`, generated `*_templ.go` that is committed, `*.txt.tmpl`) |
-| `api` | REST handlers, middleware, route table, transport adapter, email notifications | `server.go`, `middleware.go`, `auth.go`, `admin.go`, `users.go`, `repos.go`, `git.go`, `issues.go`, `pulls.go`, `attachments.go`, `transport_adapter.go`, `notify.go` |
+| `api` | REST handlers, middleware, route table, transport adapter, email notifications, background jobs and maintenance | `server.go`, `middleware.go`, `auth.go`, `admin.go`, `users.go`, `repos.go`, `git.go`, `issues.go`, `pulls.go`, `attachments.go`, `transport_adapter.go`, `notify.go`, `maintenance.go` |
 
 ### Dependency direction
 
@@ -84,6 +106,7 @@ By default everything lives under `GITLY_DATA_DIR` (default `./data`). `GITLY_DB
   gitly.db-wal, gitly.db-shm     0600   chmodded at open if they exist
   repos/                         0700
     <repo_id>.git/                      bare repository, one per repositories.id
+    <repo_id>.git.deleting-<hex>/       repo moved aside by a delete, removed soon after; see git.md
   attachments/                   0700
     <uuid>                       0600   one file per attachment, no extension
   ssh_host_ed25519_key           0600   created on first start by gitssh

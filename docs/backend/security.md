@@ -20,6 +20,7 @@ Details:
 - `auth.VerifyPassword` parses the PHC string and compares in constant time. It rejects unknown algorithms or versions.
 - The minimum password length is 8 (checked in the API handlers and `main.go`, not in `auth`).
 - Plaintext secrets are never in JSON models. `PersonalAccessToken.TokenHash` and `User.PasswordHash` are `json:"-"`. The PAT list returns only the 12-character `token_prefix`.
+- Expired sessions and dead sign-in records are deleted by the hourly cleanup job. Lookups already ignore them, so this only frees rows ([database.md](database.md#cleanup)).
 
 ## Request authentication (`api/middleware.go` `withAuth`)
 
@@ -38,7 +39,7 @@ Disabling a user takes effect right away: `UpdateUserAdmin` deletes their sessio
 Invites and password resets use the same one-time links, stored in `invite_tokens` with a `kind` of `invite` or `reset`.
 
 - **Invite.** An admin creates a user with a username, email, role, and optional display name (`POST /admin/users`). Admins cannot set passwords: a body with `mode` other than `invite` gets 400. The user row has no password. Gitly emails the user their username and a link to `PublicBaseURL + "/setup/" + token` (`gli_` prefix, 7 days). The email is sent before the response, so the admin learns the result in `email_sent`.
-- **Forgot password.** `POST /auth/forgot-password` takes a username or email and always returns the same 200 reply, so it cannot reveal whether an account exists. For an active account with a real email address, it creates a reset link (`glr_` prefix, 1 hour) and queues the email. An account gets at most one reset email per 5 minutes (`resetCooldown`). Inactive accounts, unknown logins, and `@gitly.local` placeholder addresses get nothing.
+- **Forgot password.** `POST /auth/forgot-password` takes a username or email and always returns the same 200 reply, so it cannot reveal whether an account exists. For an active account with a real email address, it creates a reset link (`glr_` prefix, 1 hour) and queues the email. The lookup and the writes run in a background job after the reply, so the reply does not depend on the account ([Sign-in timing](#sign-in-timing)). An account gets at most one reset email per 5 minutes (`resetCooldown`). Inactive accounts, unknown logins, and `@gitly.local` placeholder addresses get nothing.
 - **Admin reset.** `POST /admin/users/{id}/reset` signs the user out and emails a new link: an invite if the user never set a password, otherwise a reset link that lasts 7 days.
 - **Newest link wins.** Creating a link revokes the user's older unspent links of the same kind.
 - **The link works once, when opened.** The setup page calls `POST /auth/setup/{token}/claim` from the browser after it loads. The claim spends the token (`claimed_at`) and returns the account details plus a setup ticket (`glt_` prefix, 30 minutes, `setupTicketTTL`). Only its hash is stored (`claim_hash`). The page keeps the ticket in memory, so closing or reloading the page leaves the link spent. The page never claims during server rendering, so link previews and mail scanners that do not run scripts do not spend the link. A `GET` never spends it.
@@ -154,6 +155,15 @@ Password checks run Argon2id, so they are limited by failures. Each limiter take
 
 SSH auth uses keys only and is not rate limited.
 
+## Sign-in timing
+
+REST login and Git HTTP Basic auth with a password take about the same time for every login. When the login matches no user, or the user is inactive or has no password yet, the code still runs one Argon2id check, against a dummy hash. The reply then takes as long as a wrong password.
+
+- The dummy hash has the same Argon2id cost as a real one. It is made on the first such sign-in and kept for the life of the process (`passwordLimits.dummyHash`). That first sign-in takes one extra hash.
+- These sign-ins count as failures, as a wrong password does. The account slot is kept, and the IP slot too on Git HTTP ([Failed password limits](#failed-password-limits-passwordlimits-in-apimiddlewarego)).
+- An empty login or password gets 401 before any lookup. It does not run a check.
+- Forgot password runs no password check. Its lookup, token write, and email queue run in a background job after the reply, so the reply comes back at once for every login ([Background work](architecture.md#background-work)).
+
 ## Security headers and content handling
 
 - `ServeHTTP` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: same-origin` on every response.
@@ -200,6 +210,7 @@ Anything else gets 404 before storage is opened. The response sets `Content-Type
 | Avatar file | 1 MiB | Checked after reading. 413 `avatar exceeds 1MB limit`. |
 | Blob via `/blob` | 1 MiB of content | `defaultMaxBlobBytes` in the Git engine. Larger files return `truncated: true`. |
 | Git push pack | `GITLY_MAX_PUSH_SIZE`, default and maximum 1 GiB | `receive.maxInputSize` on `git receive-pack`, over Git HTTP and SSH. The push is rejected and no ref changes. |
+| Repository size and owner quota | `GITLY_MAX_REPO_SIZE` (3 GiB per repo), `GITLY_REPO_QUOTA` (10 GiB per owner) | Caps each push's pack to the room left. Forks over the limits get 413. Approximate. See [git.md](git.md#repository-size-limits). |
 | Git HTTP push request body | Push size limit + 16 MiB | `githttp` caps the body as sent and after gzip decoding. A larger `Content-Length` gets 413. |
 | Git HTTP fetch request body | 64 MiB | Same caps, for `git-upload-pack` |
 

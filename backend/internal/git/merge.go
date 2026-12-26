@@ -229,7 +229,10 @@ func (e *Engine) fetchToTempRef(ctx context.Context, baseRepoID, headRepoID int6
 }
 
 // MergePR merges headRef into baseBranch of repoID using strategy ("merge", "squash", or "rebase").
-// Operations on repoID are serialized via its per-repo mutex and updated atomically via git update-ref.
+// It runs PrepareMerge, then UpdateBranch, then DeleteHeadBranch when
+// deleteHeadBranch is true. Callers that also record the merge in the database
+// should run those steps themselves, so the base branch moves only together
+// with the database write.
 func (e *Engine) MergePR(
 	ctx context.Context,
 	repoID int64,
@@ -238,21 +241,48 @@ func (e *Engine) MergePR(
 	headRepoID int64,
 	headBranch string,
 ) (string, error) {
-	if err := ValidateRef(baseBranch); err != nil {
+	newSHA, baseSHA, err := e.PrepareMerge(ctx, repoID, baseBranch, headRef, strategy, title, message, authorName, authorEmail, headRepoID, headBranch)
+	if err != nil {
 		return "", err
 	}
-	if err := ValidateRef(headRef); err != nil {
+	if err := e.UpdateBranch(ctx, repoID, baseBranch, newSHA, baseSHA); err != nil {
 		return "", err
+	}
+	if deleteHeadBranch {
+		e.DeleteHeadBranch(ctx, repoID, baseBranch, headRepoID, headBranch)
+	}
+	return newSHA, nil
+}
+
+// PrepareMerge builds the commit that merging headRef into baseBranch of repoID
+// with strategy ("merge", "squash", or "rebase") produces. It does not move any
+// branch. It returns the new commit SHA and the base branch SHA the commit was
+// built on; pass both to UpdateBranch to move the base branch. Temporary refs
+// and worktrees are removed before it returns. The new commit objects stay in
+// the object store, unreferenced, until a branch points at them or git gc
+// prunes them.
+func (e *Engine) PrepareMerge(
+	ctx context.Context,
+	repoID int64,
+	baseBranch, headRef, strategy, title, message, authorName, authorEmail string,
+	headRepoID int64,
+	headBranch string,
+) (newSHA, baseSHA string, err error) {
+	if err := ValidateRef(baseBranch); err != nil {
+		return "", "", err
+	}
+	if err := ValidateRef(headRef); err != nil {
+		return "", "", err
 	}
 	if headBranch != "" {
 		if err := ValidateRef(headBranch); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	switch strategy {
 	case "merge", "squash", "rebase":
 	default:
-		return "", fmt.Errorf("%w: unsupported merge strategy %q", ErrInvalidArg, strategy)
+		return "", "", fmt.Errorf("%w: unsupported merge strategy %q", ErrInvalidArg, strategy)
 	}
 	if authorName == "" {
 		authorName = "Gitly"
@@ -261,31 +291,76 @@ func (e *Engine) MergePR(
 		authorEmail = "noreply@gitly.local"
 	}
 
-	mergeSHA, err := e.mergePRLocked(ctx, repoID, baseBranch, headRef, strategy, title, message, authorName, authorEmail, headRepoID, headBranch)
-	if err != nil {
-		return "", err
-	}
-
-	if deleteHeadBranch && headBranch != "" {
-		targetRepoID := headRepoID
-		if targetRepoID <= 0 {
-			targetRepoID = repoID
-		}
-		if !(targetRepoID == repoID && headBranch == baseBranch) {
-			e.deleteBranchBestEffort(ctx, targetRepoID, headBranch)
-		}
-	}
-
-	return mergeSHA, nil
+	return e.prepareMergeLocked(ctx, repoID, baseBranch, headRef, strategy, title, message, authorName, authorEmail, headRepoID, headBranch)
 }
 
-func (e *Engine) mergePRLocked(
+// UpdateBranch moves refs/heads/<branch> in repoID from oldSHA to newSHA as a
+// compare-and-swap under the repo lock. It returns ErrNonFastForward when the
+// branch no longer points at oldSHA. Calling it again with the two SHAs swapped
+// undoes the move.
+func (e *Engine) UpdateBranch(ctx context.Context, repoID int64, branch, newSHA, oldSHA string) error {
+	if err := ValidateRef(branch); err != nil {
+		return err
+	}
+	if !isFullSHA(newSHA) || !isFullSHA(oldSHA) {
+		return fmt.Errorf("%w: commit SHAs must be 40 hex characters", ErrInvalidArg)
+	}
+
+	lock := e.repoLock(repoID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	fullRef := "refs/heads/" + branch
+	if _, err := e.gitRepo(ctx, repoID, "update-ref", fullRef, newSHA, oldSHA); err != nil {
+		// Report a concurrent change only when the branch really moved, so
+		// other failures (for example a stale lock file) stay server errors.
+		if cur, rErr := e.ResolveRef(ctx, repoID, fullRef); rErr != nil || cur != oldSHA {
+			return fmt.Errorf("%w: %v", ErrNonFastForward, err)
+		}
+		return fmt.Errorf("update branch: %w", err)
+	}
+	return nil
+}
+
+// DeleteHeadBranch deletes refs/heads/<headBranch> in the head repository after
+// a merge into baseBranch of baseRepoID. It is best effort and ignores errors.
+// headRepoID <= 0 means the base repository. It never deletes the base branch
+// of a same-repository pull request, and never deletes the head repository's
+// default branch.
+func (e *Engine) DeleteHeadBranch(ctx context.Context, baseRepoID int64, baseBranch string, headRepoID int64, headBranch string) {
+	if headBranch == "" || ValidateRef(headBranch) != nil {
+		return
+	}
+	targetRepoID := headRepoID
+	if targetRepoID <= 0 {
+		targetRepoID = baseRepoID
+	}
+	if targetRepoID == baseRepoID && headBranch == baseBranch {
+		return
+	}
+	e.deleteBranchBestEffort(ctx, targetRepoID, headBranch)
+}
+
+func isFullSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) prepareMergeLocked(
 	ctx context.Context,
 	repoID int64,
 	baseBranch, headRef, strategy, title, message, authorName, authorEmail string,
 	headRepoID int64,
 	headBranch string,
-) (string, error) {
+) (string, string, error) {
 	lock := e.repoLock(repoID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -293,7 +368,7 @@ func (e *Engine) mergePRLocked(
 	baseFullRef := "refs/heads/" + baseBranch
 	baseSHA, err := e.ResolveRef(ctx, repoID, baseFullRef)
 	if err != nil {
-		return "", fmt.Errorf("resolve base branch: %w", err)
+		return "", "", fmt.Errorf("resolve base branch: %w", err)
 	}
 
 	headSHA, err := e.ResolveRef(ctx, repoID, headRef)
@@ -302,13 +377,13 @@ func (e *Engine) mergePRLocked(
 			var tmpRef string
 			headSHA, tmpRef, err = e.fetchToTempRef(ctx, repoID, headRepoID, headBranch)
 			if err != nil {
-				return "", fmt.Errorf("resolve head ref: %w", err)
+				return "", "", fmt.Errorf("resolve head ref: %w", err)
 			}
 			defer func() {
 				_, _ = e.gitRepo(ctx, repoID, "update-ref", "-d", tmpRef)
 			}()
 		} else {
-			return "", fmt.Errorf("resolve head ref: %w", err)
+			return "", "", fmt.Errorf("resolve head ref: %w", err)
 		}
 	}
 
@@ -335,13 +410,13 @@ func (e *Engine) mergePRLocked(
 		if err != nil {
 			var ge *gitError
 			if errors.As(err, &ge) && ge.exitCode == 1 {
-				return "", ErrConflict
+				return "", "", ErrConflict
 			}
-			return "", fmt.Errorf("merge-tree: %w", err)
+			return "", "", fmt.Errorf("merge-tree: %w", err)
 		}
 		treeLines := strings.Split(strings.TrimSpace(string(treeOut)), "\n")
 		if len(treeLines) == 0 || len(strings.TrimSpace(treeLines[0])) != 40 {
-			return "", errors.New("merge-tree returned invalid tree SHA")
+			return "", "", errors.New("merge-tree returned invalid tree SHA")
 		}
 		treeSHA := strings.TrimSpace(treeLines[0])
 
@@ -353,7 +428,7 @@ func (e *Engine) mergePRLocked(
 
 		commitOut, err := e.gitRepoWithInput(ctx, repoID, bytes.NewBufferString(commitMsg), authorEnv, commitArgs...)
 		if err != nil {
-			return "", fmt.Errorf("commit-tree: %w", err)
+			return "", "", fmt.Errorf("commit-tree: %w", err)
 		}
 		newSHA = strings.TrimSpace(string(commitOut))
 
@@ -361,20 +436,14 @@ func (e *Engine) mergePRLocked(
 		var rebaseErr error
 		newSHA, rebaseErr = e.rebaseCommits(ctx, repoID, baseSHA, headSHA, authorEnv)
 		if rebaseErr != nil {
-			return "", rebaseErr
+			return "", "", rebaseErr
 		}
 	}
 
-	if len(newSHA) != 40 {
-		return "", fmt.Errorf("invalid resulting commit SHA %q", newSHA)
+	if !isFullSHA(newSHA) {
+		return "", "", fmt.Errorf("invalid resulting commit SHA %q", newSHA)
 	}
-
-	// Atomic compare-and-swap update of base branch ref.
-	if _, err := e.gitRepo(ctx, repoID, "update-ref", baseFullRef, newSHA, baseSHA); err != nil {
-		return "", fmt.Errorf("%w: %v", ErrNonFastForward, err)
-	}
-
-	return newSHA, nil
+	return newSHA, baseSHA, nil
 }
 
 func (e *Engine) rebaseCommits(ctx context.Context, repoID int64, baseSHA, headSHA string, committerEnv []string) (string, error) {

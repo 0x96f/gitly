@@ -332,6 +332,8 @@ func TestForgotPasswordFlow(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("forgot %q: %d %s", login, resp.StatusCode, data)
 		}
+		// The reset link is made by a background job after the reply.
+		waitBackground(t, env)
 		return data
 	}
 
