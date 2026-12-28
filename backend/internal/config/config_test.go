@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadDefaults(t *testing.T) {
@@ -570,5 +571,88 @@ func TestInstanceBrandHostile(t *testing.T) {
 	}
 	if err := LoadFromEnv(envOf(ok)).Validate(); err != nil {
 		t.Fatalf("boundary values rejected: %v", err)
+	}
+}
+
+func TestSecureCookiesAuto(t *testing.T) {
+	cases := []struct {
+		name, publicURL, secure string
+		want                    bool
+	}{
+		{"unset with https public URL", "https://git.example.com", "", true},
+		{"unset with uppercase HTTPS scheme", "HTTPS://git.example.com/", "", true},
+		{"unset with http public URL", "http://git.example.com", "", false},
+		{"unset with default public URL", "", "", false},
+		{"blank with https public URL", "https://git.example.com", "   ", true},
+		{"explicit false with https public URL", "https://git.example.com", "false", false},
+		{"explicit true with http public URL", "http://git.example.com", "true", true},
+		{"explicit 0 with https public URL", "https://git.example.com", "0", false},
+		// A typo must not quietly turn Secure off on an HTTPS site.
+		{"invalid with https public URL", "https://git.example.com", "yes please", true},
+		{"invalid with http public URL", "http://git.example.com", "maybe", false},
+		// Only the scheme counts, not an https:// string elsewhere.
+		{"https in path of http URL", "http://evil.example/https://", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{"GITLY_PUBLIC_URL": tc.publicURL, "GITLY_SECURE_COOKIES": tc.secure}
+			cfg := LoadFromEnv(func(k string) string { return env[k] })
+			if cfg.SecureCookies != tc.want {
+				t.Fatalf("SecureCookies = %v, want %v (PublicBaseURL %q)", cfg.SecureCookies, tc.want, cfg.PublicBaseURL)
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("Validate() = %v, want nil", err)
+			}
+		})
+	}
+}
+
+func TestSessionIdleTimeout(t *testing.T) {
+	cfg := LoadFromEnv(func(string) string { return "" })
+	if cfg.SessionIdleTimeout != 24*time.Hour {
+		t.Fatalf("default SessionIdleTimeout = %v, want 24h", cfg.SessionIdleTimeout)
+	}
+
+	good := map[string]time.Duration{
+		"90m":    90 * time.Minute,
+		" 2h ":   2 * time.Hour,
+		"5m":     5 * time.Minute,
+		"720h":   720 * time.Hour,
+		"1h30m":  90 * time.Minute,
+		"168h0m": 168 * time.Hour,
+	}
+	for raw, want := range good {
+		cfg := LoadFromEnv(func(k string) string {
+			if k == "GITLY_SESSION_IDLE_TIMEOUT" {
+				return raw
+			}
+			return ""
+		})
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("GITLY_SESSION_IDLE_TIMEOUT=%q: Validate() = %v, want nil", raw, err)
+		}
+		if cfg.SessionIdleTimeout != want {
+			t.Errorf("GITLY_SESSION_IDLE_TIMEOUT=%q: got %v, want %v", raw, cfg.SessionIdleTimeout, want)
+		}
+	}
+
+	for _, bad := range []string{"1m", "4m59s", "721h", "720h1s", "banana", "-1h", "0", "24", "1e9h", "9999999999h"} {
+		cfg := LoadFromEnv(func(k string) string {
+			if k == "GITLY_SESSION_IDLE_TIMEOUT" {
+				return bad
+			}
+			return ""
+		})
+		err := cfg.Validate()
+		if err == nil {
+			t.Errorf("GITLY_SESSION_IDLE_TIMEOUT=%q should fail", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "GITLY_SESSION_IDLE_TIMEOUT") {
+			t.Errorf("error should name the variable: %v", err)
+		}
+		if cfg.SessionIdleTimeout != 24*time.Hour {
+			t.Errorf("GITLY_SESSION_IDLE_TIMEOUT=%q: SessionIdleTimeout = %v, want the 24h default", bad, cfg.SessionIdleTimeout)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -799,22 +800,38 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, tokenHash strin
 	}, nil
 }
 
-// GetSessionUser validates a session token hash, verifies expiration and user
-// active status, updates last_seen_at, and returns the user (with private fields).
+// sessionTouchInterval is how stale a session's last_seen_at must be before
+// GetSessionUser writes a new one. Writing on every request would make each
+// authenticated request a SQLite write. It must stay far below the minimum
+// idle timeout, so the lag cannot sign anyone out early.
+const sessionTouchInterval = time.Minute
+
+// GetSessionUser validates a session token hash and returns the user (with
+// private fields). The session must not be expired, must have been used
+// within the idle timeout, and the user must be active. It updates
+// last_seen_at when the stored value is more than sessionTouchInterval old.
+// That update is best effort: a failure is logged and the user is still
+// returned, so a busy database does not sign people out.
 func (s *Store) GetSessionUser(ctx context.Context, tokenHash string) (*User, error) {
 	if tokenHash == "" {
 		return nil, ErrNotFound
 	}
-	now := nowUTC()
-	var sessionID int64
+	nowTime := time.Now().UTC()
+	now := formatTimeUTC(nowTime)
+	idleBound := formatTimeUTC(nowTime.Add(-s.sessionIdleTimeout))
+	var (
+		sessionID  int64
+		lastSeenAt string
+	)
 	row := s.db.QueryRowContext(ctx, `
-		SELECT s.id, u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at, u.avatar_key
+		SELECT s.id, s.last_seen_at, u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.is_active, u.must_change_password, u.created_at, u.updated_at, u.avatar_key
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ?
 		  AND s.expires_at > ?
+		  AND s.last_seen_at > ?
 		  AND u.is_active = 1`,
-		tokenHash, now,
+		tokenHash, now, idleBound,
 	)
 
 	var (
@@ -826,7 +843,7 @@ func (s *Store) GetSessionUser(ctx context.Context, tokenHash string) (*User, er
 		avatarKey    sql.NullString
 	)
 	err := row.Scan(
-		&sessionID,
+		&sessionID, &lastSeenAt,
 		&u.ID, &u.Username, &email, &u.DisplayName, &passwordHash, &u.Role, &isActive, &mustChange, &u.CreatedAt, &u.UpdatedAt, &avatarKey,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -843,8 +860,11 @@ func (s *Store) GetSessionUser(ctx context.Context, tokenHash string) (*User, er
 		u.PasswordHash = passwordHash.String
 	}
 
-	if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET last_seen_at = ? WHERE id = ?`, now, sessionID); err != nil {
-		return nil, fmt.Errorf("touch session last_seen_at: %w", err)
+	// A last_seen_at that does not parse counts as stale and is rewritten.
+	if seen, err := time.Parse(time.RFC3339, lastSeenAt); err != nil || nowTime.Sub(seen) > sessionTouchInterval {
+		if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET last_seen_at = ? WHERE id = ?`, now, sessionID); err != nil {
+			log.Printf("store: touch session %d last_seen_at: %v", sessionID, err)
+		}
 	}
 	return &u, nil
 }

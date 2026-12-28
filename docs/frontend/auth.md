@@ -1,6 +1,6 @@
 # Auth flows in the UI
 
-The session is the `gitly_session` cookie, set by the backend. The UI never reads it. It only learns who is signed in from `getCurrentUserFn` ([routing.md](routing.md)). Backend side: [../backend/security.md](../backend/security.md).
+The session is the `__Host-gitly_session` cookie over HTTPS, or `gitly_session` in local http dev. The backend sets it. The name depends on whether cookies are Secure ([security.md](../backend/security.md)). The UI never reads it. It only learns who is signed in from `getCurrentUserFn` ([routing.md](routing.md)). Backend side: [../backend/security.md](../backend/security.md).
 
 ## Login (`login.tsx`)
 

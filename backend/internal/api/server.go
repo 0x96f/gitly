@@ -23,15 +23,21 @@ import (
 )
 
 const (
-	sessionCookieName = "gitly_session"
-	sessionDuration   = 30 * 24 * time.Hour
-	inviteDuration    = 7 * 24 * time.Hour
-	resetDuration     = time.Hour
-	setupTicketTTL    = 30 * time.Minute
-	resetCooldown     = 5 * time.Minute
-	maxJSONBodyBytes  = 1 << 20  // 1 MiB
-	maxUploadBody     = 12 << 20 // 12 MiB
-	maxAttachmentSize = 10 << 20 // 10 MiB
+	// insecureSessionCookieName is the session cookie name when cookies are
+	// not Secure, such as local development over plain http.
+	insecureSessionCookieName = "gitly_session"
+	// secureSessionCookieName is the session cookie name when cookies are
+	// Secure. Browsers accept a __Host- cookie only if it is Secure, has
+	// Path=/ and has no Domain, so a sibling subdomain cannot plant one.
+	secureSessionCookieName = "__Host-gitly_session"
+	sessionDuration         = 30 * 24 * time.Hour
+	inviteDuration          = 7 * 24 * time.Hour
+	resetDuration           = time.Hour
+	setupTicketTTL          = 30 * time.Minute
+	resetCooldown           = 5 * time.Minute
+	maxJSONBodyBytes        = 1 << 20  // 1 MiB
+	maxUploadBody           = 12 << 20 // 12 MiB
+	maxAttachmentSize       = 10 << 20 // 10 MiB
 
 	// maxBackgroundJobs caps the background jobs that may run at once.
 	// More are dropped, so a flood of requests cannot pile up goroutines.
@@ -200,9 +206,7 @@ func (s *Server) runInBackground(r *http.Request, name string, job func(ctx cont
 		return
 	}
 	base := context.WithoutCancel(r.Context())
-	s.bgJobs.Add(1)
-	go func() {
-		defer s.bgJobs.Done()
+	s.bgJobs.Go(func() {
 		defer func() { <-s.bgSlots }()
 		if s.bgHook != nil {
 			s.bgHook()
@@ -210,7 +214,7 @@ func (s *Server) runInBackground(r *http.Request, name string, job func(ctx cont
 		ctx, cancel := context.WithTimeout(base, backgroundJobTimeout)
 		defer cancel()
 		job(ctx)
-	}()
+	})
 }
 
 // WaitBackground waits until every background job started by a request
@@ -270,7 +274,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	// CSRF protection on all mutating /api/v1/ requests unless authenticated purely via Bearer PAT.
 	if isMutatingMethod(r.Method) {
 		hasBearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
-		_, cookieErr := r.Cookie(sessionCookieName)
+		_, cookieErr := r.Cookie(s.sessionCookieName())
 		hasCookie := cookieErr == nil
 		if !hasBearer || hasCookie {
 			if !auth.CheckCSRF(r, s.cfg.PublicBaseURL) {
@@ -448,8 +452,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(dst); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
 			return false
 		}
@@ -469,8 +472,7 @@ func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		if errors.Is(err, io.EOF) {
 			return true
 		}
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
 			return false
 		}

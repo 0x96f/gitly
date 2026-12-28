@@ -3,7 +3,7 @@
 ## Backend contract
 
 - API base: `/api/v1`.
-- Session cookie: `gitly_session`.
+- Session cookie: `__Host-gitly_session` over HTTPS, `gitly_session` in local http dev. The name comes from the backend.
 - Mutating requests need header `X-Gitly-CSRF: 1` and a matching `Origin` or `Referer`.
 - Errors come back as `{"error": "..."}`.
 

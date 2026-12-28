@@ -131,12 +131,13 @@ The variable names, defaults, and meanings are in the [root README](../../README
 - `GITLY_PUBLIC_URL` and `GITLY_GIT_HTTP_URL` have all trailing slashes removed. `GITLY_PUBLIC_URL` is compared to the `Origin` header for CSRF and is used to build setup links.
 - Invalid values fall back silently, with no error or log line:
   - `GITLY_SSH_PORT` that is not an integer from 1 to 65535 becomes `2222`.
-  - `GITLY_SECURE_COOKIES` that `strconv.ParseBool` cannot parse becomes `false`. Accepted values are `1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False`.
+  - `GITLY_SECURE_COOKIES` that `strconv.ParseBool` cannot parse is treated as unset. The session cookie is then `Secure` when `GITLY_PUBLIC_URL` starts with `https://` (any case), and not otherwise. Accepted values are `1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False`.
 - Some values are checked by `Config.Validate`, and an invalid one stops `serve` at startup:
   - `GITLY_TRUSTED_PROXIES` that is not a comma-separated list of IPs or CIDRs, or `none`.
   - `GITLY_ATTACHMENT_QUOTA` that is not a byte count or a number with `KiB`, `MiB`, or `GiB`. `0` is allowed and means no limit.
   - `GITLY_MAX_PUSH_SIZE` that is not a valid size, is `0`, or is above `1GiB`.
   - `GITLY_MAX_REPO_SIZE` and `GITLY_REPO_QUOTA` that are not a byte count or a number with `KiB`, `MiB`, or `GiB`. `0` is allowed and means no limit.
+  - `GITLY_SESSION_IDLE_TIMEOUT` that is not a Go duration such as `24h` or `90m`, or is outside `5m` to `720h`. Only `serve` checks it. `migrate` and `admin` do not.
 - `GITLY_INSTANCE_NAME` and `GITLY_INSTANCE_DESCRIPTION` are trimmed. Empty means the default (`Gitly` and `Self-hosted git server and code collaboration`). A value that is not valid UTF-8, has a control or format character (CR, LF, tab, U+2028, bidi overrides), or is over 64 characters (name) or 200 (description) stops startup, because these values go into email headers. `GITLY_MAIL_FROM_NAME` defaults to the instance name and has the same character check. The web server reads the same two variables for the UI, so set them on both; the compose files and the SST deploy pass them to both. The name is also the authenticator app issuer; a `:` in it is shown as a space there.
 - `GITLY_SSH_HOST` and `GITLY_SSH_PORT` only change the clone URLs shown to users. The SSH listener uses `GITLY_SSH_ADDR`. Keep them consistent yourself.
 - The admin password is not trimmed. The admin username and email are.

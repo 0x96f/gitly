@@ -61,14 +61,17 @@ func TestDeleteExpiredAuthRecords(t *testing.T) {
 	ts := func(d time.Duration) string { return now.Add(d).UTC().Format(time.RFC3339) }
 	const day = 24 * time.Hour
 
-	// Sessions.
-	addSession := func(hash string, expires time.Duration) {
+	// Sessions. The idle timeout is the default 24h.
+	addSession := func(hash string, expires, lastSeen time.Duration) {
 		mustExec(t, conn, `INSERT INTO sessions (user_id, token_hash, expires_at, last_seen_at, created_at) VALUES (?, ?, ?, ?, ?)`,
-			u.ID, hash, ts(expires), ts(-2*day), ts(-2*day))
+			u.ID, hash, ts(expires), ts(lastSeen), ts(-2*day))
 	}
-	addSession("s-expired", -time.Hour)
-	addSession("s-expires-now", 0)
-	addSession("s-live", time.Hour)
+	addSession("s-expired", -time.Hour, -time.Hour)
+	addSession("s-expires-now", 0, -time.Hour)
+	addSession("s-live", time.Hour, -time.Hour)
+	addSession("s-idle", 7*day, -25*time.Hour)
+	addSession("s-idle-now", 7*day, -day)
+	addSession("s-seen-23h", 7*day, -23*time.Hour)
 
 	// Invite and reset links. Arguments are offsets from now; nil means NULL.
 	type tokenRow struct {
@@ -124,7 +127,7 @@ func TestDeleteExpiredAuthRecords(t *testing.T) {
 		t.Fatalf("DeleteExpiredAuthRecords: %v", err)
 	}
 
-	if got, want := remainingHashes(t, conn, "sessions"), []string{"s-live"}; !slices.Equal(got, want) {
+	if got, want := remainingHashes(t, conn, "sessions"), []string{"s-live", "s-seen-23h"}; !slices.Equal(got, want) {
 		t.Errorf("sessions left = %v, want %v", got, want)
 	}
 	wantTokens := []string{"t-claim-live-link-expired", "t-expired-recent", "t-live-old", "t-live-recent", "t-used-recent"}
@@ -134,11 +137,11 @@ func TestDeleteExpiredAuthRecords(t *testing.T) {
 	if got, want := remainingHashes(t, conn, "two_factor_challenges"), []string{"c-expired-recent", "c-live"}; !slices.Equal(got, want) {
 		t.Errorf("challenges left = %v, want %v", got, want)
 	}
-	if want := (store.AuthCleanupResult{Sessions: 2, AuthTokens: 3, Challenges: 1}); res != want {
+	if want := (store.AuthCleanupResult{Sessions: 4, AuthTokens: 3, Challenges: 1}); res != want {
 		t.Errorf("result = %+v, want %+v", res, want)
 	}
-	if res.Total() != 6 {
-		t.Errorf("Total() = %d, want 6", res.Total())
+	if res.Total() != 8 {
+		t.Errorf("Total() = %d, want 8", res.Total())
 	}
 
 	// The expired challenge that stays has its pending password cleared;
@@ -167,5 +170,33 @@ func TestDeleteExpiredAuthRecords(t *testing.T) {
 	res, err = st.DeleteExpiredAuthRecords(ctx, now)
 	if err != nil || res.Total() != 0 {
 		t.Errorf("second run = %+v, %v; want nothing deleted", res, err)
+	}
+}
+
+func TestDeleteExpiredAuthRecordsUsesIdleTimeout(t *testing.T) {
+	ctx := context.Background()
+	st, conn := newTestStoreWithDB(t)
+	st.SetSessionIdleTimeout(2 * time.Hour)
+	u := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	ts := func(d time.Duration) string { return now.Add(d).UTC().Format(time.RFC3339) }
+	for hash, lastSeen := range map[string]time.Duration{
+		"s-idle-3h":   -3 * time.Hour,
+		"s-active-1h": -time.Hour,
+	} {
+		mustExec(t, conn, `INSERT INTO sessions (user_id, token_hash, expires_at, last_seen_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+			u.ID, hash, ts(7*24*time.Hour), ts(lastSeen), ts(-4*time.Hour))
+	}
+
+	res, err := st.DeleteExpiredAuthRecords(ctx, now)
+	if err != nil {
+		t.Fatalf("DeleteExpiredAuthRecords: %v", err)
+	}
+	if got, want := remainingHashes(t, conn, "sessions"), []string{"s-active-1h"}; !slices.Equal(got, want) {
+		t.Errorf("sessions left = %v, want %v", got, want)
+	}
+	if res.Sessions != 1 {
+		t.Errorf("Sessions = %d, want 1", res.Sessions)
 	}
 }

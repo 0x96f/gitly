@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -1178,5 +1179,110 @@ func TestProfileReadme(t *testing.T) {
 	}
 	if err := st.SetProfileReadme(ctx, 999999, "x"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("set missing user err = %v, want ErrNotFound", err)
+	}
+}
+
+// newSessionAt creates a live session for userID and sets its last_seen_at
+// to lastSeen, as if the last request came then.
+func newSessionAt(t *testing.T, st *store.Store, conn *sql.DB, userID int64, hash string, lastSeen time.Time) {
+	t.Helper()
+	if _, err := st.CreateSession(context.Background(), userID, hash, time.Now().Add(7*24*time.Hour)); err != nil {
+		t.Fatalf("create session %s: %v", hash, err)
+	}
+	mustExec(t, conn, `UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?`, lastSeen.UTC().Format(time.RFC3339), hash)
+}
+
+func sessionLastSeen(t *testing.T, conn *sql.DB, hash string) time.Time {
+	t.Helper()
+	var raw string
+	if err := conn.QueryRow(`SELECT last_seen_at FROM sessions WHERE token_hash = ?`, hash).Scan(&raw); err != nil {
+		t.Fatalf("read last_seen_at of %s: %v", hash, err)
+	}
+	ts, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		t.Fatalf("parse last_seen_at %q: %v", raw, err)
+	}
+	return ts
+}
+
+func TestGetSessionUserTouchIsThrottled(t *testing.T) {
+	ctx := context.Background()
+	st, conn := newTestStoreWithDB(t)
+	u := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+
+	recent := time.Now().Add(-30 * time.Second).UTC().Truncate(time.Second)
+	newSessionAt(t, st, conn, u.ID, "sess-recent", recent)
+	if _, err := st.GetSessionUser(ctx, "sess-recent"); err != nil {
+		t.Fatalf("GetSessionUser recent: %v", err)
+	}
+	if got := sessionLastSeen(t, conn, "sess-recent"); !got.Equal(recent) {
+		t.Errorf("last_seen_at seen 30s ago was rewritten: got %v, want %v", got, recent)
+	}
+
+	stale := time.Now().Add(-2 * time.Minute)
+	newSessionAt(t, st, conn, u.ID, "sess-stale", stale)
+	if _, err := st.GetSessionUser(ctx, "sess-stale"); err != nil {
+		t.Fatalf("GetSessionUser stale: %v", err)
+	}
+	if got := sessionLastSeen(t, conn, "sess-stale"); time.Since(got) > 5*time.Second {
+		t.Errorf("last_seen_at seen 2m ago was not updated: got %v", got)
+	}
+}
+
+// A failed last_seen_at write must not turn a valid session into an
+// anonymous request.
+func TestGetSessionUserTouchFailureKeepsUserSignedIn(t *testing.T) {
+	ctx := context.Background()
+	st, conn := newTestStoreWithDB(t)
+	u := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+
+	old := time.Now().Add(-10 * time.Minute).UTC().Truncate(time.Second)
+	newSessionAt(t, st, conn, u.ID, "sess", old)
+	mustExec(t, conn, `CREATE TRIGGER fail_touch BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'boom'); END;`)
+
+	got, err := st.GetSessionUser(ctx, "sess")
+	if err != nil {
+		t.Fatalf("GetSessionUser with failing touch = %v, want the user", err)
+	}
+	if got.ID != u.ID {
+		t.Fatalf("GetSessionUser returned user %d, want %d", got.ID, u.ID)
+	}
+	if seen := sessionLastSeen(t, conn, "sess"); !seen.Equal(old) {
+		t.Errorf("last_seen_at changed despite the failing trigger: %v", seen)
+	}
+}
+
+func TestGetSessionUserIdleTimeout(t *testing.T) {
+	ctx := context.Background()
+	st, conn := newTestStoreWithDB(t)
+	u := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+	now := time.Now()
+
+	// Default 24h. expires_at is a week away in both cases.
+	newSessionAt(t, st, conn, u.ID, "sess-25h", now.Add(-25*time.Hour))
+	if _, err := st.GetSessionUser(ctx, "sess-25h"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("session idle for 25h: err = %v, want ErrNotFound", err)
+	}
+	newSessionAt(t, st, conn, u.ID, "sess-23h", now.Add(-23*time.Hour))
+	if _, err := st.GetSessionUser(ctx, "sess-23h"); err != nil {
+		t.Errorf("session idle for 23h: %v, want the user", err)
+	}
+
+	// A shorter configured timeout.
+	st.SetSessionIdleTimeout(2 * time.Hour)
+	newSessionAt(t, st, conn, u.ID, "sess-3h", now.Add(-3*time.Hour))
+	if _, err := st.GetSessionUser(ctx, "sess-3h"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("session idle for 3h with 2h timeout: err = %v, want ErrNotFound", err)
+	}
+	newSessionAt(t, st, conn, u.ID, "sess-1h", now.Add(-time.Hour))
+	if _, err := st.GetSessionUser(ctx, "sess-1h"); err != nil {
+		t.Errorf("session idle for 1h with 2h timeout: %v, want the user", err)
+	}
+
+	// Zero or negative values keep the current setting.
+	st.SetSessionIdleTimeout(0)
+	st.SetSessionIdleTimeout(-time.Hour)
+	if _, err := st.GetSessionUser(ctx, "sess-3h"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("after SetSessionIdleTimeout(0): err = %v, want ErrNotFound", err)
 	}
 }

@@ -126,7 +126,8 @@ services:
       GITLY_GIT_HTTP_URL: ${GITLY_GIT_HTTP_URL:-http://localhost:8080}
       GITLY_SSH_HOST: ${GITLY_SSH_HOST:-localhost}
       GITLY_SSH_PORT: ${GITLY_SSH_PORT:-2222}
-      GITLY_SECURE_COOKIES: ${GITLY_SECURE_COOKIES:-false}
+      GITLY_SECURE_COOKIES: ${GITLY_SECURE_COOKIES:-}
+      GITLY_SESSION_IDLE_TIMEOUT: ${GITLY_SESSION_IDLE_TIMEOUT:-}
       # Optional: bootstrap the initial admin user on startup when no admin exists yet
       GITLY_ADMIN_USERNAME: ${GITLY_ADMIN_USERNAME:-}
       GITLY_ADMIN_EMAIL: ${GITLY_ADMIN_EMAIL:-}

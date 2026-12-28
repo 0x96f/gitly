@@ -35,7 +35,7 @@ Callers handle the errors like this:
 
 `store.DeleteExpiredAuthRecords` deletes sign-in records that can never be used again, in one transaction. `api.RunMaintenance` calls it at startup and every hour ([background work](architecture.md#background-work)). It deletes:
 
-- Sessions whose `expires_at` has passed.
+- Sessions whose `expires_at` has passed, or whose `last_seen_at` is at or before now minus `GITLY_SESSION_IDLE_TIMEOUT`.
 - Invite and reset links created more than 24 hours ago that are used, or unclaimed and expired, or claimed with an expired setup ticket (`claim_expires_at`). A claimed link stays valid until its ticket expires, even after `expires_at`, so claimed links are judged by `claim_expires_at` only. The 24 hours keep recent reset rows for the forgot-password cooldown (`HasRecentAuthToken`).
 - Two-factor challenges that expired more than 24 hours ago. The rows stay for a day so the failed-code limit still counts them ([security.md](security.md#two-factor-sign-in)). Challenges are also cleaned up when a new one is created.
 
@@ -65,7 +65,7 @@ Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and
 | --- | --- | --- |
 | `users` | Accounts | `username` and `email` are `UNIQUE COLLATE NOCASE`. `role` is `CHECK` in (`admin`, `user`). `password_hash` is nullable (invited users have none until setup). `is_active` is a 0/1 int. `must_change_password` is an unused 0/1 column that the API never returns. `avatar_key` is the storage key of the user's avatar, or NULL for none. It is `json:"-"`; the API exposes `avatar_url` instead. `profile_readme` is the user's profile README Markdown (`TEXT NOT NULL DEFAULT ''`). It is not part of the `User` JSON. Read it with `GetProfileReadme` and write it with `SetProfileReadme`. |
 | `invite_tokens` | One-time invite and password reset links | `kind` is `CHECK` in (`invite`, `reset`). Stores `token_hash` only. Opening a link sets `claimed_at`, `claim_hash` (hash of the setup ticket, unique when set), and `claim_expires_at`. `used_at` is set when the password is saved, or when a newer link revokes this one. Cascade on user delete. Dead rows are deleted by the [cleanup job](#cleanup). See [security.md](security.md#invite-setup-and-reset). |
-| `sessions` | Web sessions | Stores `token_hash` only. `expires_at`, `last_seen_at`. Cascade on user delete. Expired rows are deleted by the [cleanup job](#cleanup). |
+| `sessions` | Web sessions | Stores `token_hash` only. `expires_at`, `last_seen_at`. Cascade on user delete. Expired or idle rows (no use within the idle timeout) are deleted by the [cleanup job](#cleanup). |
 | `ssh_keys` | User SSH public keys | `fingerprint` is globally `UNIQUE` (the same key cannot be on two accounts). |
 | `user_two_factor` | Two-factor settings, one row per user | Primary key `user_id`, cascade on user delete. `totp_secret` and `totp_pending_secret` are AES-GCM ciphertext (`auth.SecretBox`, context `totp:<user id>`), never plaintext. `totp_enabled_at` and `email_enabled_at` are set when a method is on. `totp_last_step` is the newest accepted TOTP time step; `AdvanceTOTPStep` only moves it forward, so a code cannot be used twice. No row means everything is off. |
 | `two_factor_recovery_codes` | Single-use recovery codes | SHA-256 of the normalized code only. `used_at` is set when used. Cascade on user delete. |

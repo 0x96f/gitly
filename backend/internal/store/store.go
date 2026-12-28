@@ -15,14 +15,31 @@ var (
 	ErrInvalidInput = errors.New("invalid input")
 )
 
+// defaultSessionIdleTimeout is the session idle timeout a new Store uses
+// until SetSessionIdleTimeout changes it.
+const defaultSessionIdleTimeout = 24 * time.Hour
+
 // Store wraps a SQLite database connection and provides Gitly's data access layer.
 type Store struct {
 	db *sql.DB
+	// sessionIdleTimeout is how long a web session may go without a
+	// request before GetSessionUser rejects it and cleanup deletes it.
+	sessionIdleTimeout time.Duration
 }
 
 // New constructs a Store backed by db.
 func New(db *sql.DB) *Store {
-	return &Store{db: db}
+	return &Store{db: db, sessionIdleTimeout: defaultSessionIdleTimeout}
+}
+
+// SetSessionIdleTimeout sets how long a web session may go without a
+// request before it is signed out. A value of zero or less keeps the
+// current setting. Call it once at startup, before the Store is shared
+// between goroutines: the field is not guarded by a lock.
+func (s *Store) SetSessionIdleTimeout(d time.Duration) {
+	if d > 0 {
+		s.sessionIdleTimeout = d
+	}
 }
 
 // DB returns the underlying *sql.DB handle.

@@ -302,6 +302,9 @@ func cmdServe() error {
 	defer conn.Close()
 
 	st := store.New(conn)
+	// Set before serving: the request middleware and the hourly cleanup
+	// both read it from this Store.
+	st.SetSessionIdleTimeout(cfg.SessionIdleTimeout)
 
 	if err := bootstrapAdmin(context.Background(), cfg, st); err != nil {
 		return fmt.Errorf("bootstrap admin: %w", err)

@@ -27,7 +27,8 @@ func (r AuthCleanupResult) Total() int64 {
 // DeleteExpiredAuthRecords deletes sign-in records that can never be used
 // again, in one transaction. now is the current time.
 //
-//   - Sessions whose expires_at is at or before now.
+//   - Sessions whose expires_at is at or before now, or whose last_seen_at
+//     is at or before now minus the session idle timeout.
 //   - Invite and reset links created more than 24 hours ago that are used,
 //     or unclaimed and expired, or claimed with an expired setup ticket. A
 //     claimed link is accepted until claim_expires_at even after expires_at
@@ -44,7 +45,8 @@ func (s *Store) DeleteExpiredAuthRecords(ctx context.Context, now time.Time) (Au
 	}
 	defer tx.Rollback()
 
-	r, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, nowStr)
+	r, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?`,
+		nowStr, formatTimeUTC(now.Add(-s.sessionIdleTimeout)))
 	if err != nil {
 		return res, fmt.Errorf("delete expired sessions: %w", err)
 	}

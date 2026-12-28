@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ func setSecurityHeaders(w http.ResponseWriter) {
 
 func (s *Server) withAuth(r *http.Request) *http.Request {
 	// 1. Session cookie
-	if c, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+	if c, err := r.Cookie(s.sessionCookieName()); err == nil && strings.TrimSpace(c.Value) != "" {
 		tokenHash := auth.HashToken(strings.TrimSpace(c.Value))
 		if user, err := s.store.GetSessionUser(r.Context(), tokenHash); err == nil && user != nil {
 			ctx := context.WithValue(r.Context(), ctxKeyUser, user)
@@ -43,8 +44,8 @@ func (s *Server) withAuth(r *http.Request) *http.Request {
 
 	// 2. Optional Bearer PAT
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-	if strings.HasPrefix(authHeader, "Bearer ") {
-		rawToken := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if after, ok := strings.CutPrefix(authHeader, "Bearer "); ok {
+		rawToken := strings.TrimSpace(after)
 		if rawToken != "" {
 			tokenHash := auth.HashToken(rawToken)
 			if user, scopes, err := s.store.AuthenticatePAT(r.Context(), "", tokenHash); err == nil && user != nil {
@@ -175,10 +176,8 @@ func (s *Server) resolveRepo(w http.ResponseWriter, r *http.Request, requireWrit
 
 func hasPATScope(scopes []string, allowed ...string) bool {
 	for _, s := range scopes {
-		for _, want := range allowed {
-			if s == want {
-				return true
-			}
+		if slices.Contains(allowed, s) {
+			return true
 		}
 	}
 	return false

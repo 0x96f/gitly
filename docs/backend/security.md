@@ -4,7 +4,7 @@
 
 | Credential | Format | Stored as | Lifetime | Where |
 | --- | --- | --- | --- | --- |
-| Session token | `gls_` + 32 random bytes, base64url | SHA-256 hex in `sessions.token_hash` | 30 days (`sessionDuration`) | Cookie `gitly_session`: HttpOnly, `SameSite=Lax`, path `/`, `Secure` only if `GITLY_SECURE_COOKIES` is true |
+| Session token | `gls_` + 32 random bytes, base64url | SHA-256 hex in `sessions.token_hash` | Ends 30 days after sign-in (`sessionDuration`), or after `GITLY_SESSION_IDLE_TIMEOUT` with no request (default 24 hours) | Cookie `__Host-gitly_session` when Secure, else `gitly_session`: HttpOnly, `SameSite=Lax`, path `/`. Secure if `GITLY_SECURE_COOKIES` is a valid boolean, else when `GITLY_PUBLIC_URL` starts with `https://` |
 | Invite/reset link token | `gli_` (invite) or `glr_` (reset) + 32 random bytes | SHA-256 hex in `invite_tokens.token_hash` | Invite and admin reset 7 days (`inviteDuration`); forgot password 1 hour (`resetDuration`). Spent when first opened | Emailed. Returned in `setup_url` only when the email could not be sent |
 | Setup ticket | `glt_` + 32 random bytes | SHA-256 hex in `invite_tokens.claim_hash` | 30 minutes (`setupTicketTTL`), single use | Returned by the claim endpoint; the setup page keeps it in memory |
 | Personal access token | `glp_` + 32 random bytes | SHA-256 hex in `personal_access_tokens` | Optional `expires_in_days` (1 to 3650), else no expiry | `Authorization: Bearer ...` or HTTP Basic password |
@@ -20,13 +20,13 @@ Details:
 - `auth.VerifyPassword` parses the PHC string and compares in constant time. It rejects unknown algorithms or versions.
 - The minimum password length is 8 (checked in the API handlers and `main.go`, not in `auth`).
 - Plaintext secrets are never in JSON models. `PersonalAccessToken.TokenHash` and `User.PasswordHash` are `json:"-"`. The PAT list returns only the 12-character `token_prefix`.
-- Expired sessions and dead sign-in records are deleted by the hourly cleanup job. Lookups already ignore them, so this only frees rows ([database.md](database.md#cleanup)).
+- Expired and idle sessions, and dead sign-in records, are deleted by the hourly cleanup job. Lookups already ignore them, so this only frees rows ([database.md](database.md#cleanup)).
 
 ## Request authentication (`api/middleware.go` `withAuth`)
 
 Runs for every `/api/v1/*` request, after the CSRF check:
 
-1. If a `gitly_session` cookie is present, hash it and look it up with `Store.GetSessionUser`. It joins `users`, requires `expires_at > now` and `is_active = 1`, and updates `last_seen_at`. If valid, the request is a session request.
+1. If the session cookie is present, hash it and look it up with `Store.GetSessionUser`. The cookie name is `__Host-gitly_session` when cookies are Secure, and `gitly_session` otherwise. In Secure mode the plain name is not read at all, so a sibling subdomain cannot plant a session. The lookup joins `users`, and requires `expires_at > now`, `last_seen_at` later than now minus `GITLY_SESSION_IDLE_TIMEOUT`, and `is_active = 1`. It sets `last_seen_at` to now only when the stored value is more than a minute old, so the idle clock can run up to a minute behind the last request. That write is best effort. If it fails, the error is logged and the request stays signed in. If valid, the request is a session request.
 2. Otherwise, if `Authorization: Bearer <token>` is present, `Store.AuthenticatePAT("", hash)` checks the token hash, `is_active = 1`, and `expires_at` (null or in the future). It updates `last_used_at`. The user and scopes are put in the request context.
 3. Otherwise the request is anonymous. Handlers decide whether that is allowed.
 
@@ -75,7 +75,7 @@ The admin user list returns `pending_setup: true` for a user who has not set a p
 
 On every mutating request to `/api/v1/` (any method except GET, HEAD, OPTIONS):
 
-- The check runs **unless** the request has an `Authorization: Bearer ...` header **and** no `gitly_session` cookie. So Bearer-only API clients skip CSRF. A request with a cookie always needs it, even if it also has a Bearer header.
+- The check runs **unless** the request has an `Authorization: Bearer ...` header **and** no session cookie (`__Host-gitly_session` when cookies are Secure, else `gitly_session`). So Bearer-only API clients skip CSRF. A request with a cookie always needs it, even if it also has a Bearer header.
 - The check requires the header `X-Gitly-CSRF: 1`.
 - If `Origin` is present, it must match the origin of `GITLY_PUBLIC_URL` (scheme and host, default ports `:80` and `:443` removed). If there is no `Origin` but there is a `Referer`, the Referer's origin must match. `Origin: null` and unparseable values fail. If neither header is present, the request passes.
 - Failure: 403 `CSRF validation failed`.

@@ -12,9 +12,19 @@ import (
 	"gitly/internal/store"
 )
 
+// sessionCookieName returns the session cookie name. With Secure cookies it
+// is the __Host- name only. The plain name is not accepted as a fallback,
+// because a sibling subdomain could set it (cookie tossing).
+func (s *Server) sessionCookieName() string {
+	if s.cfg.SecureCookies {
+		return secureSessionCookieName
+	}
+	return insecureSessionCookieName
+}
+
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
+		Name:     s.sessionCookieName(),
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
@@ -26,7 +36,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 
 func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
+		Name:     s.sessionCookieName(),
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
@@ -113,7 +123,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+	if c, err := r.Cookie(s.sessionCookieName()); err == nil && strings.TrimSpace(c.Value) != "" {
 		_ = s.store.DeleteSession(r.Context(), auth.HashToken(strings.TrimSpace(c.Value)))
 	}
 	s.clearSessionCookie(w)
@@ -342,7 +352,7 @@ func (s *Server) handleAuthChangePassword(w http.ResponseWriter, r *http.Request
 
 	// Invalidate all existing sessions and re-issue a fresh session cookie if using session auth.
 	_ = s.store.DeleteUserSessions(r.Context(), user.ID)
-	if _, err := r.Cookie(sessionCookieName); err == nil {
+	if _, err := r.Cookie(s.sessionCookieName()); err == nil {
 		_ = s.createAndSetSession(w, r, user.ID)
 	}
 

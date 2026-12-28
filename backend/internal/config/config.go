@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -24,7 +25,16 @@ type Config struct {
 	SSHHost        string
 	SSHPort        int
 	DataDir        string
-	SecureCookies  bool
+
+	// SecureCookies sets the Secure flag on the session cookie. It comes
+	// from GITLY_SECURE_COOKIES when that is a valid boolean. Otherwise it
+	// is true when PublicBaseURL starts with https://.
+	SecureCookies bool
+
+	// SessionIdleTimeout signs a web session out after this long without a
+	// request. It comes from GITLY_SESSION_IDLE_TIMEOUT (default 24h, from
+	// MinSessionIdleTimeout to MaxSessionIdleTimeout).
+	SessionIdleTimeout time.Duration
 
 	// DBFile and ReposRoot override the default paths under DataDir. Empty
 	// means use the default. Read them through DBPath and ReposDir.
@@ -121,7 +131,20 @@ type Config struct {
 	// repoQuotaErr is set when GITLY_REPO_QUOTA does not parse. Validate
 	// returns it.
 	repoQuotaErr error
+
+	// sessionIdleTimeoutErr is set when GITLY_SESSION_IDLE_TIMEOUT does not
+	// parse or is out of range. Validate returns it.
+	sessionIdleTimeoutErr error
 }
+
+// Default and limits for GITLY_SESSION_IDLE_TIMEOUT. The maximum is the
+// absolute session lifetime of 30 days: a longer idle timeout would never
+// take effect.
+const (
+	DefaultSessionIdleTimeout = 24 * time.Hour
+	MinSessionIdleTimeout     = 5 * time.Minute
+	MaxSessionIdleTimeout     = 720 * time.Hour
+)
 
 // Names accepted by GITLY_MAIL_PROVIDER.
 const (
@@ -224,12 +247,19 @@ func LoadFromEnv(getenv func(string) string) Config {
 		}
 	}
 
-	secureCookies := false
+	publicBaseURL := strings.TrimRight(get("GITLY_PUBLIC_URL", "http://localhost:3000"), "/")
+
+	// An explicit, valid GITLY_SECURE_COOKIES wins. Unset, empty, or invalid
+	// values fall back to Secure cookies whenever the public URL is HTTPS,
+	// so a typo cannot quietly send the session cookie over plain HTTP.
+	secureCookies := strings.HasPrefix(strings.ToLower(publicBaseURL), "https://")
 	if raw := strings.TrimSpace(getenv("GITLY_SECURE_COOKIES")); raw != "" {
 		if b, err := strconv.ParseBool(raw); err == nil {
 			secureCookies = b
 		}
 	}
+
+	sessionIdleTimeout, sessionIdleTimeoutErr := parseSessionIdleTimeout(getenv("GITLY_SESSION_IDLE_TIMEOUT"))
 
 	trustedProxies := auth.DefaultTrustedProxies()
 	mailProvider := strings.ToLower(strings.TrimSpace(getenv("GITLY_MAIL_PROVIDER")))
@@ -315,14 +345,18 @@ func LoadFromEnv(getenv func(string) string) Config {
 	return Config{
 		HTTPAddr:       get("GITLY_HTTP_ADDR", "127.0.0.1:8080"),
 		SSHAddr:        get("GITLY_SSH_ADDR", "127.0.0.1:2222"),
-		PublicBaseURL:  strings.TrimRight(get("GITLY_PUBLIC_URL", "http://localhost:3000"), "/"),
+		PublicBaseURL:  publicBaseURL,
 		GitHTTPBaseURL: strings.TrimRight(get("GITLY_GIT_HTTP_URL", "http://localhost:8080"), "/"),
 		SSHHost:        get("GITLY_SSH_HOST", "localhost"),
 		SSHPort:        sshPort,
 		DataDir:        get("GITLY_DATA_DIR", "./data"),
 		SecureCookies:  secureCookies,
-		DBFile:         strings.TrimSpace(getenv("GITLY_DB_PATH")),
-		ReposRoot:      strings.TrimSpace(getenv("GITLY_REPOS_DIR")),
+
+		SessionIdleTimeout:    sessionIdleTimeout,
+		sessionIdleTimeoutErr: sessionIdleTimeoutErr,
+
+		DBFile:    strings.TrimSpace(getenv("GITLY_DB_PATH")),
+		ReposRoot: strings.TrimSpace(getenv("GITLY_REPOS_DIR")),
 
 		StorageType:   strings.ToLower(get("GITLY_STORAGE_TYPE", "local")),
 		S3Endpoint:    strings.TrimRight(strings.TrimSpace(getenv("GITLY_S3_ENDPOINT")), "/"),
@@ -365,6 +399,24 @@ func LoadFromEnv(getenv func(string) string) Config {
 	}
 }
 
+// parseSessionIdleTimeout parses GITLY_SESSION_IDLE_TIMEOUT. A blank value
+// gives the default. A value that does not parse or is out of range gives
+// the default and an error, so Validate stops the server from starting.
+func parseSessionIdleTimeout(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultSessionIdleTimeout, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return DefaultSessionIdleTimeout, fmt.Errorf("GITLY_SESSION_IDLE_TIMEOUT: invalid duration %q: use a Go duration such as 24h or 90m", raw)
+	}
+	if d < MinSessionIdleTimeout || d > MaxSessionIdleTimeout {
+		return DefaultSessionIdleTimeout, fmt.Errorf("GITLY_SESSION_IDLE_TIMEOUT: %q is out of range: must be between 5m and 720h", raw)
+	}
+	return d, nil
+}
+
 // parseSizeEnv reads a byte size from the env var key with ParseByteSize.
 // An unset or blank value gives fallback. A value that does not parse gives
 // fallback and an error naming the variable.
@@ -383,7 +435,7 @@ func parseSizeEnv(getenv func(string) string, key string, fallback int64) (int64
 // Validate returns an error for settings that were set but could not be
 // parsed. The serve command refuses to start when it fails.
 func (c Config) Validate() error {
-	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr, c.maxRepoSizeErr, c.repoQuotaErr, c.mailProviderErr, c.instanceErr, c.mailFromNameErr)
+	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr, c.maxRepoSizeErr, c.repoQuotaErr, c.mailProviderErr, c.instanceErr, c.mailFromNameErr, c.sessionIdleTimeoutErr)
 }
 
 // MailConfigured reports whether every setting the selected provider needs

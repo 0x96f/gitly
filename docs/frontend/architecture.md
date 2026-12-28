@@ -28,7 +28,7 @@ browser  ---------> | web server (Vite dev / server.mjs)      |
                     |    route beforeLoad / loader        ||  |
                     |    createServerFn --- fetch + cookie -> | backend (Go)
                     +-----------------------------------------+   /api/v1
-                                                                   gitly_session cookie
+                                                                   session cookie (__Host-gitly_session on HTTPS)
 browser (after hydration): api.* in lib/api.ts ---> /api/v1 (same origin, via proxy)
 ```
 

@@ -290,7 +290,8 @@ GITLY_PUBLIC_URL=https://git.developer.com
 GITLY_GIT_HTTP_URL=https://git.developer.com
 GITLY_SSH_HOST=git.developer.com        # Use ssh.git.developer.com if using Cloudflare Option B
 GITLY_SSH_PORT=2222
-GITLY_SECURE_COOKIES=true
+# Cookies are Secure automatically because GITLY_PUBLIC_URL is https://.
+# Set GITLY_SECURE_COOKIES only to override that.
 
 # Optional: leave blank to create the admin via CLI after startup
 GITLY_ADMIN_USERNAME=
@@ -320,7 +321,8 @@ Why each URL setting matters:
 
 - `GITLY_PUBLIC_URL` must match the exact origin browsers open (`https://git.developer.com`, no trailing slash). Gitly validates the `Origin` / `Referer` header against it for CSRF protection and uses it to build invite and password-reset links.
 - `GITLY_GIT_HTTP_URL` sets the HTTPS clone URL shown in the UI. Setting it to `https://git.developer.com` works out of the box because `web/server.mjs` proxies Git Smart HTTP (`/:owner/:repo.git/...`) to the backend.
-- `GITLY_SECURE_COOKIES=true` adds the `Secure` flag to the `gitly_session` cookie so browsers only send it over HTTPS.
+- The session cookie is `Secure` when `GITLY_PUBLIC_URL` starts with `https://`, so browsers only send it over HTTPS. Set `GITLY_SECURE_COOKIES=true` or `false` only to override that. On HTTPS the cookie is named `__Host-gitly_session`. Upgrading a deployment that now uses Secure cookies signs every user out once, because the old `gitly_session` cookie is no longer read.
+- `GITLY_SESSION_IDLE_TIMEOUT` (default `24h`, from `5m` to `720h`) signs a web session out after that long with no request. Sessions also end 30 days after sign-in.
 - Email is off when `GITLY_MAIL_PROVIDER` is empty. The other mail settings are then ignored, and the backend logs that. Set it to `cloudflare` or `resend`, and that provider must have all its settings: `GITLY_CF_ACCOUNT_ID`, `GITLY_CF_API_TOKEN`, and `GITLY_MAIL_FROM` for `cloudflare`, or `GITLY_RESEND_API_KEY` and `GITLY_MAIL_FROM` for `resend`. Otherwise the backend stops at startup. If you used Cloudflare email before `GITLY_MAIL_PROVIDER` existed, add `GITLY_MAIL_PROVIDER=cloudflare`. See [Choosing an email provider](../README.md#choosing-an-email-provider).
 
 ### Bind HTTP ports to loopback only
@@ -421,7 +423,7 @@ sudo systemctl reload caddy
 
 ## 5. Verify the deployment
 
-1. **Web UI and cookies:** Open `https://git.developer.com` in a browser and sign in with your admin account. Create a test repository to confirm CSRF validation passes (`GITLY_PUBLIC_URL` matches) and check in browser DevTools that `gitly_session` has `HttpOnly` and `Secure`.
+1. **Web UI and cookies:** Open `https://git.developer.com` in a browser and sign in with your admin account. Create a test repository to confirm CSRF validation passes (`GITLY_PUBLIC_URL` matches) and check in browser DevTools that `__Host-gitly_session` has `HttpOnly`, `Secure`, and `Path=/`.
 2. **Git over HTTPS:** Create a Personal Access Token (`glp_...`) under **Settings -> Access Tokens** with `repo:read` and `repo:write`, then clone and push:
 
    ```bash
@@ -506,4 +508,4 @@ SQLite migrations run automatically when the backend starts.
 - **Git push size limit:** One push may send at most `GITLY_MAX_PUSH_SIZE` (default and maximum 1 GiB) over HTTPS or SSH. A larger push is rejected and creates no refs. Each repo is also capped by `GITLY_MAX_REPO_SIZE` (default 3 GiB), and each user's repos together by `GITLY_REPO_QUOTA` (default 10 GiB). These caps are approximate, and concurrent pushes can overshoot ([backend/git.md](backend/git.md#repository-size-limits)). Still watch free disk space: the data disk also holds the database.
 - **Timeouts:** REST API requests must send their body within 30 seconds and get their response within 60 seconds (uploads 5 and 6 minutes). Git HTTP transfers and downloads are cut off after 60 seconds without progress and after 1 hour in total. Git SSH connections close after 5 minutes without traffic, and each Git command stops after 1 hour ([backend/security.md](backend/security.md#timeouts)). Pushes or clones that take longer than an hour fail.
 - **In-memory email queue:** Notification emails wait in a 256-slot in-memory queue and are lost if the backend crashes. Invite and admin reset emails are sent synchronously.
-- **Cleanup:** At startup and every hour, the backend deletes expired sessions and dead invite, reset, and two-factor records. It also removes or restores repo directories that a delete left behind ([backend/database.md](backend/database.md#cleanup)). Attachment objects of a deleted repo are deleted once. A failed delete is logged and not retried.
+- **Cleanup:** At startup and every hour, the backend deletes expired and idle sessions and dead invite, reset, and two-factor records. It also removes or restores repo directories that a delete left behind ([backend/database.md](backend/database.md#cleanup)). Attachment objects of a deleted repo are deleted once. A failed delete is logged and not retried.
