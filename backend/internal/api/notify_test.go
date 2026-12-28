@@ -822,3 +822,147 @@ func TestMentionedUsersHiddenOnPrivateRepo(t *testing.T) {
 		t.Fatalf("stranger GET private issue: %d %s", resp.StatusCode, data)
 	}
 }
+
+// assignPath is the assignees endpoint of an issue or pull request.
+func assignPath(kind string, number int) string {
+	return fmt.Sprintf("/api/v1/repos/olivia/proj/%s/%d/assignees", kind, number)
+}
+
+func TestIssueAssignedEmails(t *testing.T) {
+	f := newApprovalFixture(t, false, 0)
+	olivia := f.clients["olivia"]
+	issue := mustDo(t, olivia, http.StatusCreated, http.MethodPost, "/api/v1/repos/olivia/proj/issues", map[string]any{"title": "Crash"})
+	number := int(issue["issue"].(map[string]any)["number"].(float64))
+	path := assignPath("issues", number)
+	f.env.recipients()
+
+	// Only the newly assigned user is emailed.
+	mustDo(t, olivia, http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wanda")})
+	expectOneEmail(t, f.env, "wanda@example.com", "[olivia/proj] Crash (#1)", "olivia assigned you to issue #1")
+	expectRecipients(t, f.env, "assign wanda", "wanda")
+
+	// Saving the same set again emails nobody.
+	mustDo(t, olivia, http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wanda")})
+	expectRecipients(t, f.env, "same set saved again")
+
+	// Adding a second user emails only that user.
+	mustDo(t, olivia, http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wanda", "wes")})
+	expectRecipients(t, f.env, "add wes", "wes")
+
+	// Removing someone emails nobody.
+	mustDo(t, olivia, http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wes")})
+	expectRecipients(t, f.env, "remove wanda")
+
+	// Assigning yourself emails nobody.
+	mustDo(t, olivia, http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wes", "olivia")})
+	expectRecipients(t, f.env, "self assign")
+}
+
+func TestIssueAssignedSkipsPlaceholderAddress(t *testing.T) {
+	f := newApprovalFixture(t, false, 0)
+	f.env.createAdmin("ghost", "ghost@gitly.local", "AdminPass123!")
+	ghost := f.env.newClient()
+	ghost.login("ghost", "AdminPass123!")
+	olivia := f.clients["olivia"]
+	mustDo(t, olivia, http.StatusCreated, http.MethodPost, "/api/v1/repos/olivia/proj/issues", map[string]any{"title": "Crash"})
+	// A commenter is an eligible assignee.
+	mustDo(t, ghost, http.StatusCreated, http.MethodPost, "/api/v1/repos/olivia/proj/issues/1/comments", map[string]string{"body": "hi"})
+	f.env.recipients()
+
+	user, err := f.env.store.GetUserByUsername(context.Background(), "ghost", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, olivia, http.StatusOK, http.MethodPut, assignPath("issues", 1), map[string]any{"user_ids": []int64{user.ID}})
+	expectRecipients(t, f.env, "assign placeholder address")
+}
+
+func TestPRAssignedEmails(t *testing.T) {
+	f := newApprovalFixture(t, false, 1)
+	pr := f.openPR(t, "alice", "feat1", "Add feature")
+	f.env.recipients()
+	path := assignPath("pulls", pr)
+
+	mustDo(t, f.clients["olivia"], http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wanda")})
+	expectOneEmail(t, f.env, "wanda@example.com", "[olivia/proj] Add feature (#1)", "olivia assigned you to pull request #1")
+	expectRecipients(t, f.env, "assign wanda", "wanda")
+
+	mustDo(t, f.clients["olivia"], http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wanda")})
+	expectRecipients(t, f.env, "same set saved again")
+
+	mustDo(t, f.clients["olivia"], http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wanda", "wes")})
+	expectRecipients(t, f.env, "add wes", "wes")
+
+	mustDo(t, f.clients["wes"], http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wanda", "wes")})
+	mustDo(t, f.clients["wes"], http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wes")})
+	mustDo(t, f.clients["wes"], http.StatusOK, http.MethodPut, path, map[string]any{"user_ids": f.idsOf("wes", "olivia")})
+	expectRecipients(t, f.env, "removal and add of olivia by wes", "olivia")
+}
+
+// A stranger cannot be assigned on a private repo, so they learn nothing.
+func TestAssignPrivateRepoStrangerGetsNoEmail(t *testing.T) {
+	f := newApprovalFixture(t, true, 0)
+	olivia := f.clients["olivia"]
+	mustDo(t, olivia, http.StatusCreated, http.MethodPost, "/api/v1/repos/olivia/proj/issues", map[string]any{"title": "Secret"})
+	f.env.recipients()
+
+	resp, data := olivia.do(http.MethodPut, assignPath("issues", 1), map[string]any{"user_ids": f.idsOf("eve")}, nil)
+	expectStatus(t, "assign stranger", resp, data, http.StatusBadRequest, assigneeRuleMsg)
+	expectRecipients(t, f.env, "stranger refused")
+}
+
+func TestCollaboratorAddedEmails(t *testing.T) {
+	f := newApprovalFixture(t, true, 0)
+	olivia := f.clients["olivia"]
+	path := "/api/v1/repos/olivia/proj/collaborators"
+	f.env.recipients()
+
+	// Only the new collaborator is emailed, not the other collaborators.
+	mustDo(t, olivia, http.StatusOK, http.MethodPost, path, map[string]string{"username": "eve", "permission": "read"})
+	expectOneEmail(t, f.env, "eve@example.com", "[olivia/proj] olivia added you as a collaborator", "with read access")
+	expectRecipients(t, f.env, "add eve", "eve")
+
+	// Changing the permission emails nobody.
+	mustDo(t, olivia, http.StatusOK, http.MethodPost, path, map[string]string{"username": "eve", "permission": "write"})
+	expectRecipients(t, f.env, "permission change")
+
+	// Removing then adding again emails again.
+	mustDo(t, olivia, http.StatusOK, http.MethodDelete, path+"/eve", nil)
+	expectRecipients(t, f.env, "remove eve")
+	mustDo(t, olivia, http.StatusOK, http.MethodPost, path, map[string]string{"username": "eve", "permission": "write"})
+	expectOneEmail(t, f.env, "eve@example.com", "[olivia/proj] olivia added you as a collaborator", "with write access")
+	expectRecipients(t, f.env, "re-add eve", "eve")
+
+	// The owner cannot be added, so no email goes out. A non-owner cannot add.
+	resp, data := olivia.do(http.MethodPost, path, map[string]string{"username": "olivia"}, nil)
+	expectStatus(t, "add owner", resp, data, http.StatusBadRequest, "")
+	resp, data = f.clients["wanda"].do(http.MethodPost, path, map[string]string{"username": "rita"}, nil)
+	expectStatus(t, "non-owner adds", resp, data, http.StatusForbidden, "")
+	expectRecipients(t, f.env, "refused adds")
+}
+
+func TestCollaboratorAddedSkipsInactiveAndPlaceholder(t *testing.T) {
+	f := newApprovalFixture(t, false, 0)
+	olivia := f.clients["olivia"]
+	path := "/api/v1/repos/olivia/proj/collaborators"
+	f.env.createAdmin("ghost", "ghost@gitly.local", "AdminPass123!")
+	f.env.recipients()
+
+	mustDo(t, olivia, http.StatusOK, http.MethodPost, path, map[string]string{"username": "ghost"})
+	expectRecipients(t, f.env, "placeholder address")
+
+	resp, data := f.clients["boss"].do(http.MethodPatch, fmt.Sprintf("/api/v1/admin/users/%d", f.ids["eve"]), map[string]any{"is_active": false}, nil)
+	expectStatus(t, "disable eve", resp, data, http.StatusOK, "")
+	f.env.recipients()
+	mustDo(t, olivia, http.StatusOK, http.MethodPost, path, map[string]string{"username": "eve"})
+	expectRecipients(t, f.env, "inactive user")
+}
+
+// The response must not leak the target's private fields (the email address).
+func TestAddCollaboratorResponseHidesEmail(t *testing.T) {
+	f := newApprovalFixture(t, false, 0)
+	_, data := f.clients["olivia"].do(http.MethodPost, "/api/v1/repos/olivia/proj/collaborators", map[string]string{"username": "eve"}, nil)
+	if strings.Contains(string(data), "eve@example.com") {
+		t.Fatalf("response leaks email: %s", data)
+	}
+}

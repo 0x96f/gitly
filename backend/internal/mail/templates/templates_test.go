@@ -18,6 +18,8 @@ func TestHTMLBrandAndNoRemoteResources(t *testing.T) {
 	pages["two_factor"], _ = TwoFactor(TwoFactorData{Common: common, Username: "u", Code: "123456", ValidFor: "10 minutes"})
 	pages["thread"], _ = Thread(ThreadData{Common: common, Kind: "issue_opened", Repo: "a/b", Number: 3, Title: "T", Actor: "x"})
 
+	pages["collaborator"], _ = Collaborator(CollaboratorData{Common: common, Repo: "a/b", Actor: "x", Permission: "read"})
+
 	urlRe := regexp.MustCompile(`https?://[^\s"'<>]+`)
 	for name, html := range pages {
 		if !strings.Contains(html, `aria-label="Gitly logo"`) {

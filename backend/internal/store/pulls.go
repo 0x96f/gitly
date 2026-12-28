@@ -996,50 +996,70 @@ func eligiblePRAssignee(ctx context.Context, q queryRower, repoID, prID, userID 
 
 // SetPRAssignees replaces all assignees on prID and returns public User
 // records. Newly added users must be eligible (see eligiblePRAssignee), and
-// the set holds at most MaxAssignees users.
-func (s *Store) SetPRAssignees(ctx context.Context, prID int64, userIDs []int64) ([]User, error) {
+// the set holds at most MaxAssignees users. The second result lists users in
+// the final set who were not assigned before the call, in request order, with
+// email and is_active loaded so callers can notify them. It is never nil.
+func (s *Store) SetPRAssignees(ctx context.Context, prID int64, userIDs []int64) ([]User, []User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin set pr assignees: %w", err)
+		return nil, nil, fmt.Errorf("begin set pr assignees: %w", err)
 	}
 	defer tx.Rollback()
 
 	var repoID int64
 	err = tx.QueryRowContext(ctx, `SELECT repo_id FROM pull_requests WHERE id = ?`, prID).Scan(&repoID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("verify pr exists: %w", err)
+		return nil, nil, fmt.Errorf("verify pr exists: %w", err)
 	}
 
 	cleanUsers := dedupInt64(userIDs)
 	existing, err := assignedUserIDs(ctx, tx, "pr_assignees", "pr_id", prID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := checkNewAssignees(cleanUsers, existing, func(uid int64) (bool, error) {
 		return eligiblePRAssignee(ctx, tx, repoID, prID, uid)
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pr_assignees WHERE pr_id = ?`, prID); err != nil {
-		return nil, fmt.Errorf("clear pr assignees: %w", err)
+		return nil, nil, fmt.Errorf("clear pr assignees: %w", err)
 	}
 	for _, uid := range cleanUsers {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO pr_assignees (pr_id, user_id) VALUES (?, ?)`, prID, uid); err != nil {
 			if isForeignKeyErr(err) {
-				return nil, fmt.Errorf("%w: invalid assignee user id", ErrInvalidInput)
+				return nil, nil, fmt.Errorf("%w: invalid assignee user id", ErrInvalidInput)
 			}
-			return nil, fmt.Errorf("insert pr assignee: %w", err)
+			return nil, nil, fmt.Errorf("insert pr assignee: %w", err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE pull_requests SET updated_at = ? WHERE id = ?`, nowUTC(), prID); err != nil {
-		return nil, fmt.Errorf("touch pr on set assignees: %w", err)
+		return nil, nil, fmt.Errorf("touch pr on set assignees: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit set pr assignees: %w", err)
+		return nil, nil, fmt.Errorf("commit set pr assignees: %w", err)
+	}
+
+	added := []User{}
+	for _, uid := range cleanUsers {
+		if existing[uid] {
+			continue
+		}
+		var (
+			u      User
+			active int
+		)
+		if err := s.db.QueryRowContext(ctx, `
+			SELECT id, username, email, display_name, role, is_active, created_at, avatar_key FROM users WHERE id = ?`, uid,
+		).Scan(&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.Role, &active, &u.CreatedAt, avatarDest(&u)); err != nil {
+			return nil, nil, fmt.Errorf("load added assignee: %w", err)
+		}
+		u.IsActive = intToBool(active)
+		added = append(added, u)
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
@@ -1051,7 +1071,7 @@ func (s *Store) SetPRAssignees(ctx context.Context, prID int64, userIDs []int64)
 		prID,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("reload pr assignees: %w", err)
+		return nil, nil, fmt.Errorf("reload pr assignees: %w", err)
 	}
 	defer rows.Close()
 
@@ -1062,15 +1082,15 @@ func (s *Store) SetPRAssignees(ctx context.Context, prID int64, userIDs []int64)
 			isActive int
 		)
 		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt, avatarDest(&u)); err != nil {
-			return nil, fmt.Errorf("scan pr assignee: %w", err)
+			return nil, nil, fmt.Errorf("scan pr assignee: %w", err)
 		}
 		u.IsActive = intToBool(isActive)
 		users = append(users, u)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reload pr assignees rows: %w", err)
+		return nil, nil, fmt.Errorf("reload pr assignees rows: %w", err)
 	}
-	return users, nil
+	return users, added, nil
 }
 
 // CreatePRComment appends a conversation comment to prID.

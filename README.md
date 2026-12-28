@@ -9,7 +9,7 @@ A self-hosted Git forge with a single Go backend (REST API, Git Smart HTTP, buil
 - **Repositories & Collaboration**: Public and private repositories, collaborator access control (`read` / `write`), watching, starring, and forking.
 - **Issues & Pull Requests**: Issues and same-repo or cross-fork pull requests with Markdown descriptions, comments, labels, assignees, file attachments (up to 10 MiB), PR reviews, requested reviewers with optional required approvals (percentage threshold and owner bypass), inline diff comments, merge conflict checks (`git merge-tree --write-tree`), automatic PR head sync on push, and `merge`, `squash`, or `rebase` merges with optional head branch deletion.
 - **User Profiles**: Avatars, up to 6 pinned repos, and a Markdown profile README edited in place with a rich or Markdown editor.
-- **Email Notifications**: Watchers and participants get email when issues and pull requests are opened, commented on, closed, reopened, merged, or pushed to. Email goes through Cloudflare Email Service or Resend, and is optional.
+- **Email Notifications**: Watchers and participants get email when issues and pull requests are opened, commented on, closed, reopened, merged, or pushed to. Users also get email when they are assigned or added as a collaborator. Email goes through Cloudflare Email Service or Resend, and is optional.
 - **Auth & Administration**: Admin-provisioned accounts with emailed one-time setup links (`/setup/:token`), forgot password (`/forgot-password`), HTTP-only session cookies with CSRF protection, user-managed SSH public keys, scoped Personal Access Tokens (`repo:read`, `repo:write`), and an admin user management console (`/admin/users`).
 
 ## Stack

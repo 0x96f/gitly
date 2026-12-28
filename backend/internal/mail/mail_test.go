@@ -677,3 +677,97 @@ func TestMailerReusesIdempotencyKeyOnRetry(t *testing.T) {
 		t.Fatalf("keys = %q, want the same 32 hex chars twice", f.keys)
 	}
 }
+
+func TestAssignedEmails(t *testing.T) {
+	for _, tc := range []struct {
+		kind EventKind
+		line string
+		url  string
+	}{
+		{IssueAssigned, "bob assigned you to issue #5.", "/o/r/issues/5"},
+		{PRAssigned, "bob assigned you to pull request #5.", "/o/r/pulls/5"},
+	} {
+		msg := ThreadEmail(Recipient{Email: "a@example.com"}, ThreadEvent{
+			Kind: tc.kind, BaseURL: "https://x.test", RepoOwner: "o", RepoName: "r",
+			Number: 5, Title: "T", Actor: "bob", Body: "should not be quoted",
+		})
+		for name, part := range map[string]string{"html": msg.HTML, "text": msg.Text} {
+			if !strings.Contains(part, tc.line) {
+				t.Errorf("%s %s: missing %q", tc.kind, name, tc.line)
+			}
+			if !strings.Contains(part, "You are receiving this because you were assigned.") {
+				t.Errorf("%s %s: missing footer", tc.kind, name)
+			}
+			if strings.Contains(part, "should not be quoted") {
+				t.Errorf("%s %s: quoted the body", tc.kind, name)
+			}
+		}
+		if !strings.Contains(msg.Text, tc.url) {
+			t.Errorf("%s: text lacks %s", tc.kind, tc.url)
+		}
+	}
+}
+
+func TestCollaboratorEmail(t *testing.T) {
+	ev := CollaboratorEvent{BaseURL: "https://x.test/", RepoOwner: "own er", RepoName: "re/po", Actor: "bob", Permission: "write"}
+	if got, want := ev.URL(), "https://x.test/own%20er/re%2Fpo"; got != want {
+		t.Fatalf("URL = %q, want %q", got, want)
+	}
+	msg := CollaboratorEmail(Recipient{Email: "a@example.com"}, ev)
+	if want := "[own er/re/po] bob added you as a collaborator"; msg.Subject != want {
+		t.Fatalf("subject = %q, want %q", msg.Subject, want)
+	}
+	if len(msg.Headers) != 0 {
+		t.Fatalf("unexpected headers %v", msg.Headers)
+	}
+	footer := "You are receiving this because you were added as a collaborator on own er/re/po."
+	for name, part := range map[string]string{"html": msg.HTML, "text": msg.Text} {
+		for _, want := range []string{
+			"bob added you as a collaborator on own er/re/po with write access.",
+			"You can now read the repository, push to it, and manage its issues and pull requests.",
+			footer, "View repository", "https://x.test/own%20er/re%2Fpo",
+		} {
+			if !strings.Contains(part, want) {
+				t.Errorf("%s: missing %q", name, want)
+			}
+		}
+	}
+
+	ev.Permission = "read"
+	msg = CollaboratorEmail(Recipient{Email: "a@example.com"}, ev)
+	for name, part := range map[string]string{"html": msg.HTML, "text": msg.Text} {
+		if !strings.Contains(part, "You can now read the repository and take part in its issues and pull requests.") {
+			t.Errorf("%s: missing read wording", name)
+		}
+		if strings.Contains(part, "push to it") {
+			t.Errorf("%s: read email mentions push", name)
+		}
+	}
+}
+
+func TestCollaboratorURLEscapesPath(t *testing.T) {
+	ev := CollaboratorEvent{BaseURL: "https://x.test", RepoOwner: "o", RepoName: "../a?b#c"}
+	if got, want := ev.URL(), "https://x.test/o/..%2Fa%3Fb%23c"; got != want {
+		t.Fatalf("URL = %q, want %q", got, want)
+	}
+}
+
+func TestAssignedAndCollaboratorEscapeHTML(t *testing.T) {
+	const xss = `<script>alert(1)</script>"><img src=x>`
+	to := Recipient{Email: "a@example.com"}
+	msgs := map[string]Message{
+		"issue_assigned": ThreadEmail(to, ThreadEvent{Kind: IssueAssigned, BaseURL: "https://x.test", RepoOwner: xss, RepoName: xss, Number: 1, Title: xss, Actor: xss}),
+		"pr_assigned":    ThreadEmail(to, ThreadEvent{Kind: PRAssigned, BaseURL: "https://x.test", RepoOwner: xss, RepoName: xss, Number: 1, Title: xss, Actor: xss}),
+		"collaborator":   CollaboratorEmail(to, CollaboratorEvent{BaseURL: "https://x.test", RepoOwner: xss, RepoName: xss, Actor: xss, Permission: xss}),
+	}
+	for name, msg := range msgs {
+		for _, bad := range []string{"<script>", "<img", `"><img`} {
+			if strings.Contains(msg.HTML, bad) {
+				t.Errorf("%s: HTML contains unescaped %q", name, bad)
+			}
+		}
+		if !strings.Contains(msg.HTML, "&lt;script&gt;") {
+			t.Errorf("%s: HTML does not show escaped script", name)
+		}
+	}
+}

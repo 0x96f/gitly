@@ -1,0 +1,8 @@
+{{define "heading"}}You were added to {{.Repo}}{{end}}
+{{define "body" -}}
+{{.Actor}} added you as a collaborator on {{.Repo}} with {{.Permission}} access.
+
+{{if eq .Permission "write"}}You can now read the repository, push to it, and manage its issues and pull requests.{{else}}You can now read the repository and take part in its issues and pull requests.{{end}}
+{{end}}
+{{define "button_label"}}View repository{{end}}
+{{define "footer"}}You are receiving this because you were added as a collaborator on {{.Repo}}.{{end}}

@@ -191,6 +191,52 @@ func (n *notifier) reviewRequested(repo *store.Repo, pr *store.PullRequest, requ
 	})
 }
 
+// issueAssigned emails each newly assigned user. It skips the actor
+// (self-assign) and inactive users. The store already checked that each added
+// assignee can read the repo.
+func (n *notifier) issueAssigned(repo *store.Repo, issue *store.Issue, actor *store.User, added []store.User) {
+	if !n.enabled() {
+		return
+	}
+	n.send(assignable(added, actor), issueThreadEvent(n.baseURL, repo, issue, actor, mail.IssueAssigned, ""))
+}
+
+// prAssigned is issueAssigned for a pull request.
+func (n *notifier) prAssigned(repo *store.Repo, pr *store.PullRequest, actor *store.User, added []store.User) {
+	if !n.enabled() {
+		return
+	}
+	n.send(assignable(added, actor), prThreadEvent(n.baseURL, repo, pr, actor, mail.PRAssigned, ""))
+}
+
+// assignable drops the actor and inactive users from added.
+func assignable(added []store.User, actor *store.User) []store.User {
+	out := make([]store.User, 0, len(added))
+	for _, u := range added {
+		if u.ID == actor.ID || !u.IsActive {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// collaboratorAdded emails target that actor added them as a collaborator on
+// repo. It skips self-adds, inactive users, and placeholder addresses.
+// target must be loaded with private fields so its email is set.
+func (n *notifier) collaboratorAdded(repo *store.Repo, actor, target *store.User, permission string) {
+	if !n.enabled() || target.ID == actor.ID || !target.IsActive || !deliverable(target.Email) {
+		return
+	}
+	n.mailer.Enqueue(mail.CollaboratorEmail(mail.Recipient{Email: target.Email, Name: target.DisplayName}, mail.CollaboratorEvent{
+		BaseURL:    n.baseURL,
+		RepoOwner:  repo.Owner.Username,
+		RepoName:   repo.Name,
+		Actor:      actor.Username,
+		Permission: permission,
+	}))
+}
+
 func (n *notifier) send(recipients []store.User, ev mail.ThreadEvent) {
 	for _, u := range recipients {
 		if !deliverable(u.Email) {

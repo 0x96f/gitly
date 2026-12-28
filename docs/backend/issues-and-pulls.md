@@ -83,7 +83,7 @@ Attachments belong to a repo, not to an issue or PR. Deleting a repo also delete
 
 ## Email notifications
 
-`api/notify.go` emails people about issue and pull request events, GitHub style. It does nothing when email is off (`GITLY_MAIL_PROVIDER` empty; see the [root README](../../README.md) for the `GITLY_MAIL_PROVIDER`, `GITLY_CF_*`, and `GITLY_RESEND_API_KEY` settings).
+`api/notify.go` emails people about issue and pull request events, and about being added as a collaborator, GitHub style. It does nothing when email is off (`GITLY_MAIL_PROVIDER` empty; see the [root README](../../README.md) for the `GITLY_MAIL_PROVIDER`, `GITLY_CF_*`, and `GITLY_RESEND_API_KEY` settings).
 
 | Event | Sent from |
 | --- | --- |
@@ -94,6 +94,8 @@ Attachments belong to a repo, not to an issue or PR. Deleting a repo also delete
 | PR commented | `handleCreatePRComment`, `handleCreatePRInlineComment` |
 | PR reviewed | `handleCreatePRReview`. One email per review, however many inline comments it has. |
 | Review requested | The reviewers `PUT` handler. Sent only to newly added reviewers: not to the requester, not to auto-added reviewers, and not when the same list is saved again. |
+| Assigned | The issue and PR assignees `PUT` handlers. Sent only to newly added assignees: not to the actor, not to inactive users, and not when the same set is saved again. Assignees set while creating an issue or PR get the "opened" email instead. |
+| Added as collaborator | `handleAddCollaborator`. Sent only to the added user, and only when they are new: not on a permission change, and not to the actor. Nobody else is emailed. |
 | PR merged | `handleMergePull` |
 | PR closed | `handleUpdatePull`, only when an open PR is closed. Title and body edits send nothing, except mention emails (see below). |
 | PR updated | `TransportAdapter.OnPush`, only when a push moves the PR's head commit |

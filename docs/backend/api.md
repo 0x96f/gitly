@@ -98,7 +98,7 @@ All of these need a session cookie. A personal access token gets 403 `this actio
 | PATCH | `/repos/{owner}/{repo}` | owner | Any of `name`, `description`, `website`, `is_private`, `default_branch`. A new `default_branch` also sets Git `HEAD` in the same database transaction. If Git fails, the response is 500 `failed to update git HEAD` and nothing changes ([database.md](database.md#store-methods-that-also-change-git)). Also `require_approvals`, `required_approval_pct`, `allow_author_review`, `record_approval_bypass` ([issues-and-pulls.md](issues-and-pulls.md#required-approvals)); `required_approval_pct` outside 1 to 100 gives 400. Changing the default branch checks the branch exists (if the repo is not empty) and updates `HEAD`. |
 | DELETE | `/repos/{owner}/{repo}` | owner | Moves the bare repo aside, deletes the DB row, then removes the moved files. If the move fails, 500 `failed to delete repository` and nothing changes. If the DB delete fails, the files are moved back. `{"ok": true}`. See [git.md](git.md#repository-delete-and-trash). |
 | GET | `/repos/{owner}/{repo}/collaborators` | reader | `{"collaborators": [{user, permission, created_at}]}` |
-| POST | `/repos/{owner}/{repo}/collaborators` | owner | Body `{username, permission}` (`read` default, or `write`). Adds or updates. The owner cannot be added. `{"collaborator"}`. |
+| POST | `/repos/{owner}/{repo}/collaborators` | owner | Body `{username, permission}` (`read` default, or `write`). Adds or updates. The owner cannot be added. `{"collaborator"}`. Emails the user when newly added, not on a permission change. |
 | DELETE | `/repos/{owner}/{repo}/collaborators/{username}` | owner | |
 | PUT / DELETE | `/repos/{owner}/{repo}/watch` | login + can read | `{watching}`. Idempotent. Watchers get email about the repo's issues and pull requests ([issues-and-pulls.md](issues-and-pulls.md#email-notifications)). |
 | PUT / DELETE | `/repos/{owner}/{repo}/star` | login + can read | `{starred, stars_count}`. Idempotent. |
@@ -153,7 +153,7 @@ The archive handler writes headers and the 200 status before it starts `git arch
 | POST | `.../issues/{number}/comments` | reader | Body `{body}`. 201 `{comment, mentioned_users}` |
 | PATCH / DELETE | `.../issues/{number}/comments/{commentId}` | comment author or writer | PATCH returns `{comment, mentioned_users}`. |
 | PUT | `.../issues/{number}/labels` | author or writer | Body `{label_ids}`. Replaces the set. `{"labels"}` |
-| PUT | `.../issues/{number}/assignees` | write | Body `{user_ids}`. Replaces the set. `{"assignees"}`. At most 10. Newly added users must be eligible ([Assignees](issues-and-pulls.md#assignees)), 400 otherwise. |
+| PUT | `.../issues/{number}/assignees` | write | Body `{user_ids}`. Replaces the set. `{"assignees"}`. At most 10. Newly added users must be eligible ([Assignees](issues-and-pulls.md#assignees)), 400 otherwise. Emails newly added assignees. |
 
 ## Pull requests
 
@@ -174,7 +174,7 @@ The archive handler writes headers and the 200 status before it starts `git arch
 `mentioned_users` lists the lowercase usernames of active users @mentioned in the returned text: the whole thread for the two GETs, or the one saved body for the others. Unknown and inactive names are left out. The web UI links only these names ([frontend markdown](../frontend/markdown.md)). Inline comments are shown as plain text, so their mentions are not listed. The rules are in [issues-and-pulls.md](issues-and-pulls.md#email-notifications).
 | POST | `.../pulls/{number}/merge` | write | Optional body `{strategy, commit_title, commit_message, delete_branch, bypass_approvals}`. With required approvals on, unmet approvals give 409. `bypass_approvals` is owner only when approvals are unmet (403 otherwise). When approvals are met, the flag is ignored for everyone. `strategy` is `merge` (default), `squash`, or `rebase`. `{"pull"}` |
 | PUT | `.../pulls/{number}/labels` | author or writer | Body `{label_ids}`. |
-| PUT | `.../pulls/{number}/assignees` | write | Body `{user_ids}`. Same rules as issue assignees. `{"assignees"}` |
+| PUT | `.../pulls/{number}/assignees` | write | Body `{user_ids}`. Same rules as issue assignees. `{"assignees"}`. Emails newly added assignees. |
 | PUT | `.../pulls/{number}/reviewers` | write | Body `{user_ids}`. Replaces the set and returns `{reviewers}`. 400 if a newly requested ID is not an active owner or write collaborator, or is the PR author. Existing reviewers are not checked again, so an ineligible one can always be kept or removed. 409 if the PR is not open. Emails newly added reviewers. |
 
 Merge errors: 409 `pull request is not open`, 409 `merge conflict`, 409 `ref changed concurrently, please retry`, 400 for an invalid strategy.

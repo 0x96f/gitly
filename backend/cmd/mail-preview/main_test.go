@@ -54,6 +54,7 @@ func TestSamplesCoverEveryEventKind(t *testing.T) {
 		mail.IssueOpened, mail.IssueCommented, mail.IssueClosed, mail.IssueReopened,
 		mail.PROpened, mail.PRCommented, mail.PRReviewed, mail.PRMerged, mail.PRClosed,
 		mail.PRPushed, mail.PRReviewRequested, mail.IssueMentioned, mail.PRMentioned,
+		mail.IssueAssigned, mail.PRAssigned,
 	}
 	var names []string
 	for _, s := range samples() {

@@ -349,15 +349,15 @@ func TestPrivateRepoIsolationAndStarsForks(t *testing.T) {
 	assertNoEmailInJSON(t, pubRepo)
 
 	// Add bob as read collaborator and carol as write collaborator on privRepo
-	if _, err := st.UpsertCollaborator(ctx, privRepo.ID, bob.ID, "read"); err != nil {
+	if _, _, err := st.UpsertCollaborator(ctx, privRepo.ID, bob.ID, "read"); err != nil {
 		t.Fatalf("add read collaborator: %v", err)
 	}
-	if _, err := st.UpsertCollaborator(ctx, privRepo.ID, carol.ID, "write"); err != nil {
+	if _, _, err := st.UpsertCollaborator(ctx, privRepo.ID, carol.ID, "write"); err != nil {
 		t.Fatalf("add write collaborator: %v", err)
 	}
 
 	// Owner cannot be added as collaborator
-	if _, err := st.UpsertCollaborator(ctx, privRepo.ID, alice.ID, "write"); !errors.Is(err, store.ErrInvalidInput) {
+	if _, _, err := st.UpsertCollaborator(ctx, privRepo.ID, alice.ID, "write"); !errors.Is(err, store.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput adding owner as collaborator, got %v", err)
 	}
 
@@ -520,7 +520,7 @@ func TestSharedNumberingIssuesLabelsAndQueryFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create repo-b: %v", err)
 	}
-	if _, err := st.UpsertCollaborator(ctx, repoA.ID, bob.ID, "write"); err != nil {
+	if _, _, err := st.UpsertCollaborator(ctx, repoA.ID, bob.ID, "write"); err != nil {
 		t.Fatalf("add bob collaborator: %v", err)
 	}
 
@@ -863,13 +863,13 @@ func TestPRReviewersAndApprovals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpsertCollaborator(ctx, repo.ID, writer.ID, "write"); err != nil {
+	if _, _, err := st.UpsertCollaborator(ctx, repo.ID, writer.ID, "write"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpsertCollaborator(ctx, repo.ID, reader.ID, "read"); err != nil {
+	if _, _, err := st.UpsertCollaborator(ctx, repo.ID, reader.ID, "read"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpsertCollaborator(ctx, repo.ID, author.ID, "write"); err != nil {
+	if _, _, err := st.UpsertCollaborator(ctx, repo.ID, author.ID, "write"); err != nil {
 		t.Fatal(err)
 	}
 	pr, err := st.CreatePullRequest(ctx, repo.ID, author.ID, "T", "", "main", repo.ID, "feat", "1111111", "2222222", nil, nil)
@@ -961,7 +961,7 @@ func TestPRReviewersAndApprovals(t *testing.T) {
 	}
 
 	// Downgraded collaborator drops out of N at read time.
-	if _, err := st.UpsertCollaborator(ctx, repo.ID, writer.ID, "read"); err != nil {
+	if _, _, err := st.UpsertCollaborator(ctx, repo.ID, writer.ID, "read"); err != nil {
 		t.Fatal(err)
 	}
 	status, err = st.PRApprovalStatus(ctx, repo.ID, pr.ID)
@@ -997,7 +997,7 @@ func TestSetPRReviewersKeepsAndRemovesIneligibleReviewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for uid, perm := range map[int64]string{writer.ID: "write", reader.ID: "read", author.ID: "read"} {
-		if _, err := st.UpsertCollaborator(ctx, repo.ID, uid, perm); err != nil {
+		if _, _, err := st.UpsertCollaborator(ctx, repo.ID, uid, perm); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1008,7 +1008,7 @@ func TestSetPRReviewersKeepsAndRemovesIneligibleReviewer(t *testing.T) {
 	if _, _, err := st.SetPRReviewers(ctx, repo.ID, pr.ID, []int64{writer.ID}, owner.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpsertCollaborator(ctx, repo.ID, writer.ID, "read"); err != nil {
+	if _, _, err := st.UpsertCollaborator(ctx, repo.ID, writer.ID, "read"); err != nil {
 		t.Fatal(err)
 	}
 

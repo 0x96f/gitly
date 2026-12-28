@@ -87,6 +87,13 @@ func samples() []sample {
 		e.Body = strings.Repeat("This paragraph repeats to make the comment long. ", 120)
 	}
 
+	collab := func(permission string) mail.CollaboratorEvent {
+		return mail.CollaboratorEvent{
+			BaseURL: baseURL, RepoOwner: "acme", RepoName: "rocket",
+			Actor: "bob", Permission: permission,
+		}
+	}
+
 	return []sample{
 		{Name: "invite", Msg: mail.InviteEmail(alice, "alice",
 			baseURL+"/setup-password?token=sample-setup-token",
@@ -116,6 +123,11 @@ func samples() []sample {
 		thread("pr_pushed", ev(mail.PRPushed, nil)),
 		thread("pr_review_requested", ev(mail.PRReviewRequested, nil)),
 		thread("pr_mentioned", ev(mail.PRMentioned, mentioned)),
+		thread("issue_assigned", ev(mail.IssueAssigned, nil)),
+		thread("pr_assigned", ev(mail.PRAssigned, nil)),
+
+		{Name: "collaborator_write", Msg: mail.CollaboratorEmail(alice, collab("write"))},
+		{Name: "collaborator_read", Msg: mail.CollaboratorEmail(alice, collab("read"))},
 	}
 }
 

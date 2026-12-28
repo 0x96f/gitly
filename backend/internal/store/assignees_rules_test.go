@@ -39,13 +39,13 @@ func newAssigneeFixture(t *testing.T, private bool) *assigneeFixture {
 	}
 	f.repo = repo
 	for u, perm := range map[*store.User]string{f.writer: "write", f.reader: "read", f.inactive: "write"} {
-		if _, err := st.UpsertCollaborator(ctx, repo.ID, u.ID, perm); err != nil {
+		if _, _, err := st.UpsertCollaborator(ctx, repo.ID, u.ID, perm); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if private {
 		// On a private repo the author must be able to read it to open items.
-		if _, err := st.UpsertCollaborator(ctx, repo.ID, f.author.ID, "read"); err != nil {
+		if _, _, err := st.UpsertCollaborator(ctx, repo.ID, f.author.ID, "read"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -110,7 +110,7 @@ func TestSetIssueAssigneesEligibility(t *testing.T) {
 		"outsider": {f.outsider.ID},
 		"inactive": {f.inactive.ID},
 	} {
-		if _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, ids); !errors.Is(err, store.ErrInvalidInput) {
+		if _, _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, ids); !errors.Is(err, store.ErrInvalidInput) {
 			t.Fatalf("%s: err = %v, want ErrInvalidInput", name, err)
 		}
 	}
@@ -119,7 +119,7 @@ func TestSetIssueAssigneesEligibility(t *testing.T) {
 	if _, err := f.st.CreateIssueComment(ctx, f.issue.ID, f.outsider.ID, "me too"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.outsider.ID, f.author.ID, f.writer.ID})
+	got, _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.outsider.ID, f.author.ID, f.writer.ID})
 	if err != nil || len(got) != 3 {
 		t.Fatalf("commenter, author, writer: %+v, %v", got, err)
 	}
@@ -128,14 +128,14 @@ func TestSetIssueAssigneesEligibility(t *testing.T) {
 	if err := f.st.RemoveCollaborator(ctx, f.repo.ID, f.writer.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, err = f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.outsider.ID, f.writer.ID}); err != nil || len(got) != 2 {
+	if got, _, err = f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.outsider.ID, f.writer.ID}); err != nil || len(got) != 2 {
 		t.Fatalf("keep ineligible assignee: %+v, %v", got, err)
 	}
-	if got, err = f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.outsider.ID}); err != nil || !assigneeIDs(got)[f.outsider.ID] || len(got) != 1 {
+	if got, _, err = f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.outsider.ID}); err != nil || !assigneeIDs(got)[f.outsider.ID] || len(got) != 1 {
 		t.Fatalf("remove ineligible assignee: %+v, %v", got, err)
 	}
 	// Once removed, they cannot be added back.
-	if _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.writer.ID}); !errors.Is(err, store.ErrInvalidInput) {
+	if _, _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.writer.ID}); !errors.Is(err, store.ErrInvalidInput) {
 		t.Fatalf("re-add removed collaborator: err = %v, want ErrInvalidInput", err)
 	}
 }
@@ -143,17 +143,17 @@ func TestSetIssueAssigneesEligibility(t *testing.T) {
 func TestSetPRAssigneesEligibility(t *testing.T) {
 	f := newAssigneeFixture(t, false)
 	ctx := context.Background()
-	if _, err := f.st.SetPRAssignees(ctx, f.pr.ID, []int64{f.outsider.ID}); !errors.Is(err, store.ErrInvalidInput) {
+	if _, _, err := f.st.SetPRAssignees(ctx, f.pr.ID, []int64{f.outsider.ID}); !errors.Is(err, store.ErrInvalidInput) {
 		t.Fatalf("outsider: err = %v, want ErrInvalidInput", err)
 	}
-	if _, err := f.st.SetPRAssignees(ctx, f.pr.ID, []int64{f.inactive.ID}); !errors.Is(err, store.ErrInvalidInput) {
+	if _, _, err := f.st.SetPRAssignees(ctx, f.pr.ID, []int64{f.inactive.ID}); !errors.Is(err, store.ErrInvalidInput) {
 		t.Fatalf("inactive: err = %v, want ErrInvalidInput", err)
 	}
 	// A reviewer counts as a participant.
 	if _, _, err := f.st.CreatePRReview(ctx, f.pr.ID, f.outsider.ID, "commented", "looks fine", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.st.SetPRAssignees(ctx, f.pr.ID, []int64{f.outsider.ID, f.author.ID, f.owner.ID})
+	got, _, err := f.st.SetPRAssignees(ctx, f.pr.ID, []int64{f.outsider.ID, f.author.ID, f.owner.ID})
 	if err != nil || len(got) != 3 {
 		t.Fatalf("participants: %+v, %v", got, err)
 	}
@@ -170,7 +170,7 @@ func TestAssigneesOnPrivateRepoNeedReadAccess(t *testing.T) {
 	if err := f.st.RemoveCollaborator(ctx, f.repo.ID, f.reader.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.reader.ID}); !errors.Is(err, store.ErrInvalidInput) {
+	if _, _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, []int64{f.reader.ID}); !errors.Is(err, store.ErrInvalidInput) {
 		t.Fatalf("former collaborator: err = %v, want ErrInvalidInput", err)
 	}
 }
@@ -181,21 +181,21 @@ func TestAssigneesCappedAtTen(t *testing.T) {
 	ids := []int64{}
 	for i := 0; i < 11; i++ {
 		u := mustCreateUser(t, f.st, fmt.Sprintf("collab%d", i), fmt.Sprintf("c%d@example.com", i), "C", "user")
-		if _, err := f.st.UpsertCollaborator(ctx, f.repo.ID, u.ID, "read"); err != nil {
+		if _, _, err := f.st.UpsertCollaborator(ctx, f.repo.ID, u.ID, "read"); err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, u.ID)
 	}
-	if _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, ids); !errors.Is(err, store.ErrInvalidInput) {
+	if _, _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, ids); !errors.Is(err, store.ErrInvalidInput) {
 		t.Fatalf("issue 11 assignees: err = %v, want ErrInvalidInput", err)
 	}
-	if _, err := f.st.SetPRAssignees(ctx, f.pr.ID, ids); !errors.Is(err, store.ErrInvalidInput) {
+	if _, _, err := f.st.SetPRAssignees(ctx, f.pr.ID, ids); !errors.Is(err, store.ErrInvalidInput) {
 		t.Fatalf("pr 11 assignees: err = %v, want ErrInvalidInput", err)
 	}
 	if _, err := f.st.CreateIssue(ctx, f.repo.ID, f.owner.ID, "T", "", nil, ids); !errors.Is(err, store.ErrInvalidInput) {
 		t.Fatalf("create issue 11 assignees: err = %v, want ErrInvalidInput", err)
 	}
-	if got, err := f.st.SetIssueAssignees(ctx, f.issue.ID, ids[:10]); err != nil || len(got) != 10 {
+	if got, _, err := f.st.SetIssueAssignees(ctx, f.issue.ID, ids[:10]); err != nil || len(got) != 10 {
 		t.Fatalf("10 assignees: %d, %v", len(got), err)
 	}
 }
@@ -205,7 +205,7 @@ func TestSetPRReviewersRequestableRules(t *testing.T) {
 	ctx := context.Background()
 	// Make the author a writer and allow author review: the author still
 	// cannot be requested.
-	if _, err := f.st.UpsertCollaborator(ctx, f.repo.ID, f.author.ID, "write"); err != nil {
+	if _, _, err := f.st.UpsertCollaborator(ctx, f.repo.ID, f.author.ID, "write"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.st.UpdateRepo(ctx, f.repo.ID, nil, nil, nil, nil, nil, store.ApprovalSettingsUpdate{AllowAuthorReview: boolPtr(true)}); err != nil {
@@ -224,5 +224,86 @@ func TestSetPRReviewersRequestableRules(t *testing.T) {
 	revs, _, err := f.st.SetPRReviewers(ctx, f.repo.ID, f.pr.ID, []int64{f.writer.ID, f.owner.ID}, f.owner.ID)
 	if err != nil || len(revs) != 2 {
 		t.Fatalf("writer and owner: %+v, %v", revs, err)
+	}
+}
+
+func addedIDsOf(users []store.User) []int64 {
+	ids := []int64{}
+	for _, u := range users {
+		ids = append(ids, u.ID)
+	}
+	return ids
+}
+
+func TestSetAssigneesReportsOnlyNewlyAdded(t *testing.T) {
+	f := newAssigneeFixture(t, false)
+	ctx := context.Background()
+	type setter func(ids []int64) ([]store.User, []store.User, error)
+	for name, set := range map[string]setter{
+		"issue": func(ids []int64) ([]store.User, []store.User, error) {
+			return f.st.SetIssueAssignees(ctx, f.issue.ID, ids)
+		},
+		"pr": func(ids []int64) ([]store.User, []store.User, error) {
+			return f.st.SetPRAssignees(ctx, f.pr.ID, ids)
+		},
+	} {
+		// First save: everyone is new, in request order, with email.
+		_, added, err := set([]int64{f.writer.ID, f.author.ID})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := addedIDsOf(added); len(got) != 2 || got[0] != f.writer.ID || got[1] != f.author.ID {
+			t.Fatalf("%s: first added = %v", name, got)
+		}
+		if added[0].Email != "writer@example.com" || !added[0].IsActive {
+			t.Fatalf("%s: added user missing email/active: %+v", name, added[0])
+		}
+
+		// Same set again: nothing new, and added is non-nil.
+		_, added, err = set([]int64{f.writer.ID, f.author.ID})
+		if err != nil || added == nil || len(added) != 0 {
+			t.Fatalf("%s: resave added = %#v, %v", name, added, err)
+		}
+
+		// Keep one, drop one, add the owner: only the owner is new.
+		got, added, err := set([]int64{f.writer.ID, f.owner.ID})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if ids := addedIDsOf(added); len(ids) != 1 || ids[0] != f.owner.ID {
+			t.Fatalf("%s: added = %v, want only owner", name, ids)
+		}
+		if len(got) != 2 {
+			t.Fatalf("%s: assignees = %+v", name, got)
+		}
+
+		// Removing users reports nothing, and removed users never appear.
+		_, added, err = set([]int64{f.owner.ID})
+		if err != nil || len(added) != 0 {
+			t.Fatalf("%s: removal added = %+v, %v", name, added, err)
+		}
+	}
+}
+
+func TestUpsertCollaboratorReportsCreated(t *testing.T) {
+	f := newAssigneeFixture(t, false)
+	ctx := context.Background()
+	_, created, err := f.st.UpsertCollaborator(ctx, f.repo.ID, f.outsider.ID, "read")
+	if err != nil || !created {
+		t.Fatalf("first add: created=%v, err=%v", created, err)
+	}
+	c, created, err := f.st.UpsertCollaborator(ctx, f.repo.ID, f.outsider.ID, "write")
+	if err != nil || created {
+		t.Fatalf("permission change: created=%v, err=%v", created, err)
+	}
+	if c.Permission != "write" {
+		t.Fatalf("permission = %q, want write", c.Permission)
+	}
+	if err := f.st.RemoveCollaborator(ctx, f.repo.ID, f.outsider.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, created, err = f.st.UpsertCollaborator(ctx, f.repo.ID, f.outsider.ID, "read")
+	if err != nil || !created || c.Permission != "read" {
+		t.Fatalf("re-add: created=%v, perm=%v, err=%v", created, c, err)
 	}
 }

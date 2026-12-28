@@ -62,6 +62,14 @@ type ThreadData struct {
 	Mentioned   bool
 }
 
+// CollaboratorData is the data for the added-as-collaborator email.
+type CollaboratorData struct {
+	Common
+	Repo       string
+	Actor      string
+	Permission string
+}
+
 //go:embed *.txt.tmpl
 var textFS embed.FS
 
@@ -76,6 +84,8 @@ var (
 	resetText     = parseText("reset")
 	twoFactorText = parseText("two_factor")
 	threadText    = parseText("thread")
+
+	collaboratorText = parseText("collaborator")
 )
 
 // Invite renders the invite email as HTML and text.
@@ -91,6 +101,11 @@ func TwoFactor(d TwoFactorData) (html, text string) {
 
 // Thread renders an issue or pull request notification as HTML and text.
 func Thread(d ThreadData) (html, text string) { return render(threadHTML(d), threadText, d) }
+
+// Collaborator renders the added-as-collaborator email as HTML and text.
+func Collaborator(d CollaboratorData) (html, text string) {
+	return render(collaboratorHTML(d), collaboratorText, d)
+}
 
 // render runs the HTML component and the text template.
 //

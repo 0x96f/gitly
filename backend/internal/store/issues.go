@@ -903,50 +903,70 @@ func assignedUserIDs(ctx context.Context, tx *sql.Tx, table, column string, item
 
 // SetIssueAssignees replaces all assignees on issueID and returns public User
 // records. Newly added users must be eligible (see eligibleIssueAssignee), and
-// the set holds at most MaxAssignees users.
-func (s *Store) SetIssueAssignees(ctx context.Context, issueID int64, userIDs []int64) ([]User, error) {
+// the set holds at most MaxAssignees users. The second result lists users in
+// the final set who were not assigned before the call, in request order, with
+// email and is_active loaded so callers can notify them. It is never nil.
+func (s *Store) SetIssueAssignees(ctx context.Context, issueID int64, userIDs []int64) ([]User, []User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin set issue assignees: %w", err)
+		return nil, nil, fmt.Errorf("begin set issue assignees: %w", err)
 	}
 	defer tx.Rollback()
 
 	var repoID int64
 	err = tx.QueryRowContext(ctx, `SELECT repo_id FROM issues WHERE id = ?`, issueID).Scan(&repoID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("verify issue exists: %w", err)
+		return nil, nil, fmt.Errorf("verify issue exists: %w", err)
 	}
 
 	cleanUsers := dedupInt64(userIDs)
 	existing, err := assignedUserIDs(ctx, tx, "issue_assignees", "issue_id", issueID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := checkNewAssignees(cleanUsers, existing, func(uid int64) (bool, error) {
 		return eligibleIssueAssignee(ctx, tx, repoID, issueID, uid)
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM issue_assignees WHERE issue_id = ?`, issueID); err != nil {
-		return nil, fmt.Errorf("clear issue assignees: %w", err)
+		return nil, nil, fmt.Errorf("clear issue assignees: %w", err)
 	}
 	for _, uid := range cleanUsers {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO issue_assignees (issue_id, user_id) VALUES (?, ?)`, issueID, uid); err != nil {
 			if isForeignKeyErr(err) {
-				return nil, fmt.Errorf("%w: invalid assignee user id", ErrInvalidInput)
+				return nil, nil, fmt.Errorf("%w: invalid assignee user id", ErrInvalidInput)
 			}
-			return nil, fmt.Errorf("insert issue assignee: %w", err)
+			return nil, nil, fmt.Errorf("insert issue assignee: %w", err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE issues SET updated_at = ? WHERE id = ?`, nowUTC(), issueID); err != nil {
-		return nil, fmt.Errorf("touch issue on set assignees: %w", err)
+		return nil, nil, fmt.Errorf("touch issue on set assignees: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit set issue assignees: %w", err)
+		return nil, nil, fmt.Errorf("commit set issue assignees: %w", err)
+	}
+
+	added := []User{}
+	for _, uid := range cleanUsers {
+		if existing[uid] {
+			continue
+		}
+		var (
+			u      User
+			active int
+		)
+		if err := s.db.QueryRowContext(ctx, `
+			SELECT id, username, email, display_name, role, is_active, created_at, avatar_key FROM users WHERE id = ?`, uid,
+		).Scan(&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.Role, &active, &u.CreatedAt, avatarDest(&u)); err != nil {
+			return nil, nil, fmt.Errorf("load added assignee: %w", err)
+		}
+		u.IsActive = intToBool(active)
+		added = append(added, u)
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
@@ -958,7 +978,7 @@ func (s *Store) SetIssueAssignees(ctx context.Context, issueID int64, userIDs []
 		issueID,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("reload issue assignees: %w", err)
+		return nil, nil, fmt.Errorf("reload issue assignees: %w", err)
 	}
 	defer rows.Close()
 
@@ -969,15 +989,15 @@ func (s *Store) SetIssueAssignees(ctx context.Context, issueID int64, userIDs []
 			isActive int
 		)
 		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &isActive, &u.CreatedAt, avatarDest(&u)); err != nil {
-			return nil, fmt.Errorf("scan issue assignee: %w", err)
+			return nil, nil, fmt.Errorf("scan issue assignee: %w", err)
 		}
 		u.IsActive = intToBool(isActive)
 		users = append(users, u)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reload issue assignees rows: %w", err)
+		return nil, nil, fmt.Errorf("reload issue assignees rows: %w", err)
 	}
-	return users, nil
+	return users, added, nil
 }
 
 // CreateIssueComment appends a comment to issueID and updates issue.updated_at.

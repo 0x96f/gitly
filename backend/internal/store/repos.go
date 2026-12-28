@@ -774,36 +774,50 @@ func (s *Store) ListCollaborators(ctx context.Context, repoID int64) ([]Collabor
 	return collabs, nil
 }
 
-// UpsertCollaborator adds or updates a collaborator's permission ('read' or 'write').
-func (s *Store) UpsertCollaborator(ctx context.Context, repoID, userID int64, permission string) (*Collaborator, error) {
+// UpsertCollaborator adds or updates a collaborator's permission ('read' or
+// 'write'). The bool is true only when userID was not a collaborator before.
+func (s *Store) UpsertCollaborator(ctx context.Context, repoID, userID int64, permission string) (*Collaborator, bool, error) {
 	permission = strings.TrimSpace(strings.ToLower(permission))
 	if permission != "read" && permission != "write" {
-		return nil, fmt.Errorf("%w: permission must be 'read' or 'write'", ErrInvalidInput)
+		return nil, false, fmt.Errorf("%w: permission must be 'read' or 'write'", ErrInvalidInput)
 	}
 
 	var ownerID int64
 	if err := s.db.QueryRowContext(ctx, `SELECT owner_id FROM repositories WHERE id = ?`, repoID).Scan(&ownerID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
+			return nil, false, ErrNotFound
 		}
-		return nil, fmt.Errorf("lookup repo owner: %w", err)
+		return nil, false, fmt.Errorf("lookup repo owner: %w", err)
 	}
 	if ownerID == userID {
-		return nil, fmt.Errorf("%w: repository owner cannot be added as a collaborator", ErrInvalidInput)
+		return nil, false, fmt.Errorf("%w: repository owner cannot be added as a collaborator", ErrInvalidInput)
 	}
 
 	now := nowUTC()
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO repo_collaborators (repo_id, user_id, permission, created_at)
 		VALUES (?, ?, ?, ?)
-		ON CONFLICT(repo_id, user_id) DO UPDATE SET permission = excluded.permission`,
+		ON CONFLICT(repo_id, user_id) DO NOTHING`,
 		repoID, userID, permission, now,
 	)
 	if err != nil {
 		if isForeignKeyErr(err) {
-			return nil, ErrNotFound
+			return nil, false, ErrNotFound
 		}
-		return nil, fmt.Errorf("upsert collaborator: %w", err)
+		return nil, false, fmt.Errorf("upsert collaborator: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, false, fmt.Errorf("upsert collaborator rows affected: %w", err)
+	}
+	created := n > 0
+	if !created {
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE repo_collaborators SET permission = ? WHERE repo_id = ? AND user_id = ?`,
+			permission, repoID, userID,
+		); err != nil {
+			return nil, false, fmt.Errorf("update collaborator permission: %w", err)
+		}
 	}
 
 	var (
@@ -822,10 +836,10 @@ func (s *Store) UpsertCollaborator(ctx context.Context, repoID, userID int64, pe
 		&c.User.ID, &c.User.Username, &c.User.DisplayName, &c.User.Role, &isActive, &c.User.CreatedAt, avatarDest(&c.User),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("load upserted collaborator: %w", err)
+		return nil, false, fmt.Errorf("load upserted collaborator: %w", err)
 	}
 	c.User.IsActive = intToBool(isActive)
-	return &c, nil
+	return &c, created, nil
 }
 
 // RemoveCollaborator removes userID from repoID's collaborators.

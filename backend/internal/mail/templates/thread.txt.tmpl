@@ -28,6 +28,10 @@
 {{.Actor}} pushed to {{.HeadBranch}}. The pull request head is now {{.ShortSHA}}.
 {{- else if eq .Kind "pr_review_requested" -}}
 {{.Actor}} requested your review on pull request #{{.Number}}.
+{{- else if eq .Kind "issue_assigned" -}}
+{{.Actor}} assigned you to issue #{{.Number}}.
+{{- else if eq .Kind "pr_assigned" -}}
+{{.Actor}} assigned you to pull request #{{.Number}}.
 {{- else -}}
 {{.Actor}} updated #{{.Number}}.
 {{- end}}
@@ -36,6 +40,7 @@
 {{define "footer" -}}
 {{if .Mentioned}}You are receiving this because you were mentioned.
 {{- else if eq .Kind "pr_review_requested"}}You are receiving this because your review was requested.
+{{- else if or (eq .Kind "issue_assigned") (eq .Kind "pr_assigned")}}You are receiving this because you were assigned.
 {{- else}}You are receiving this because you watch {{.Repo}} or take part in this thread.
 {{- end}}
 {{- end}}

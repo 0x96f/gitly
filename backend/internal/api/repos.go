@@ -239,6 +239,10 @@ func (s *Server) handleAddCollaborator(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	actor, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 
 	var req struct {
 		Username   string `json:"username"`
@@ -256,16 +260,22 @@ func (s *Server) handleAddCollaborator(w http.ResponseWriter, r *http.Request) {
 		req.Permission = "read"
 	}
 
-	target, err := s.store.GetUserByUsername(r.Context(), req.Username, false)
+	// Private fields are loaded for the email address. target is never written
+	// to the response: only collab is.
+	target, err := s.store.GetUserByUsername(r.Context(), req.Username, true)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 
-	collab, err := s.store.UpsertCollaborator(r.Context(), repo.ID, target.ID, req.Permission)
+	collab, created, err := s.store.UpsertCollaborator(r.Context(), repo.ID, target.ID, req.Permission)
 	if err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	// Only a new collaborator gets an email, not a permission change.
+	if created {
+		s.notifier.collaboratorAdded(repo, actor, target, collab.Permission)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"collaborator": collab})
 }

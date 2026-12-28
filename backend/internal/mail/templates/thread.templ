@@ -69,6 +69,10 @@ templ threadLine(d ThreadData) {
 				{ d.Actor } pushed to { d.HeadBranch }. The pull request head is now { d.ShortSHA }.
 			case "pr_review_requested":
 				{ d.Actor } requested your review on pull request #{ strconv.Itoa(d.Number) }.
+			case "issue_assigned":
+				{ d.Actor } assigned you to issue #{ strconv.Itoa(d.Number) }.
+			case "pr_assigned":
+				{ d.Actor } assigned you to pull request #{ strconv.Itoa(d.Number) }.
 			default:
 				{ d.Actor } updated #{ strconv.Itoa(d.Number) }.
 		}
@@ -81,6 +85,8 @@ templ threadFooter(d ThreadData) {
 		You are receiving this because you were mentioned.
 	} else if d.Kind == "pr_review_requested" {
 		You are receiving this because your review was requested.
+	} else if d.Kind == "issue_assigned" || d.Kind == "pr_assigned" {
+		You are receiving this because you were assigned.
 	} else {
 		You are receiving this because you watch { d.Repo } or take part in this thread.
 	}

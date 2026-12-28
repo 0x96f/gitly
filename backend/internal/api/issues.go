@@ -434,6 +434,10 @@ func (s *Server) handleSetIssueAssignees(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	actor, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 
 	number, ok := parsePathInt(r, "number")
 	if !ok {
@@ -454,10 +458,12 @@ func (s *Server) handleSetIssueAssignees(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	assignees, err := s.store.SetIssueAssignees(r.Context(), issue.ID, req.UserIDs)
+	assignees, added, err := s.store.SetIssueAssignees(r.Context(), issue.ID, req.UserIDs)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	// Only users newly assigned here get an email.
+	s.notifier.issueAssigned(repo, issue, actor, added)
 	writeJSON(w, http.StatusOK, map[string]any{"assignees": assignees})
 }

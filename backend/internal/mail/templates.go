@@ -78,6 +78,10 @@ const (
 
 	PRReviewRequested EventKind = "pr_review_requested"
 
+	// IssueAssigned and PRAssigned are sent to a user who was assigned.
+	IssueAssigned EventKind = "issue_assigned"
+	PRAssigned    EventKind = "pr_assigned"
+
 	// IssueMentioned and PRMentioned are sent when an edit adds a mention.
 	IssueMentioned EventKind = "issue_mentioned"
 	PRMentioned    EventKind = "pr_mentioned"
@@ -152,6 +156,35 @@ func ThreadEmail(to Recipient, ev ThreadEvent) Message {
 		"References":  threadID,
 	}
 	return msg
+}
+
+// CollaboratorEvent describes a user being added as a repository collaborator.
+type CollaboratorEvent struct {
+	BaseURL    string
+	RepoOwner  string
+	RepoName   string
+	Actor      string
+	Permission string
+}
+
+// URL returns the web page for the repository.
+func (e CollaboratorEvent) URL() string {
+	return fmt.Sprintf("%s/%s/%s", strings.TrimRight(e.BaseURL, "/"),
+		url.PathEscape(e.RepoOwner), url.PathEscape(e.RepoName))
+}
+
+// CollaboratorEmail tells a user they were added as a collaborator.
+func CollaboratorEmail(to Recipient, ev CollaboratorEvent) Message {
+	repo := ev.RepoOwner + "/" + ev.RepoName
+	d := templates.CollaboratorData{
+		Common:     templates.Common{ButtonURL: ev.URL()},
+		Repo:       repo,
+		Actor:      ev.Actor,
+		Permission: ev.Permission,
+	}
+	h, t := templates.Collaborator(d)
+	subject := fmt.Sprintf("[%s] %s added you as a collaborator", repo, ev.Actor)
+	return newMessage(to, subject, h, t)
 }
 
 // threadMessageID is a stable ID for an issue or PR, so mail clients group

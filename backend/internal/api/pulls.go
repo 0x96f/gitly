@@ -961,6 +961,10 @@ func (s *Server) handleSetPRAssignees(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	actor, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 
 	number, ok := parsePathInt(r, "number")
 	if !ok {
@@ -980,11 +984,13 @@ func (s *Server) handleSetPRAssignees(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	assignees, err := s.store.SetPRAssignees(r.Context(), pr.ID, req.UserIDs)
+	assignees, added, err := s.store.SetPRAssignees(r.Context(), pr.ID, req.UserIDs)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	// Only users newly assigned here get an email.
+	s.notifier.prAssigned(repo, pr, actor, added)
 	writeJSON(w, http.StatusOK, map[string]any{"assignees": assignees})
 }
 

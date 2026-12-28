@@ -44,7 +44,7 @@ func TestRepoCreatorWatchesAndWatchToggles(t *testing.T) {
 	}
 
 	// A collaborator does not start watching.
-	if _, err := st.UpsertCollaborator(ctx, repo.ID, bob.ID, "write"); err != nil {
+	if _, _, err := st.UpsertCollaborator(ctx, repo.ID, bob.ID, "write"); err != nil {
 		t.Fatalf("UpsertCollaborator: %v", err)
 	}
 	asBob, _ := st.GetRepoByID(ctx, repo.ID, &bob.ID)
@@ -101,7 +101,7 @@ func TestNotificationRecipients(t *testing.T) {
 		t.Fatalf("CreateRepo: %v", err)
 	}
 	for _, u := range []*store.User{author, commenter, assignee, watcher} {
-		if _, err := st.UpsertCollaborator(ctx, repo.ID, u.ID, "read"); err != nil {
+		if _, _, err := st.UpsertCollaborator(ctx, repo.ID, u.ID, "read"); err != nil {
 			t.Fatalf("UpsertCollaborator: %v", err)
 		}
 	}
@@ -193,7 +193,7 @@ func TestPRRecipientsIncludeRequestedReviewers(t *testing.T) {
 		if u == reviewer {
 			perm = "write"
 		}
-		if _, err := st.UpsertCollaborator(ctx, repo.ID, u.ID, perm); err != nil {
+		if _, _, err := st.UpsertCollaborator(ctx, repo.ID, u.ID, perm); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -239,7 +239,7 @@ func TestMentionRecipients(t *testing.T) {
 		t.Fatalf("CreateRepo: %v", err)
 	}
 	for _, u := range []*store.User{collab, former, sleeper} {
-		if _, err := st.UpsertCollaborator(ctx, repo.ID, u.ID, "read"); err != nil {
+		if _, _, err := st.UpsertCollaborator(ctx, repo.ID, u.ID, "read"); err != nil {
 			t.Fatalf("UpsertCollaborator: %v", err)
 		}
 	}
