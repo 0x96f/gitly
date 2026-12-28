@@ -664,10 +664,22 @@ runcmd:
           .createHash("sha256")
           .update(cfMailApiToken)
           .digest("hex"),
+        mailProvider,
+        resendApiKeyHash: crypto
+          .createHash("sha256")
+          .update(resendApiKey)
+          .digest("hex"),
         mailFrom,
         mailFromName,
         instanceName,
         instanceDescription,
+        backendSecureCookies,
+        backendSessionIdleTimeout,
+        backendTrustedProxies,
+        backendAttachmentQuota,
+        backendMaxPushSize,
+        backendMaxRepoSize,
+        backendRepoQuota,
         forceDeploy:
           process.env.FORCE_DEPLOY === "1" ? String(Date.now()) : "",
       }),

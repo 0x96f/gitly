@@ -80,6 +80,19 @@ def sst_environment_block() -> str:
     return text[env:end]
 
 
+def sst_hash_block() -> str:
+    """The hash.update(JSON.stringify({ ... })) call that feeds deployHash."""
+    text = read("infra/sst.config.ts")
+    start = text.index("JSON.stringify({")
+    end = text.index("const deployHash", start)
+    return text[start:end]
+
+
+# Vars whose environment value is not a plain const, so the identifier rule
+# does not apply. GITLY_SECRET_KEY is listed in the command `triggers` directly.
+HASH_RULE_EXCEPTIONS = {"GITLY_SECRET_KEY"}
+
+
 class TestEnvCoverage(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -117,6 +130,23 @@ class TestEnvCoverage(unittest.TestCase):
             for where, found in checks:
                 if not found:
                     problems.append(f"{name} is missing from {where}")
+        self.assertFalse(problems, "\n" + "\n".join(problems))
+
+    def test_operator_vars_feed_deploy_hash(self) -> None:
+        """Changing one operator setting must change deployHash, or no redeploy."""
+        hash_block = sst_hash_block()
+        problems = []
+        for name in sorted(self.app_vars - DEPLOY_OWNED - HASH_RULE_EXCEPTIONS):
+            m = re.search(rf"^\s*{name}:\s*(.+?),\s*$", self.sst_env, re.M)
+            if not m:
+                continue  # missing from the environment block: reported above
+            ident = re.search(r"([A-Za-z_]\w*)\)*$", m.group(1)).group(1)
+            direct = re.search(rf"^\s*{ident}\s*,\s*$", hash_block, re.M)
+            hashed = re.search(rf"\.update\(\s*{ident}\s*\)", hash_block)
+            if not (direct or hashed):
+                problems.append(
+                    f"{name} ({ident}) does not feed the deployHash JSON in infra/sst.config.ts"
+                )
         self.assertFalse(problems, "\n" + "\n".join(problems))
 
 
