@@ -6,6 +6,7 @@ data/
 
 # Go
 backend/bin/
+backend/build/
 backend/gitly
 
 # Web / Node / Bun

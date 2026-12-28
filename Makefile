@@ -1,4 +1,4 @@
-.PHONY: generate-backend check-generate dev-backend dev-web build build-backend build-web test test-backend typecheck-web migrate admin deploy deploy-diff deploy-destroy
+.PHONY: generate-backend check-generate preview-emails dev-backend dev-web build build-backend build-web test test-backend typecheck-web migrate admin deploy deploy-diff deploy-destroy
 
 DATA_DIR ?= $(CURDIR)/data
 
@@ -17,6 +17,10 @@ generate-backend:
 check-generate: generate-backend
 	@git diff --exit-code -- 'backend/**/*_templ.go' || { echo "Generated templ files are stale. Run make generate-backend and commit them."; exit 1; }
 	@test -z "$$(git ls-files --others --exclude-standard -- 'backend/**/*_templ.go')" || { echo "Untracked generated templ files. Add them."; exit 1; }
+
+# Renders every email with sample data into backend/build/emails/.
+preview-emails: generate-backend
+	cd backend && go run ./cmd/mail-preview -out build/emails
 
 build-backend: generate-backend
 	cd backend && mkdir -p bin && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/gitly ./cmd/gitly

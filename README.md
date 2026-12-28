@@ -46,7 +46,7 @@ A self-hosted Git forge with a single Go backend (REST API, Git Smart HTTP, buil
    make dev-web
    ```
 
-Email templates are [templ](https://templ.guide/) files in `backend/internal/mail/templates/`. After you edit a `.templ` file, run `make generate-backend` (the build and test targets run it for you) and commit the generated `*_templ.go` files.
+Email templates are [templ](https://templ.guide/) files in `backend/internal/mail/templates/`. After you edit a `.templ` file, run `make generate-backend` (the build and test targets run it for you) and commit the generated `*_templ.go` files. To see every email with sample data, run `make preview-emails` and open `backend/build/emails/index.html` in a browser.
 
 Open `http://localhost:3000` and sign in with your admin account.
 
@@ -234,5 +234,6 @@ Or run each individually:
 ```bash
 make test-backend     # Go unit & integration tests (backend: go test ./...)
 make generate-backend  # Regenerate templ email templates (backend: go tool templ generate)
+make preview-emails    # Render every email with sample data into backend/build/emails/
 make typecheck-web    # TypeScript typecheck (web: bun run typecheck)
 ```

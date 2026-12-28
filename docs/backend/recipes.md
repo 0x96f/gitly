@@ -46,6 +46,7 @@ Each email has an HTML part and a plain-text part. They are written twice, so ed
 3. **Keep logic in Go.** `mail/templates.go` builds the data (subject, URL, short SHA, formatted duration, which events quote the body). Only wording and markup go in `mail/templates/`. That package must not import `mail`. A new field means a change in the data struct in `mail/templates/templates.go` and in `mail/templates.go`.
 4. **Regenerate** with `make generate-backend`. It writes the `*_templ.go` files. Commit them. `make check-generate` fails if they are stale, and `make build-backend` and `make test-backend` regenerate them first.
 5. **Test it.** `mail_test.go` checks that every event line appears in both the HTML and the text, and that user input is escaped in HTML and literal in text. Add a case there for a new event or line.
+6. **Look at it.** Run `make preview-emails`. It renders every email with sample data into `backend/build/emails/`. Open `index.html` there in a browser. The samples live in `backend/cmd/mail-preview/main.go`. Add one there for a new event or line.
 
 ## Add a Git engine operation
 
