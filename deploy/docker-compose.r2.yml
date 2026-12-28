@@ -26,6 +26,7 @@ services:
       GITLY_SSH_HOST: ${GITLY_SSH_HOST:?set GITLY_SSH_HOST in .env}
       GITLY_SSH_PORT: ${GITLY_SSH_PORT:-2222}
       GITLY_SECURE_COOKIES: ${GITLY_SECURE_COOKIES:-true}
+      GITLY_SESSION_IDLE_TIMEOUT: ${GITLY_SESSION_IDLE_TIMEOUT:-}
       # Optional: bootstrap the initial admin user on startup when no admin exists yet
       GITLY_ADMIN_USERNAME: ${GITLY_ADMIN_USERNAME:-}
       GITLY_ADMIN_EMAIL: ${GITLY_ADMIN_EMAIL:-}
@@ -47,6 +48,8 @@ services:
       GITLY_TRUSTED_PROXIES: ${GITLY_TRUSTED_PROXIES:-}
       GITLY_ATTACHMENT_QUOTA: ${GITLY_ATTACHMENT_QUOTA:-}
       GITLY_MAX_PUSH_SIZE: ${GITLY_MAX_PUSH_SIZE:-}
+      GITLY_MAX_REPO_SIZE: ${GITLY_MAX_REPO_SIZE:-}
+      GITLY_REPO_QUOTA: ${GITLY_REPO_QUOTA:-}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 10s

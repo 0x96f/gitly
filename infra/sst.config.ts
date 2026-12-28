@@ -227,6 +227,37 @@ export default $config({
       200,
     );
 
+    // Optional backend settings. Empty means the backend default, and the
+    // backend rejects invalid values at startup.
+    const backendSecureCookies = assertNoControlChars(
+      "GITLY_SECURE_COOKIES",
+      optionalEnv("GITLY_SECURE_COOKIES"),
+    );
+    const backendSessionIdleTimeout = assertNoControlChars(
+      "GITLY_SESSION_IDLE_TIMEOUT",
+      optionalEnv("GITLY_SESSION_IDLE_TIMEOUT"),
+    );
+    const backendTrustedProxies = assertNoControlChars(
+      "GITLY_TRUSTED_PROXIES",
+      optionalEnv("GITLY_TRUSTED_PROXIES"),
+    );
+    const backendAttachmentQuota = assertNoControlChars(
+      "GITLY_ATTACHMENT_QUOTA",
+      optionalEnv("GITLY_ATTACHMENT_QUOTA"),
+    );
+    const backendMaxPushSize = assertNoControlChars(
+      "GITLY_MAX_PUSH_SIZE",
+      optionalEnv("GITLY_MAX_PUSH_SIZE"),
+    );
+    const backendMaxRepoSize = assertNoControlChars(
+      "GITLY_MAX_REPO_SIZE",
+      optionalEnv("GITLY_MAX_REPO_SIZE"),
+    );
+    const backendRepoQuota = assertNoControlChars(
+      "GITLY_REPO_QUOTA",
+      optionalEnv("GITLY_REPO_QUOTA"),
+    );
+
     // With a provider selected, its required settings must all be set. With
     // no provider, other mail settings are ignored and email stays off.
     if (mailProvider !== "") {
@@ -682,6 +713,13 @@ runcmd:
           GITLY_MAIL_FROM_NAME: mailFromName,
           GITLY_INSTANCE_NAME: instanceName,
           GITLY_INSTANCE_DESCRIPTION: instanceDescription,
+          GITLY_SECURE_COOKIES: backendSecureCookies,
+          GITLY_SESSION_IDLE_TIMEOUT: backendSessionIdleTimeout,
+          GITLY_TRUSTED_PROXIES: backendTrustedProxies,
+          GITLY_ATTACHMENT_QUOTA: backendAttachmentQuota,
+          GITLY_MAX_PUSH_SIZE: backendMaxPushSize,
+          GITLY_MAX_REPO_SIZE: backendMaxRepoSize,
+          GITLY_REPO_QUOTA: backendRepoQuota,
           BACKUP_RETENTION_DAYS: String(backupRetentionDays),
           BACKUP_CALENDAR: backupCalendar,
         },

@@ -36,6 +36,8 @@ The `infra/` directory provisions and deploys a full production stack in one com
 
 2. Open `infra/.env` and fill in the required fields (`HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_DEFAULT_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `GITLY_DOMAIN`). Optionally set `HCLOUD_SSH_PUBLIC_KEY` for admin SSH access or `GITLY_ADMIN_*` to bootstrap the first admin account.
 
+   Every backend setting in the env table of the README can be set in `infra/.env`, with the same name. The exceptions are the settings the deploy layout owns: `GITLY_HTTP_ADDR`, `GITLY_SSH_ADDR`, `GITLY_DATA_DIR`, `GITLY_DB_PATH`, `GITLY_REPOS_DIR`, `GITLY_STORAGE_TYPE`, `GITLY_S3_*`, `GITLY_PUBLIC_URL`, `GITLY_GIT_HTTP_URL`, and `GITLY_SSH_HOST`. The S3 values come from the R2 bucket, and the URLs and SSH host come from `GITLY_DOMAIN`. Use `GITLY_SSH_PORT` to change the SSH port. Leave a setting empty to get the backend default.
+
 3. Provision and deploy:
 
    ```bash
