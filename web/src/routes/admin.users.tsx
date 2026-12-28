@@ -52,7 +52,7 @@ export const Route = createFileRoute("/admin/users")({
     return getAdminUsersFn();
   },
   head: ({ matches }) => ({
-    meta: [{ title: pageTitle(matches, "User management — Admin") }],
+    meta: [{ title: pageTitle(matches, "User management - Admin") }],
   }),
   component: AdminUsersPage,
 });
@@ -456,7 +456,7 @@ function AdminUsersPage() {
                       </td>
 
                       <td className="px-4 py-3 font-mono text-xs text-foreground-muted">
-                        {user.email || "—"}
+                        {user.email || "-"}
                       </td>
 
                       <td className="px-4 py-3">

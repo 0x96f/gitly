@@ -893,7 +893,7 @@ function SettingsPage() {
                         New token created: {createdPlaintextToken.name}
                       </div>
                       <p className="mt-0.5 text-xs text-foreground-muted">
-                        Copy this token now — for security, it will not be
+                        Copy this token now - for security, it will not be
                         displayed again.
                       </p>
                       <div className="mt-2.5 flex flex-wrap items-center gap-2">

@@ -15,7 +15,7 @@ export function useInstance(): InstanceInfo {
 }
 
 /**
- * Builds a document title like "Settings — The Forge" inside a route `head`
+ * Builds a document title like "Settings - The Forge" inside a route `head`
  * function. It reads the instance name from the root match. Pass no page to
  * get just the instance name.
  */
@@ -26,5 +26,5 @@ export function pageTitle(
   const root = matches.find((m) => m.routeId === "__root__");
   const data = root?.loaderData as { instance?: InstanceInfo } | undefined;
   const name = data?.instance?.name || DEFAULT_INSTANCE.name;
-  return page ? `${page} — ${name}` : name;
+  return page ? `${page} - ${name}` : name;
 }

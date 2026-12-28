@@ -118,10 +118,10 @@ Caddy terminates TLS and proxies web traffic, `/api/*`, and Git Smart HTTP to th
 
 1,000–1,500 visits per day averages well under 1 request per second, with brief bursts when users sign in, view diffs, or push code. A single small VM handles this comfortably.
 
-| Tier | vCPU | RAM | Disk | Hetzner Cloud example | Best for |
-| --- | --- | --- | --- | --- | --- |
+| Tier            | vCPU   | RAM  | Disk            | Hetzner Cloud example                  | Best for                                                                                                |
+| --------------- | ------ | ---- | --------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | **Recommended** | 2 vCPU | 4 GB | 40 GB+ NVMe SSD | **CX23** (x86_64) or **CAX11** (ARM64) | Docker Compose stack (`backend`, `web`, `seaweedfs`, `litestream`, Caddy) and building images on the VM |
-| **Minimum** | 2 vCPU | 2 GB | 20–40 GB SSD | **CPX11** (x86_64) | Pre-built binaries without SeaweedFS (`GITLY_STORAGE_TYPE=local`); tight for on-VM Docker builds |
+| **Minimum**     | 2 vCPU | 2 GB | 20–40 GB SSD    | **CPX11** (x86_64)                     | Pre-built binaries without SeaweedFS (`GITLY_STORAGE_TYPE=local`); tight for on-VM Docker builds        |
 
 ### Why these numbers
 
@@ -143,12 +143,12 @@ Create a VM running Ubuntu 24.04 LTS or Debian 12 with your SSH public key and a
 
 Set up a firewall in the Hetzner Cloud console (or your provider's panel) and attach it to the VM. Do not rely on `ufw` alone: Docker writes `iptables` rules that bypass `ufw` for published container ports.
 
-| Direction | Protocol | Port | Purpose |
-| --- | --- | --- | --- |
-| Inbound | TCP | `22` | Host OpenSSH administration |
-| Inbound | TCP | `80` | HTTP redirect and Let's Encrypt ACME challenge |
-| Inbound | TCP | `443` | HTTPS (web UI, API, Git Smart HTTP) |
-| Inbound | TCP | `2222` | Gitly built-in Git SSH server |
+| Direction | Protocol | Port   | Purpose                                        |
+| --------- | -------- | ------ | ---------------------------------------------- |
+| Inbound   | TCP      | `22`   | Host OpenSSH administration                    |
+| Inbound   | TCP      | `80`   | HTTP redirect and Let's Encrypt ACME challenge |
+| Inbound   | TCP      | `443`  | HTTPS (web UI, API, Git Smart HTTP)            |
+| Inbound   | TCP      | `2222` | Gitly built-in Git SSH server                  |
 
 Leave ports `3000` and `8080` closed. The backend believes `X-Forwarded-For` from private addresses for rate limits, so nothing but your proxies should reach port `8080` (see [Production caveats](#production-caveats-to-know)).
 
@@ -192,18 +192,18 @@ The examples below use the subdomain `git.developer.com`. To use an apex domain 
 
 In the Cloudflare dashboard, open your domain (`developer.com`) and go to **DNS -> Records**. Choose **Option A** or **Option B** based on how you want to handle Git SSH and large pushes.
 
-### Option A: DNS only (grey cloud) — recommended
+### Option A: DNS only (grey cloud) - recommended
 
 This is the simplest setup. Web UI, Git HTTPS, and Git SSH all work on the same hostname (`git.developer.com`), Caddy manages Let's Encrypt certificates automatically, and Git pushes are not capped by Cloudflare's upload limit.
 
 Add these records:
 
-| Type | Name | Content | Proxy status |
-| --- | --- | --- | --- |
-| `A` | `git` (or `@` for apex) | `<VM_IPv4>` | **DNS only** (grey cloud) |
+| Type                | Name                    | Content     | Proxy status              |
+| ------------------- | ----------------------- | ----------- | ------------------------- |
+| `A`                 | `git` (or `@` for apex) | `<VM_IPv4>` | **DNS only** (grey cloud) |
 | `AAAA` _(optional)_ | `git` (or `@` for apex) | `<VM_IPv6>` | **DNS only** (grey cloud) |
 
-### Option B: Proxied (orange cloud) — Cloudflare CDN and WAF
+### Option B: Proxied (orange cloud) - Cloudflare CDN and WAF
 
 Use this if you want Cloudflare's proxy, DDoS protection, or WAF rules in front of the web UI. Keep two Cloudflare constraints in mind:
 
@@ -212,12 +212,12 @@ Use this if you want Cloudflare's proxy, DDoS protection, or WAF rules in front 
 
 Add these records:
 
-| Type | Name | Content | Proxy status |
-| --- | --- | --- | --- |
-| `A` | `git` (or `@` for apex) | `<VM_IPv4>` | **Proxied** (orange cloud) |
-| `AAAA` _(optional)_ | `git` (or `@` for apex) | `<VM_IPv6>` | **Proxied** (orange cloud) |
-| `A` _(for Git SSH)_ | `ssh.git` (or `ssh` for apex) | `<VM_IPv4>` | **DNS only** (grey cloud) |
-| `AAAA` _(optional, SSH)_ | `ssh.git` (or `ssh` for apex) | `<VM_IPv6>` | **DNS only** (grey cloud) |
+| Type                     | Name                          | Content     | Proxy status               |
+| ------------------------ | ----------------------------- | ----------- | -------------------------- |
+| `A`                      | `git` (or `@` for apex)       | `<VM_IPv4>` | **Proxied** (orange cloud) |
+| `AAAA` _(optional)_      | `git` (or `@` for apex)       | `<VM_IPv6>` | **Proxied** (orange cloud) |
+| `A` _(for Git SSH)_      | `ssh.git` (or `ssh` for apex) | `<VM_IPv4>` | **DNS only** (grey cloud)  |
+| `AAAA` _(optional, SSH)_ | `ssh.git` (or `ssh` for apex) | `<VM_IPv6>` | **DNS only** (grey cloud)  |
 
 Then configure TLS in Cloudflare:
 
@@ -231,7 +231,7 @@ Then configure TLS in Cloudflare:
    sudo chmod 600 /etc/caddy/certs/origin.key
    ```
 
-   *(Using an Origin Certificate avoids Let's Encrypt HTTP-01 renewal issues behind Cloudflare's proxy. You can alternatively let Caddy get a Let's Encrypt certificate via the Cloudflare DNS-01 plugin.)*
+   _(Using an Origin Certificate avoids Let's Encrypt HTTP-01 renewal issues behind Cloudflare's proxy. You can alternatively let Caddy get a Let's Encrypt certificate via the Cloudflare DNS-01 plugin.)_
 
 ### Verify DNS
 
@@ -366,7 +366,7 @@ curl http://127.0.0.1:8080/healthz
 Expected response from `/healthz`:
 
 ```json
-{"ok":true}
+{ "ok": true }
 ```
 
 ### Create the first admin account
@@ -385,7 +385,7 @@ The password must be at least 8 characters.
 
 Edit `/etc/caddy/Caddyfile`.
 
-### Option A (Cloudflare DNS only — automatic Let's Encrypt)
+### Option A (Cloudflare DNS only - automatic Let's Encrypt)
 
 ```caddyfile
 git.developer.com {
@@ -393,7 +393,7 @@ git.developer.com {
 }
 ```
 
-### Option B (Cloudflare Proxied — Origin Certificate)
+### Option B (Cloudflare Proxied - Origin Certificate)
 
 ```caddyfile
 git.developer.com {
@@ -433,6 +433,7 @@ sudo systemctl reload caddy
    ```
 
    Enter your Gitly username (or `x-access-token`) and paste the `glp_...` token as the password. Users with two-factor sign-in enabled must use a PAT, not their account password.
+
 3. **Git over SSH:** Add your SSH public key under **Settings -> SSH Keys**, then clone:
 
    ```bash
@@ -448,6 +449,7 @@ sudo systemctl reload caddy
    ```bash
    sudo ls -la /opt/gitly/data/ssh_host_ed25519_key
    ```
+
 4. **Port exposure:** From another machine, verify `http://<VM_IP>:3000` and `http://<VM_IP>:8080` time out or refuse connections.
 
 ## Optional: serve Git SSH on port 22
@@ -485,9 +487,9 @@ If you want standard SCP-style clone URLs (`git@git.developer.com:alice/test.git
 
 In the default Docker Compose stack, Litestream continuously replicates the SQLite database (`gitly-db` volume) to SeaweedFS (`seaweedfs-data` volume) **on the same VM**. To survive a lost VM, copy three things to off-VM storage (such as a Hetzner Storage Box, Cloudflare R2, or S3) on a regular schedule:
 
-1. **`/opt/gitly/data`** — bare Git repositories (`./data/repos`) and the SSH host key (`./data/ssh_host_ed25519_key`).
-2. **`seaweedfs-data` Docker volume** — issue/PR attachments, avatars, and the Litestream database replica.
-3. **`/opt/gitly/.env`** — S3 keys and `GITLY_SECRET_KEY` (stored encrypted or in a password manager).
+1. **`/opt/gitly/data`** - bare Git repositories (`./data/repos`) and the SSH host key (`./data/ssh_host_ed25519_key`).
+2. **`seaweedfs-data` Docker volume** - issue/PR attachments, avatars, and the Litestream database replica.
+3. **`/opt/gitly/.env`** - S3 keys and `GITLY_SECRET_KEY` (stored encrypted or in a password manager).
 
 Keep repository backups and database backups close in time. Bare repositories are stored by numeric repo ID (`<id>.git`), so a restored database must match the repo directories on disk. For database restore steps, see [backend/setup.md#backup-and-restore](backend/setup.md#backup-and-restore).
 

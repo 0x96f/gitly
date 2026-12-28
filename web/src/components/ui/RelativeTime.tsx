@@ -72,7 +72,7 @@ export interface RelativeTimeProps {
 export function RelativeTime({
   date,
   className = "",
-  fallback = "—",
+  fallback = "-",
 }: RelativeTimeProps) {
   const parsed = date ? new Date(date) : null;
   const isValid = parsed !== null && !Number.isNaN(parsed.getTime());

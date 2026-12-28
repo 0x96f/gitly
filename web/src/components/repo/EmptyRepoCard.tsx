@@ -54,7 +54,7 @@ export function EmptyRepoCard({ repo }: EmptyRepoCardProps) {
             </div>
             <div>
               <h2 className="text-sm font-semibold text-foreground-default">
-                Quick setup — this repository is empty
+                Quick setup - this repository is empty
               </h2>
               <p className="text-xs text-foreground-muted">
                 Push an existing Git repository or initialize a new one from the
