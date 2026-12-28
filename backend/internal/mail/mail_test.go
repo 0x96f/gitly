@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	netmail "net/mail"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -462,5 +464,216 @@ func TestThreadEmailEveryEventLine(t *testing.T) {
 				t.Errorf("button label %q missing", label)
 			}
 		})
+	}
+}
+
+func newResend(t *testing.T, fromName string, handler http.HandlerFunc) *ResendSender {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	s, err := NewResendSender(ResendConfig{APIKey: "re_key", From: "x@example.com", FromName: fromName, APIBase: srv.URL})
+	if err != nil {
+		t.Fatalf("NewResendSender: %v", err)
+	}
+	return s
+}
+
+var resendMsg = Message{To: "user@example.com", ToName: "User", Subject: "Hi", Text: "t", HTML: "<p>t</p>"}
+
+func TestResendSenderRequestShape(t *testing.T) {
+	var got map[string]any
+	var hdr http.Header
+	var method, path string
+	s := newResend(t, "Gitly", func(w http.ResponseWriter, r *http.Request) {
+		method, path, hdr = r.Method, r.URL.Path, r.Header.Clone()
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"abc"}`))
+	})
+	msg := resendMsg
+	msg.Headers = map[string]string{"In-Reply-To": "<a@b>"}
+	msg.IdempotencyKey = "key-123"
+	if err := s.Send(context.Background(), msg); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if method != http.MethodPost || path != "/emails" {
+		t.Fatalf("request = %s %s", method, path)
+	}
+	if hdr.Get("Authorization") != "Bearer re_key" || hdr.Get("Content-Type") != "application/json" {
+		t.Fatalf("headers = %v", hdr)
+	}
+	if hdr.Get("Idempotency-Key") != "key-123" {
+		t.Fatalf("Idempotency-Key = %q", hdr.Get("Idempotency-Key"))
+	}
+	parsed, err := netmail.ParseAddress(got["from"].(string))
+	if err != nil || parsed.Name != "Gitly" || parsed.Address != "x@example.com" {
+		t.Fatalf("from = %v, parsed %+v, err %v", got["from"], parsed, err)
+	}
+	to, _ := got["to"].([]any)
+	if len(to) != 1 || to[0] != "user@example.com" {
+		t.Fatalf("to = %v", got["to"])
+	}
+	if got["subject"] != "Hi" || got["text"] != "t" || got["html"] != "<p>t</p>" {
+		t.Fatalf("body = %v", got)
+	}
+	if h, _ := got["headers"].(map[string]any); h["In-Reply-To"] != "<a@b>" {
+		t.Fatalf("headers field = %v", got["headers"])
+	}
+}
+
+func TestResendSenderOmitsEmptyIdempotencyKey(t *testing.T) {
+	var present bool
+	s := newResend(t, "", func(w http.ResponseWriter, r *http.Request) {
+		_, present = r.Header["Idempotency-Key"]
+	})
+	if err := s.Send(context.Background(), resendMsg); err != nil {
+		t.Fatal(err)
+	}
+	if present {
+		t.Fatal("empty key should not send the header")
+	}
+}
+
+func TestResendSenderErrors(t *testing.T) {
+	cases := []struct {
+		status    int
+		body      string
+		retryable bool
+		ok        bool
+	}{
+		{429, `{"name":"rate_limit_exceeded","message":"slow down"}`, true, false},
+		{500, `{"name":"internal_server_error","message":"x"}`, true, false},
+		{503, `{"name":"x","message":"y"}`, true, false},
+		{401, `{"name":"missing_api_key","message":"no key"}`, false, false},
+		{403, `{"name":"invalid_api_key","message":"bad"}`, false, false},
+		{422, `{"name":"validation_error","message":"bad from"}`, false, false},
+		{200, ``, false, true},
+		{200, `<<garbage`, false, true},
+		{202, `{"id":"1"}`, false, true},
+	}
+	for _, tc := range cases {
+		s := newResend(t, "Gitly", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		})
+		err := s.Send(context.Background(), resendMsg)
+		if tc.ok {
+			if err != nil {
+				t.Errorf("status %d body %q: unexpected error %v", tc.status, tc.body, err)
+			}
+			continue
+		}
+		var re *RetryableError
+		if err == nil || errors.As(err, &re) != tc.retryable {
+			t.Errorf("status %d: err=%v retryable=%v, want retryable=%v", tc.status, err, re != nil, tc.retryable)
+		}
+		if err != nil && !strings.Contains(err.Error(), fmt.Sprint(tc.status)) {
+			t.Errorf("status %d missing from %q", tc.status, err)
+		}
+	}
+}
+
+func TestResendSenderNetworkErrorRetryable(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	s, err := NewResendSender(ResendConfig{APIKey: "k", From: "x@example.com", APIBase: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	var re *RetryableError
+	if err := s.Send(context.Background(), resendMsg); !errors.As(err, &re) {
+		t.Fatalf("closed server error = %v, want RetryableError", err)
+	}
+}
+
+func TestResendSenderHostileReplies(t *testing.T) {
+	long := strings.Repeat("A", 10<<10)
+	cases := map[string]struct {
+		status int
+		body   string
+	}{
+		"huge body":          {400, `{"name":"n","message":"` + strings.Repeat("B", 200<<10) + `"}`},
+		"line breaks":        {400, `{"name":"n\r\nX","message":"a\r\nInjected: yes\x00\x1b[31m"}`},
+		"10KB message":       {422, `{"name":"n","message":"` + long + `"}`},
+		"10KB name":          {422, `{"name":"` + long + `","message":"m"}`},
+		"html on 502":        {502, "<html>\r\n<body>Bad gateway</body>\r\n</html>"},
+		"non-JSON on 400":    {400, "plain\ntext\r\nreply"},
+		"many control chars": {500, `{"message":"` + strings.Repeat(`\u0000\n`, 500) + `"}`},
+	}
+	for name, tc := range cases {
+		s := newResend(t, "Gitly", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		})
+		err := s.Send(context.Background(), resendMsg)
+		if err == nil {
+			t.Errorf("%s: want error", name)
+			continue
+		}
+		msg := err.Error()
+		if strings.ContainsAny(msg, "\r\n\x00\x1b") {
+			t.Errorf("%s: error not single line: %q", name, msg)
+		}
+		if len(msg) > 400 {
+			t.Errorf("%s: error too long: %d bytes", name, len(msg))
+		}
+	}
+}
+
+func TestResendSenderHostileFromName(t *testing.T) {
+	names := []string{`Evil" <evil@example.org>`, `a<b>c`, `x, y@example.org`, "Line\r\nBcc: v@example.org", "Gïtly", `\`, `"`, "a;b:c@d"}
+	for _, name := range names {
+		var from string
+		s := newResend(t, name, func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			from, _ = body["from"].(string)
+		})
+		if err := s.Send(context.Background(), resendMsg); err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		if strings.ContainsAny(from, "\r\n") {
+			t.Errorf("%q: from has a line break: %q", name, from)
+		}
+		list, err := netmail.ParseAddressList(from)
+		if err != nil || len(list) != 1 || list[0].Address != "x@example.com" {
+			t.Errorf("%q: from %q parsed to %v, err %v", name, from, list, err)
+		}
+	}
+}
+
+func TestNewResendSenderRejectsBadConfig(t *testing.T) {
+	if _, err := NewResendSender(ResendConfig{APIKey: "  ", From: "x@example.com"}); err == nil {
+		t.Error("empty key accepted")
+	}
+	for _, from := range []string{"", "not-an-address", "Name <x@example.com>", "x@example.com\r\nBcc: a@b.c"} {
+		if _, err := NewResendSender(ResendConfig{APIKey: "k", From: from}); err == nil {
+			t.Errorf("from %q accepted", from)
+		}
+	}
+}
+
+type flakySender struct {
+	keys []string
+}
+
+func (f *flakySender) Send(ctx context.Context, msg Message) error {
+	f.keys = append(f.keys, msg.IdempotencyKey)
+	if len(f.keys) == 1 {
+		return &RetryableError{Err: errors.New("try again")}
+	}
+	return nil
+}
+
+func TestMailerReusesIdempotencyKeyOnRetry(t *testing.T) {
+	f := &flakySender{}
+	m := New(f, Options{RetryDelay: time.Millisecond})
+	m.Enqueue(Message{To: "a@example.com", Subject: "s", Text: "t"})
+	m.Wait()
+	if len(f.keys) != 2 {
+		t.Fatalf("attempts = %d, want 2", len(f.keys))
+	}
+	if len(f.keys[0]) != 32 || f.keys[0] != f.keys[1] {
+		t.Fatalf("keys = %q, want the same 32 hex chars twice", f.keys)
 	}
 }

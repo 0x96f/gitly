@@ -42,10 +42,15 @@ type Config struct {
 	AdminEmail    string
 	AdminPassword string
 
-	// Cloudflare Email Service settings. Email is off unless the account ID,
-	// API token, and from address are all set.
+	// Email settings. MailProvider picks the sender: "cloudflare" or
+	// "resend". Email is off when it is unset, and the other mail settings
+	// are then ignored. When it is set, that provider's credentials and the
+	// from address must all be set, or startup fails. Credentials for both
+	// providers may be set at once; only the selected one is used.
+	MailProvider        string
 	CloudflareAccountID string
 	CloudflareAPIToken  string
+	ResendAPIKey        string
 	MailFrom            string
 	MailFromName        string
 
@@ -85,6 +90,8 @@ type Config struct {
 	// trustedProxiesErr is set when GITLY_TRUSTED_PROXIES does not parse.
 	// Validate returns it.
 	trustedProxiesErr error
+	// mailProviderErr is set when GITLY_MAIL_PROVIDER is not a known provider.
+	mailProviderErr error
 
 	// attachmentQuotaErr is set when GITLY_ATTACHMENT_QUOTA does not parse.
 	// Validate returns it.
@@ -102,6 +109,12 @@ type Config struct {
 	// returns it.
 	repoQuotaErr error
 }
+
+// Names accepted by GITLY_MAIL_PROVIDER.
+const (
+	MailProviderCloudflare = "cloudflare"
+	MailProviderResend     = "resend"
+)
 
 // DefaultAttachmentQuota is the per-user attachment quota used when
 // GITLY_ATTACHMENT_QUOTA is not set: 250 MiB.
@@ -180,6 +193,11 @@ func LoadFromEnv(getenv func(string) string) Config {
 	}
 
 	trustedProxies := auth.DefaultTrustedProxies()
+	mailProvider := strings.ToLower(strings.TrimSpace(getenv("GITLY_MAIL_PROVIDER")))
+	var mailProviderErr error
+	if mailProvider != "" && mailProvider != MailProviderCloudflare && mailProvider != MailProviderResend {
+		mailProviderErr = fmt.Errorf("GITLY_MAIL_PROVIDER: unknown provider %q, use %q or %q", mailProvider, MailProviderCloudflare, MailProviderResend)
+	}
 	var trustedProxiesErr error
 	if raw := strings.TrimSpace(getenv("GITLY_TRUSTED_PROXIES")); raw != "" {
 		tp, err := auth.ParseTrustedProxies(raw)
@@ -254,6 +272,9 @@ func LoadFromEnv(getenv func(string) string) Config {
 		AdminEmail:    strings.TrimSpace(getenv("GITLY_ADMIN_EMAIL")),
 		AdminPassword: getenv("GITLY_ADMIN_PASSWORD"),
 
+		MailProvider:        mailProvider,
+		mailProviderErr:     mailProviderErr,
+		ResendAPIKey:        strings.TrimSpace(getenv("GITLY_RESEND_API_KEY")),
 		CloudflareAccountID: strings.TrimSpace(getenv("GITLY_CF_ACCOUNT_ID")),
 		CloudflareAPIToken:  strings.TrimSpace(getenv("GITLY_CF_API_TOKEN")),
 		MailFrom:            strings.TrimSpace(getenv("GITLY_MAIL_FROM")),
@@ -295,18 +316,35 @@ func parseSizeEnv(getenv func(string) string, key string, fallback int64) (int64
 // Validate returns an error for settings that were set but could not be
 // parsed. The serve command refuses to start when it fails.
 func (c Config) Validate() error {
-	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr, c.maxRepoSizeErr, c.repoQuotaErr)
+	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr, c.maxRepoSizeErr, c.repoQuotaErr, c.mailProviderErr)
 }
 
-// MailConfigured reports whether every setting needed to send email is set.
+// MailConfigured reports whether every setting the selected provider needs
+// to send email is set.
 func (c Config) MailConfigured() bool {
-	return c.CloudflareAccountID != "" && c.CloudflareAPIToken != "" && c.MailFrom != ""
+	if c.MailFrom == "" {
+		return false
+	}
+	switch c.MailProvider {
+	case MailProviderCloudflare:
+		return c.CloudflareAccountID != "" && c.CloudflareAPIToken != ""
+	case MailProviderResend:
+		return c.ResendAPIKey != ""
+	}
+	return false
 }
 
-// MailPartiallyConfigured reports whether some, but not all, email settings are set.
+// MailPartiallyConfigured reports whether a provider is selected but its
+// settings are incomplete. Startup must fail in that case.
 func (c Config) MailPartiallyConfigured() bool {
-	someSet := c.CloudflareAccountID != "" || c.CloudflareAPIToken != "" || c.MailFrom != ""
-	return someSet && !c.MailConfigured()
+	return c.MailProvider != "" && !c.MailConfigured()
+}
+
+// MailSettingsIgnored reports whether mail settings are set while
+// GITLY_MAIL_PROVIDER is not, so email stays off and they have no effect.
+func (c Config) MailSettingsIgnored() bool {
+	return c.MailProvider == "" &&
+		(c.CloudflareAccountID != "" || c.CloudflareAPIToken != "" || c.ResendAPIKey != "" || c.MailFrom != "")
 }
 
 // DBPath returns the SQLite database file path: GITLY_DB_PATH if set,

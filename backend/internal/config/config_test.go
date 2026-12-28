@@ -120,6 +120,7 @@ func TestLoadMailSettings(t *testing.T) {
 	}
 
 	env := map[string]string{
+		"GITLY_MAIL_PROVIDER":  "cloudflare",
 		"GITLY_CF_ACCOUNT_ID":  " acct ",
 		"GITLY_CF_API_TOKEN":   " token ",
 		"GITLY_MAIL_FROM":      "gitly@example.com",
@@ -134,6 +135,63 @@ func TestLoadMailSettings(t *testing.T) {
 	cfg = LoadFromEnv(func(k string) string { return env[k] })
 	if cfg.MailConfigured() || !cfg.MailPartiallyConfigured() {
 		t.Fatal("missing token should leave mail partially configured")
+	}
+}
+
+func mailCfg(env map[string]string) Config {
+	return LoadFromEnv(func(k string) string { return env[k] })
+}
+
+func TestMailProviderSettings(t *testing.T) {
+	const from = "g@example.com"
+	cf := map[string]string{"GITLY_CF_ACCOUNT_ID": "a", "GITLY_CF_API_TOKEN": "t", "GITLY_MAIL_FROM": from}
+	with := func(base map[string]string, kv ...string) map[string]string {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+
+	cases := []struct {
+		name                         string
+		env                          map[string]string
+		configured, partial, ignored bool
+		provider                     string
+	}{
+		{"nothing set", map[string]string{}, false, false, false, ""},
+		{"cloudflare vars without provider are ignored", cf, false, false, true, ""},
+		{"resend key without provider is ignored", map[string]string{"GITLY_RESEND_API_KEY": "re_x"}, false, false, true, ""},
+		{"blank provider is unset", with(cf, "GITLY_MAIL_PROVIDER", "  "), false, false, true, ""},
+		{"cloudflare complete", with(cf, "GITLY_MAIL_PROVIDER", "cloudflare"), true, false, false, "cloudflare"},
+		{"resend normalized", map[string]string{"GITLY_MAIL_PROVIDER": " Resend ", "GITLY_RESEND_API_KEY": " re_x ", "GITLY_MAIL_FROM": from}, true, false, false, "resend"},
+		{"resend without key", map[string]string{"GITLY_MAIL_PROVIDER": "resend", "GITLY_MAIL_FROM": from}, false, true, false, "resend"},
+		{"cloudflare missing token", map[string]string{"GITLY_MAIL_PROVIDER": "cloudflare", "GITLY_CF_ACCOUNT_ID": "a", "GITLY_MAIL_FROM": from}, false, true, false, "cloudflare"},
+		{"resend with nothing else", map[string]string{"GITLY_MAIL_PROVIDER": "resend"}, false, true, false, "resend"},
+		{"cloudflare with nothing else", map[string]string{"GITLY_MAIL_PROVIDER": "cloudflare"}, false, true, false, "cloudflare"},
+		{"both credential sets, resend selected", with(cf, "GITLY_MAIL_PROVIDER", "resend", "GITLY_RESEND_API_KEY", "re_x"), true, false, false, "resend"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := mailCfg(tc.env)
+			if cfg.MailProvider != tc.provider {
+				t.Fatalf("MailProvider = %q, want %q", cfg.MailProvider, tc.provider)
+			}
+			if cfg.MailConfigured() != tc.configured || cfg.MailPartiallyConfigured() != tc.partial || cfg.MailSettingsIgnored() != tc.ignored {
+				t.Fatalf("configured/partial/ignored = %v/%v/%v, want %v/%v/%v", cfg.MailConfigured(), cfg.MailPartiallyConfigured(), cfg.MailSettingsIgnored(), tc.configured, tc.partial, tc.ignored)
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("Validate() = %v, want nil", err)
+			}
+		})
+	}
+
+	cfg := mailCfg(map[string]string{"GITLY_MAIL_PROVIDER": "sendgrid"})
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "GITLY_MAIL_PROVIDER") {
+		t.Fatalf("unknown provider should fail Validate, got %v", err)
 	}
 }
 

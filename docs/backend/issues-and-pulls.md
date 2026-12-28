@@ -83,7 +83,7 @@ Attachments belong to a repo, not to an issue or PR. Deleting a repo also delete
 
 ## Email notifications
 
-`api/notify.go` emails people about issue and pull request events, GitHub style. It does nothing when email is off (see the [root README](../../README.md) for the `GITLY_CF_*` settings).
+`api/notify.go` emails people about issue and pull request events, GitHub style. It does nothing when email is off (`GITLY_MAIL_PROVIDER` empty; see the [root README](../../README.md) for the `GITLY_MAIL_PROVIDER`, `GITLY_CF_*`, and `GITLY_RESEND_API_KEY` settings).
 
 | Event | Sent from |
 | --- | --- |
@@ -115,9 +115,9 @@ Attachments belong to a repo, not to an issue or PR. Deleting a repo also delete
 
 **Watching.** `PUT` and `DELETE /repos/{owner}/{repo}/watch` turn watching on and off. The repo's creator watches it from the start. Collaborators do not start watching when added. `Repo.viewer_watching` tells the UI whether the viewer watches.
 
-**Delivery.** Each recipient gets their own email, so addresses are never shared. Recipients are looked up during the request; sending happens on the mailer's background queue (`mail.Mailer.Enqueue`), so requests never wait for Cloudflare. The subject is `[owner/repo] Title (#N)`, and `In-Reply-To`/`References` headers group a thread's emails in mail clients. Bodies longer than 4000 characters are cut off.
+**Delivery.** Each recipient gets their own email, so addresses are never shared. Recipients are looked up during the request; sending happens on the mailer's background queue (`mail.Mailer.Enqueue`), so requests never wait for the email provider. The subject is `[owner/repo] Title (#N)`, and `In-Reply-To`/`References` headers group a thread's emails in mail clients. Bodies longer than 4000 characters are cut off.
 
-**Email package** (`internal/mail`). `CloudflareSender` posts to `POST /accounts/{account_id}/email/sending/send` with a Bearer API token, using plain `net/http`. A 429 or 5xx reply, or a network error, is retried once after 2 seconds. Before sending, `Mailer` rejects a recipient that is not one plain email address, and strips line breaks and control characters from the subject, the recipient name, and extra headers. HTML bodies come from `html/template`, so user text is escaped. The queue holds 256 messages; when it is full, new email is dropped and logged.
+**Email package** (`internal/mail`). `GITLY_MAIL_PROVIDER` picks the sender: `CloudflareSender` or `ResendSender`. When it is empty, there is no sender and email is off. `CloudflareSender` posts to `POST /accounts/{account_id}/email/sending/send` with a Bearer API token. `ResendSender` posts to `POST https://api.resend.com/emails` with a Bearer API key and a plain address as the recipient. Both use plain `net/http`. With either, a 429 or 5xx reply, or a network error, is retried once after 2 seconds. Each message carries an idempotency key, reused on the retry. Resend sends it as the `Idempotency-Key` header so a retry cannot send a duplicate. Cloudflare ignores it. Before sending, `Mailer` rejects a recipient that is not one plain email address, and strips line breaks and control characters from the subject, the recipient name, and extra headers. HTML bodies come from `html/template`, so user text is escaped. The queue holds 256 messages; when it is full, new email is dropped and logged.
 
 ## Dashboard
 

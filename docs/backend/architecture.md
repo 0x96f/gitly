@@ -21,7 +21,7 @@ Both share one `store.Store`, one `git.Engine`, and one `api.TransportAdapter`.
 4. `store.New()` wraps the connection.
 5. `bootstrapAdmin()` creates the first admin. It only runs if `GITLY_ADMIN_USERNAME` and `GITLY_ADMIN_PASSWORD` are both set and no admin exists. The password must be at least 8 characters. The email defaults to `<username>@gitly.local`.
 6. `git.NewEngine(cfg.ReposDir())`.
-7. `newMailer(cfg)` builds the email sender. With no `GITLY_CF_*` and `GITLY_MAIL_FROM` settings, email is off and startup logs that. With only some of them, startup fails.
+7. `newMailer(cfg)` builds the email sender for the provider in `GITLY_MAIL_PROVIDER` (`cloudflare` or `resend`). There is no default. If it is empty, email is off, and startup logs that any other mail settings are ignored because `GITLY_MAIL_PROVIDER` is not set. If the selected provider's settings are incomplete, or the value is unknown, startup fails. The startup log names the provider.
 8. `api.NewServer(cfg, store, engine, api.WithMailer(mailer))`. This builds the `TransportAdapter`, the Git HTTP handler, the rate limiters, and the notifier, and registers routes.
 9. `gitssh.NewServer(...)` loads or generates the host key. It gets `apiServer.Transport().SSHBackend()` as its backend.
 10. The HTTP server starts with `ReadHeaderTimeout` 10s and `IdleTimeout` 120s. There is no read, write, or request timeout, so long Git transfers are not cut off.
@@ -71,7 +71,7 @@ All packages are under `backend/internal/` unless noted.
 | `githttp` | Git Smart HTTP handler (`info/refs`, `git-upload-pack`, `git-receive-pack`) | `handler.go` |
 | `gitssh` | Built-in SSH server for Git commands | `server.go` |
 | `storage` | `Storage` interface (Put, Open, Delete, List) for attachment bytes. A local-disk version and an S3 version | `storage.go`, `local.go`, `s3.go` |
-| `mail` | Cloudflare Email Service client, background send queue, email templates (HTML with [templ](https://templ.guide/), text with embedded `.txt.tmpl` files) | `mail.go`, `cloudflare.go`, `templates.go`; wording and markup live in the subpackage `mail/templates/` (`*.templ`, generated `*_templ.go` that is committed, `*.txt.tmpl`) |
+| `mail` | Cloudflare Email Service and Resend clients, background send queue, email templates (HTML with [templ](https://templ.guide/), text with embedded `.txt.tmpl` files) | `mail.go`, `cloudflare.go`, `resend.go`, `templates.go`; wording and markup live in the subpackage `mail/templates/` (`*.templ`, generated `*_templ.go` that is committed, `*.txt.tmpl`) |
 | `api` | REST handlers, middleware, route table, transport adapter, email notifications, background jobs and maintenance | `server.go`, `middleware.go`, `auth.go`, `admin.go`, `users.go`, `repos.go`, `git.go`, `issues.go`, `pulls.go`, `attachments.go`, `transport_adapter.go`, `notify.go`, `maintenance.go` |
 
 ### Dependency direction

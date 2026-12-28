@@ -398,27 +398,66 @@ func cmdServe() error {
 	return nil
 }
 
-// newMailer builds the Cloudflare mailer from cfg. Email is off when no
-// settings are given, and startup fails when only some are.
+// newMailer builds the mailer for the selected provider. Email is off when
+// GITLY_MAIL_PROVIDER is unset, whatever the other mail settings are. Startup
+// fails when a provider is selected but its settings are incomplete.
 func newMailer(cfg config.Config) (*mail.Mailer, error) {
 	if cfg.MailPartiallyConfigured() {
-		return nil, errors.New("email needs GITLY_CF_ACCOUNT_ID, GITLY_CF_API_TOKEN, and GITLY_MAIL_FROM together; set all three or none")
+		return nil, errors.New(mailPartialMessage(cfg))
 	}
 	if !cfg.MailConfigured() {
-		log.Printf("email is off: set GITLY_CF_ACCOUNT_ID, GITLY_CF_API_TOKEN, and GITLY_MAIL_FROM to send notifications and invites")
+		if cfg.MailSettingsIgnored() {
+			log.Printf("email is off: GITLY_MAIL_PROVIDER is not set, so the other mail settings are ignored; set it to cloudflare or resend to send email")
+		} else {
+			log.Printf("email is off: set GITLY_MAIL_PROVIDER (cloudflare or resend) and that provider's settings to send notifications and invites")
+		}
 		return mail.Disabled(), nil
 	}
-	sender, err := mail.NewCloudflareSender(mail.CloudflareConfig{
-		AccountID: cfg.CloudflareAccountID,
-		APIToken:  cfg.CloudflareAPIToken,
-		From:      cfg.MailFrom,
-		FromName:  cfg.MailFromName,
-	})
+	var (
+		sender mail.Sender
+		err    error
+		name   string
+	)
+	switch cfg.MailProvider {
+	case config.MailProviderResend:
+		name = "Resend"
+		sender, err = mail.NewResendSender(mail.ResendConfig{
+			APIKey:   cfg.ResendAPIKey,
+			From:     cfg.MailFrom,
+			FromName: cfg.MailFromName,
+		})
+	case config.MailProviderCloudflare:
+		name = "Cloudflare Email Service"
+		sender, err = mail.NewCloudflareSender(mail.CloudflareConfig{
+			AccountID: cfg.CloudflareAccountID,
+			APIToken:  cfg.CloudflareAPIToken,
+			From:      cfg.MailFrom,
+			FromName:  cfg.MailFromName,
+		})
+	default:
+		return nil, fmt.Errorf("unknown email provider %q", cfg.MailProvider)
+	}
 	if err != nil {
 		return nil, err
 	}
-	log.Printf("email is on: sending from %s through Cloudflare Email Service", cfg.MailFrom)
+	log.Printf("email is on: sending from %s through %s", cfg.MailFrom, name)
 	return mail.New(sender, mail.Options{}), nil
+}
+
+// mailPartialMessage explains which settings the selected provider still needs.
+func mailPartialMessage(cfg config.Config) string {
+	if cfg.MailProvider == config.MailProviderResend {
+		msg := "email provider resend needs GITLY_RESEND_API_KEY and GITLY_MAIL_FROM together"
+		if cfg.CloudflareAccountID != "" || cfg.CloudflareAPIToken != "" {
+			msg += "; set GITLY_MAIL_PROVIDER=cloudflare to use Cloudflare"
+		}
+		return msg
+	}
+	msg := "email provider cloudflare needs GITLY_CF_ACCOUNT_ID, GITLY_CF_API_TOKEN, and GITLY_MAIL_FROM together"
+	if cfg.ResendAPIKey != "" {
+		msg += "; set GITLY_MAIL_PROVIDER=resend to use Resend"
+	}
+	return msg
 }
 
 func bootstrapAdmin(ctx context.Context, cfg config.Config, st *store.Store) error {

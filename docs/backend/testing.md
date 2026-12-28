@@ -20,9 +20,9 @@ cd backend && go test ./internal/git
 | File | What it covers |
 | --- | --- |
 | `internal/auth/auth_test.go` | Argon2id hash and verify, token generation and hashing, SSH key parsing and fingerprints, username and repo-name validation, rate limiter windows, `CheckCSRF` cases |
-| `internal/config/config_test.go` | Default values, env overrides, email settings, `EnsureDirs` permissions |
+| `internal/config/config_test.go` | Default values, env overrides, email settings and provider selection, `EnsureDirs` permissions |
 | `internal/storage/*_test.go` | `ValidateKey` (including hostile keys), the local store (Put, Open, Delete, List, file mode, atomic write), and an optional S3 integration test that runs only when an S3 endpoint is configured through environment variables (see the test file) |
-| `internal/mail/mail_test.go` | Cloudflare request shape against an `httptest` server, error and retry handling, capped hostile replies, header-injection and bad-address rejection, queue behavior (drain, full queue, close, disabled), HTML escaping in templates, and the auth email texts |
+| `internal/mail/mail_test.go` | Cloudflare and Resend request shapes against an `httptest` server, error and retry handling, the idempotency key reused on retry, capped hostile replies, a hostile from name, header-injection and bad-address rejection, queue behavior (drain, full queue, close, disabled), HTML escaping in templates, and the auth email texts |
 | `internal/db/db_test.go` | `Open` and migrations (idempotent, recorded in `schema_migrations`, file modes), check constraints, `NOCASE` uniqueness, and cascades |
 | `internal/git/engine_test.go` | `ValidateRef` and `ValidateRelPath`. Init, browse, README, languages, and archive. Fork, `SyncPRHead`, `Compare`, mergeability, and the three merge strategies. The helper `commitFilesToRepo` builds commits in a bare repo through a temp clone. |
 | `internal/githttp/handler_test.go` | Smart HTTP with a `mockBackend`: anonymous and authenticated clone and push, private repo 401 and 404 behavior, read-only PAT, unknown service, bad credentials, gzip bodies, `info/refs` header, and `OnPush` calls |

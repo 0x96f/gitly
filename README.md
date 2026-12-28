@@ -9,7 +9,7 @@ A self-hosted Git forge with a single Go backend (REST API, Git Smart HTTP, buil
 - **Repositories & Collaboration**: Public and private repositories, collaborator access control (`read` / `write`), watching, starring, and forking.
 - **Issues & Pull Requests**: Issues and same-repo or cross-fork pull requests with Markdown descriptions, comments, labels, assignees, file attachments (up to 10 MiB), PR reviews, requested reviewers with optional required approvals (percentage threshold and owner bypass), inline diff comments, merge conflict checks (`git merge-tree --write-tree`), automatic PR head sync on push, and `merge`, `squash`, or `rebase` merges with optional head branch deletion.
 - **User Profiles**: Avatars, up to 6 pinned repos, and a Markdown profile README edited in place with a rich or Markdown editor.
-- **Email Notifications**: Watchers and participants get email when issues and pull requests are opened, commented on, closed, reopened, merged, or pushed to. Email goes through Cloudflare Email Service and is optional.
+- **Email Notifications**: Watchers and participants get email when issues and pull requests are opened, commented on, closed, reopened, merged, or pushed to. Email goes through Cloudflare Email Service or Resend, and is optional.
 - **Auth & Administration**: Admin-provisioned accounts with emailed one-time setup links (`/setup/:token`), forgot password (`/forgot-password`), HTTP-only session cookies with CSRF protection, user-managed SSH public keys, scoped Personal Access Tokens (`repo:read`, `repo:write`), and an admin user management console (`/admin/users`).
 
 ## Stack
@@ -183,9 +183,11 @@ The SSH server stores its auto-generated Ed25519 host key at `$GITLY_DATA_DIR/ss
 | `GITLY_ADMIN_USERNAME` | _(empty)_               | _(empty)_               | Optional initial admin username bootstrapped on startup if no admin exists              |
 | `GITLY_ADMIN_EMAIL`    | _(empty)_               | _(empty)_               | Optional initial admin email (defaults to `<GITLY_ADMIN_USERNAME>@gitly.local`)         |
 | `GITLY_ADMIN_PASSWORD` | _(empty)_               | _(empty)_               | Optional initial admin password (min 8 characters; required with username to bootstrap) |
-| `GITLY_CF_ACCOUNT_ID`  | _(empty)_               | _(empty)_               | Cloudflare account ID for sending email                                                 |
-| `GITLY_CF_API_TOKEN`   | _(empty)_               | _(empty)_               | Cloudflare API token with the **Email Sending: Edit** permission                        |
-| `GITLY_MAIL_FROM`      | _(empty)_               | _(empty)_               | Sender address, on a domain set up for Cloudflare Email Sending                         |
+| `GITLY_MAIL_PROVIDER`  | _(empty)_               | _(empty)_               | Email provider: `cloudflare` or `resend` (any case). Empty means email is off. Any other value stops startup |
+| `GITLY_CF_ACCOUNT_ID`  | _(empty)_               | _(empty)_               | Cloudflare account ID for sending email (Cloudflare provider)                           |
+| `GITLY_CF_API_TOKEN`   | _(empty)_               | _(empty)_               | Cloudflare API token with the **Email Sending: Edit** permission (Cloudflare provider)  |
+| `GITLY_RESEND_API_KEY` | _(empty)_               | _(empty)_               | Resend API key with **Sending access** (Resend provider)                                |
+| `GITLY_MAIL_FROM`      | _(empty)_               | _(empty)_               | Sender address, on a domain verified with your email provider                           |
 | `GITLY_MAIL_FROM_NAME` | `Gitly`                 | `Gitly`                 | Sender display name                                                                     |
 | `GITLY_SECRET_KEY`     | _(empty)_               | _(empty)_               | Key that encrypts stored secrets. Needed for authenticator app two-factor. At least 32 characters |
 | `GITLY_TRUSTED_PROXIES` | loopback and private ranges | loopback and private ranges | Comma-separated IPs or CIDRs of reverse proxies whose `X-Forwarded-For` is believed for rate limits. Default: `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`. `none` trusts no proxy. An invalid value stops startup |
@@ -194,7 +196,20 @@ Attachment bytes go through the storage layer. Git repos always stay on the loca
 
 Rate limits key by client IP. Gitly reads the client IP from `X-Forwarded-For` only when the request comes from an address in `GITLY_TRUSTED_PROXIES`, so the default works behind Caddy and the web server on the same host or Docker network. Anyone who can reach the backend port from a trusted address can set `X-Forwarded-For` and pick their own rate-limit key, so keep port 8080 reachable only from your proxies, or list just their addresses. Failed password checks are also limited per account. See [docs/backend/security.md](docs/backend/security.md#rate-limiting).
 
-Email is off unless `GITLY_CF_ACCOUNT_ID`, `GITLY_CF_API_TOKEN`, and `GITLY_MAIL_FROM` are all set. Setting only some of them stops the backend at startup. Cloudflare Email Sending needs the Workers Paid plan. With email off, Gitly sends no notifications, forgot password sends nothing, and admins get the invite link to share by hand. `GITLY_PUBLIC_URL` must be the address users open, because email links are built from it.
+Email is off unless you set `GITLY_MAIL_PROVIDER`. With email off, Gitly sends no notifications, forgot password sends nothing, and admins get the invite link to share by hand. `GITLY_PUBLIC_URL` must be the address users open, because email links are built from it.
+
+### Choosing an email provider
+
+Set `GITLY_MAIL_PROVIDER` to `cloudflare` or `resend`. The value is not case-sensitive. There is no default: when it is empty, email is off. Any other value stops startup. `GITLY_MAIL_FROM` and `GITLY_MAIL_FROM_NAME` are shared by both providers.
+
+- **Cloudflare Email Service** needs `GITLY_CF_ACCOUNT_ID`, `GITLY_CF_API_TOKEN`, and `GITLY_MAIL_FROM`. Cloudflare Email Sending needs the Workers Paid plan.
+- **Resend** needs `GITLY_RESEND_API_KEY` and `GITLY_MAIL_FROM`. First verify the sending domain in Resend by adding its SPF and DKIM DNS records. Then create an API key with "Sending access" limited to that domain.
+
+If `GITLY_MAIL_PROVIDER` is empty, email stays off. Any `GITLY_CF_ACCOUNT_ID`, `GITLY_CF_API_TOKEN`, `GITLY_RESEND_API_KEY`, or `GITLY_MAIL_FROM` you set is ignored, and the startup log says so. If the provider is set but its required settings are incomplete, the backend stops at startup. You may set both providers' credentials at once. Only the selected one is used, so switching is one variable. The startup log names the provider in use.
+
+**Upgrading:** if you already send email through Cloudflare, add `GITLY_MAIL_PROVIDER=cloudflare`. Without it, email turns off after the upgrade, and the startup log says the mail settings are ignored.
+
+Both providers retry once after 2 seconds on a 429 or 5xx reply or a network error. Resend also gets an idempotency key with each message, reused on the retry, so a retry cannot send a duplicate.
 
 Users can turn on two-factor sign-in in Settings, with an authenticator app (TOTP, with recovery codes), email codes, or both. Email codes need email to be on. Authenticator apps need `GITLY_SECRET_KEY`, which encrypts the TOTP secrets in the database. Generate one with `openssl rand -base64 48`. A key shorter than 32 characters stops the backend at startup. Keep the key with your database backups: if it is lost, users with an authenticator app can sign in only with a recovery code, or after an admin resets their two-factor. Users with two-factor on must use a personal access token, not their password, for Git over HTTP.
 

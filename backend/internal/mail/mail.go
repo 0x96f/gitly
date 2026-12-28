@@ -1,10 +1,12 @@
 // Package mail sends Gitly's emails. It holds the Cloudflare Email Service
-// client, a background queue so request handlers never wait on delivery, and
-// the templates for every email Gitly sends.
+// and Resend clients, a background queue so request handlers never wait on
+// delivery, and the templates for every email Gitly sends.
 package mail
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"log"
 	"net/mail"
@@ -30,6 +32,9 @@ type Message struct {
 	// Headers holds extra headers such as In-Reply-To and References, which
 	// let mail clients group thread notifications together.
 	Headers map[string]string
+	// IdempotencyKey lets a provider that supports it drop a duplicate send.
+	// The Mailer fills it in when empty, so a retry reuses the same key.
+	IdempotencyKey string
 }
 
 // Sender delivers a single message.
@@ -171,6 +176,9 @@ func (m *Mailer) run() {
 }
 
 func (m *Mailer) deliver(ctx context.Context, msg Message) error {
+	if msg.IdempotencyKey == "" {
+		msg.IdempotencyKey = newIdempotencyKey()
+	}
 	err := m.sendOnce(ctx, msg)
 	var retryable *RetryableError
 	if err == nil || !errors.As(err, &retryable) {
@@ -182,6 +190,16 @@ func (m *Mailer) deliver(ctx context.Context, msg Message) error {
 		return err
 	}
 	return m.sendOnce(ctx, msg)
+}
+
+// newIdempotencyKey returns 32 random hex characters.
+func newIdempotencyKey() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		// A missing key only loses duplicate protection.
+		return ""
+	}
+	return hex.EncodeToString(b)
 }
 
 func (m *Mailer) sendOnce(ctx context.Context, msg Message) error {

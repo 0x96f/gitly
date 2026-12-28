@@ -167,6 +167,20 @@ export default $config({
       process.env.GITLY_ADMIN_PASSWORD ?? "",
     );
 
+    // Email is off when GITLY_MAIL_PROVIDER is empty. There is no default.
+    const mailProvider = assertNoControlChars(
+      "GITLY_MAIL_PROVIDER",
+      optionalEnv("GITLY_MAIL_PROVIDER", "").trim().toLowerCase(),
+    );
+    if (
+      mailProvider !== "" &&
+      mailProvider !== "cloudflare" &&
+      mailProvider !== "resend"
+    ) {
+      throw new Error(
+        `GITLY_MAIL_PROVIDER must be empty, "cloudflare" or "resend", got "${mailProvider}"`,
+      );
+    }
     const cfMailAccountId = assertNoControlChars(
       "GITLY_CF_ACCOUNT_ID",
       optionalEnv("GITLY_CF_ACCOUNT_ID"),
@@ -174,6 +188,10 @@ export default $config({
     const cfMailApiToken = assertNoControlChars(
       "GITLY_CF_API_TOKEN",
       optionalEnv("GITLY_CF_API_TOKEN"),
+    );
+    const resendApiKey = assertNoControlChars(
+      "GITLY_RESEND_API_KEY",
+      optionalEnv("GITLY_RESEND_API_KEY"),
     );
     const mailFrom = assertNoControlChars(
       "GITLY_MAIL_FROM",
@@ -184,13 +202,22 @@ export default $config({
       optionalEnv("GITLY_MAIL_FROM_NAME", "Gitly"),
     );
 
-    const emailVarsSet = [cfMailAccountId, cfMailApiToken, mailFrom].filter(
-      Boolean,
-    ).length;
-    if (emailVarsSet > 0 && emailVarsSet < 3) {
-      throw new Error(
-        "GITLY_CF_ACCOUNT_ID, GITLY_CF_API_TOKEN, and GITLY_MAIL_FROM must either all be set or all be empty",
-      );
+    // With a provider selected, its required settings must all be set. With
+    // no provider, other mail settings are ignored and email stays off.
+    if (mailProvider !== "") {
+      const requiredMailVars: Record<string, string> =
+        mailProvider === "resend"
+          ? { GITLY_RESEND_API_KEY: resendApiKey, GITLY_MAIL_FROM: mailFrom }
+          : {
+              GITLY_CF_ACCOUNT_ID: cfMailAccountId,
+              GITLY_CF_API_TOKEN: cfMailApiToken,
+              GITLY_MAIL_FROM: mailFrom,
+            };
+      if (Object.values(requiredMailVars).some((v) => !v)) {
+        throw new Error(
+          `GITLY_MAIL_PROVIDER=${mailProvider} requires ${Object.keys(requiredMailVars).join(", ")} to all be set`,
+        );
+      }
     }
 
     // Optional personal SSH public key (raw key string or local path like ~/.ssh/id_ed25519.pub).
@@ -620,8 +647,10 @@ runcmd:
           GITLY_ADMIN_USERNAME: adminUsername,
           GITLY_ADMIN_EMAIL: adminEmail,
           GITLY_ADMIN_PASSWORD: $util.secret(adminPassword),
+          GITLY_MAIL_PROVIDER: mailProvider,
           GITLY_CF_ACCOUNT_ID: cfMailAccountId,
           GITLY_CF_API_TOKEN: $util.secret(cfMailApiToken),
+          GITLY_RESEND_API_KEY: $util.secret(resendApiKey),
           GITLY_MAIL_FROM: mailFrom,
           GITLY_MAIL_FROM_NAME: mailFromName,
           BACKUP_RETENTION_DAYS: String(backupRetentionDays),

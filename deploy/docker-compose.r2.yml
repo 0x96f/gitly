@@ -30,10 +30,13 @@ services:
       GITLY_ADMIN_USERNAME: ${GITLY_ADMIN_USERNAME:-}
       GITLY_ADMIN_EMAIL: ${GITLY_ADMIN_EMAIL:-}
       GITLY_ADMIN_PASSWORD: ${GITLY_ADMIN_PASSWORD:-}
-      # Optional: send email through Cloudflare Email Service. Set all three of the
-      # first three, or none (email stays off).
+      # Optional: send email through Cloudflare Email Service or Resend. Set
+      # GITLY_MAIL_PROVIDER (cloudflare or resend), then that provider's
+      # settings plus GITLY_MAIL_FROM. Email is off while GITLY_MAIL_PROVIDER is empty.
+      GITLY_MAIL_PROVIDER: ${GITLY_MAIL_PROVIDER:-}
       GITLY_CF_ACCOUNT_ID: ${GITLY_CF_ACCOUNT_ID:-}
       GITLY_CF_API_TOKEN: ${GITLY_CF_API_TOKEN:-}
+      GITLY_RESEND_API_KEY: ${GITLY_RESEND_API_KEY:-}
       GITLY_MAIL_FROM: ${GITLY_MAIL_FROM:-}
       GITLY_MAIL_FROM_NAME: ${GITLY_MAIL_FROM_NAME:-Gitly}
       GITLY_SECRET_KEY: ${GITLY_SECRET_KEY:-}

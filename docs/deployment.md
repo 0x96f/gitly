@@ -297,9 +297,13 @@ GITLY_ADMIN_USERNAME=
 GITLY_ADMIN_EMAIL=
 GITLY_ADMIN_PASSWORD=
 
-# Optional: Cloudflare Email Service (requires Workers Paid plan; set all three or leave all blank)
+# Optional: email. Email is off unless GITLY_MAIL_PROVIDER is cloudflare or resend.
+# Cloudflare Email Service (requires Workers Paid plan) needs the three CF/FROM settings.
+# Resend needs GITLY_RESEND_API_KEY and GITLY_MAIL_FROM.
+GITLY_MAIL_PROVIDER=
 GITLY_CF_ACCOUNT_ID=
 GITLY_CF_API_TOKEN=
+GITLY_RESEND_API_KEY=
 GITLY_MAIL_FROM=
 GITLY_MAIL_FROM_NAME=Gitly
 
@@ -313,7 +317,7 @@ Why each URL setting matters:
 - `GITLY_PUBLIC_URL` must match the exact origin browsers open (`https://git.developer.com`, no trailing slash). Gitly validates the `Origin` / `Referer` header against it for CSRF protection and uses it to build invite and password-reset links.
 - `GITLY_GIT_HTTP_URL` sets the HTTPS clone URL shown in the UI. Setting it to `https://git.developer.com` works out of the box because `web/server.mjs` proxies Git Smart HTTP (`/:owner/:repo.git/...`) to the backend.
 - `GITLY_SECURE_COOKIES=true` adds the `Secure` flag to the `gitly_session` cookie so browsers only send it over HTTPS.
-- Email variables are all-or-nothing: setting only one or two of `GITLY_CF_ACCOUNT_ID`, `GITLY_CF_API_TOKEN`, and `GITLY_MAIL_FROM` stops the backend at startup.
+- Email is off when `GITLY_MAIL_PROVIDER` is empty. The other mail settings are then ignored, and the backend logs that. Set it to `cloudflare` or `resend`, and that provider must have all its settings: `GITLY_CF_ACCOUNT_ID`, `GITLY_CF_API_TOKEN`, and `GITLY_MAIL_FROM` for `cloudflare`, or `GITLY_RESEND_API_KEY` and `GITLY_MAIL_FROM` for `resend`. Otherwise the backend stops at startup. If you used Cloudflare email before `GITLY_MAIL_PROVIDER` existed, add `GITLY_MAIL_PROVIDER=cloudflare`. See [Choosing an email provider](../README.md#choosing-an-email-provider).
 
 ### Bind HTTP ports to loopback only
 
