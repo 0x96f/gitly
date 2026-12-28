@@ -2,10 +2,13 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 
 interface DropdownContextValue {
   close: () => void;
@@ -19,6 +22,12 @@ export interface DropdownProps {
   align?: "left" | "right";
   className?: string;
   menuClassName?: string;
+  /**
+   * Render the menu in a portal on `document.body` with fixed positioning.
+   * Use this when the dropdown sits inside a container with `overflow`
+   * set (for example a scrollable table), which would otherwise clip it.
+   */
+  portal?: boolean;
 }
 
 export function Dropdown({
@@ -27,20 +36,54 @@ export function Dropdown({
   align = "right",
   className = "",
   menuClassName = "",
+  portal = false,
 }: DropdownProps) {
   const [open, setOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // In portal mode, place the menu under the trigger using viewport
+  // coordinates. Recompute on scroll and resize so it follows the trigger.
+  useLayoutEffect(() => {
+    if (!open || !portal) {
+      setMenuStyle(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setMenuStyle(
+        align === "right"
+          ? { top: rect.bottom, right: window.innerWidth - rect.right }
+          : { top: rect.bottom, left: rect.left },
+      );
+    };
+
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    // Capture phase catches scrolls in any ancestor, not just the window.
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [open, portal, align]);
 
   useEffect(() => {
     if (!open) return;
 
     const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      // The portaled menu is outside containerRef in the DOM, so check both.
       if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
+        containerRef.current?.contains(target) ||
+        menuRef.current?.contains(target)
       ) {
-        setOpen(false);
+        return;
       }
+      setOpen(false);
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -74,8 +117,9 @@ export function Dropdown({
           {typeof trigger === "function" ? trigger(open) : trigger}
         </div>
 
-        {open ? (
+        {open && !portal ? (
           <div
+            ref={menuRef}
             role="menu"
             className={[
               "tngl-card absolute top-full z-40 mt-1.5 min-w-44 py-1 shadow-lg",
@@ -88,6 +132,25 @@ export function Dropdown({
             {children}
           </div>
         ) : null}
+
+        {open && portal && menuStyle
+          ? createPortal(
+              <div
+                ref={menuRef}
+                role="menu"
+                style={menuStyle}
+                className={[
+                  "tngl-card fixed z-40 mt-1.5 min-w-44 py-1 shadow-lg",
+                  menuClassName,
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {children}
+              </div>,
+              document.body,
+            )
+          : null}
       </div>
     </DropdownContext.Provider>
   );

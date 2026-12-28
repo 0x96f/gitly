@@ -485,6 +485,7 @@ function AdminUsersPage() {
                       <td className="px-4 py-3 text-right">
                         <Dropdown
                           align="right"
+                          portal
                           trigger={
                             <Button
                               variant="ghost"
