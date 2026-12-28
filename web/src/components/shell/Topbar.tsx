@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { api } from "~/lib/api";
 import { useInstance } from "~/lib/instance";
-import type { User } from "~/lib/types";
+import type { User } from "~/lib/types/user";
 import { Avatar } from "~/components/ui/Avatar";
 import { buttonVariants } from "~/components/ui/Button";
 import {

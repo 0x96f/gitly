@@ -28,7 +28,9 @@ import {
   RelativeTime,
 } from "~/components/ui";
 import { getDashboardFn } from "~/lib/auth-server";
-import type { DashboardIssue, DashboardPR, Repo } from "~/lib/types";
+import type { DashboardIssue } from "~/lib/types/issue";
+import type { DashboardPR } from "~/lib/types/pull";
+import type { Repo } from "~/lib/types/repo";
 
 export const Route = createFileRoute("/")({
   beforeLoad: ({ context }) => {

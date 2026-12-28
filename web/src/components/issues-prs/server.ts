@@ -3,17 +3,10 @@ import { getRequestHeader } from "@tanstack/react-start/server";
 import { api, ApiError } from "~/lib/api";
 import { preloadHighlightedPatch } from "~/lib/diffs";
 import { getThemeMode } from "~/lib/theme";
-import type {
-  BranchInfo,
-  Collaborator,
-  IssueDetailResponse,
-  IssuesListResponse,
-  Label,
-  PRDiffResponse,
-  PullDetailResponse,
-  PullsListResponse,
-  Repo,
-} from "~/lib/types";
+import type { BranchesResponse, ForksResponse, IssueDetailResponse, IssuesListResponse, PRDiffResponse, PullDetailResponse, PullsListResponse } from "~/lib/types/api";
+import type { BranchInfo } from "~/lib/types/git";
+import type { Label } from "~/lib/types/issue";
+import type { Collaborator, Repo } from "~/lib/types/repo";
 
 function getCookie(): string | undefined {
   return getRequestHeader("cookie") ?? undefined;
@@ -211,12 +204,8 @@ export const loadNewPullDataFn = createServerFn({ method: "GET" })
   .handler(async ({ data }): Promise<NewPullLoaderData> => {
     const cookie = getCookie();
     const [branchesRes, forksRes, labels, collaborators] = await Promise.all([
-      api.git.branches(data.owner, data.repo, { cookie }).catch(() => ({
-        branches: [] as BranchInfo[],
-      })),
-      api.repos.listForks(data.owner, data.repo, { cookie }).catch(() => ({
-        forks: [] as Repo[],
-      })),
+      api.git.branches(data.owner, data.repo, { cookie }).catch((): BranchesResponse => ({ branches: [] })),
+      api.repos.listForks(data.owner, data.repo, { cookie }).catch((): ForksResponse => ({ forks: [] })),
       fetchLabelsSafe(data.owner, data.repo, cookie),
       fetchCollaboratorsSafe(data.owner, data.repo, cookie),
     ]);

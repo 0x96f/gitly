@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"gitly/internal/api/types"
 	"gitly/internal/auth"
 	"gitly/internal/config"
 	"gitly/internal/git"
@@ -251,7 +252,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
 
 	if r.URL.Path == "/healthz" {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 		return
 	}
 
@@ -445,7 +446,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]string{"error": message})
+	writeJSON(w, status, types.ErrorResponse{Error: message})
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {

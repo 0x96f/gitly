@@ -3,7 +3,7 @@ import { useRouter } from "@tanstack/react-router";
 import { AlertCircle, Lock, Search } from "lucide-react";
 import { Badge, Button, Input, Modal } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
-import type { Repo } from "~/lib/types";
+import type { Repo } from "~/lib/types/repo";
 
 export const MAX_PINNED_REPOS = 6;
 

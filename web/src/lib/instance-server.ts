@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { DEFAULT_INSTANCE } from "./instance";
-import type { InstanceInfo } from "./types";
+import type { InstanceInfo } from "./types/instance";
 
 const MAX_NAME = 64;
 const MAX_DESCRIPTION = 200;

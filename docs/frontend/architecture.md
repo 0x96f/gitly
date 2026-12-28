@@ -62,7 +62,7 @@ Details are in [data-fetching.md](data-fetching.md). For what the backend does w
 | `web/src/lib/diffs.ts` | `@pierre/diffs` options, patch parsing, SSR pre-highlighting, worker pool. |
 | `web/src/lib/markdown.ts` | Markdown to sanitized HTML. |
 | `web/src/lib/theme.ts` | Theme cookie, init script, `useTheme`. |
-| `web/src/lib/types.ts` | TypeScript mirrors of backend JSON ([recipes.md](recipes.md)). |
+| `web/src/lib/types/` | Hand-written TypeScript mirrors of backend JSON. `api.ts` has the response types. One file per domain holds the models. There is no barrel ([recipes.md](recipes.md)). |
 | `web/src/styles/app.css` | Tailwind import, design tokens, `tngl-*` and `.markup` classes. |
 
 Imports use the `~/` alias (for example `~/lib/api`).

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Check, Copy, GitBranch, Terminal } from "lucide-react";
-import type { Repo } from "~/lib/types";
+import type { Repo } from "~/lib/types/repo";
 
 export interface EmptyRepoCardProps {
   repo: Repo;

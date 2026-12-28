@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gitly/internal/api/types"
 	"gitly/internal/git"
 	"gitly/internal/mail"
 	"gitly/internal/store"
@@ -30,14 +31,10 @@ func (s *Server) handleListPulls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"pulls": pulls,
-		"counts": map[string]int{
-			"open":   openCount,
-			"merged": mergedCount,
-			"closed": closedCount,
-		},
-		"total": total,
+	writeJSON(w, http.StatusOK, types.PullsListResponse{
+		Pulls:  pulls,
+		Counts: types.PullCounts{Open: openCount, Merged: mergedCount, Closed: closedCount},
+		Total:  total,
 	})
 }
 
@@ -144,7 +141,7 @@ func (s *Server) handleCreatePull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.notifier.prEvent(ctx, repo, pr, user, mail.PROpened, pr.Body, "")
-	writeJSON(w, http.StatusCreated, map[string]any{"pull": pr})
+	writeJSON(w, http.StatusCreated, types.PullResponse{Pull: pr})
 }
 
 func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (*git.CompareResult, error) {
@@ -225,13 +222,13 @@ func (s *Server) handleGetPull(w http.ResponseWriter, r *http.Request) {
 	for _, rv := range reviews {
 		bodies = append(bodies, rv.Body)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"pull":            pr,
-		"comments":        comments,
-		"reviews":         reviews,
-		"inline_comments": inlineComments,
-		"commits":         commits,
-		"mentioned_users": s.mentionedUsers(r.Context(), bodies...),
+	writeJSON(w, http.StatusOK, types.PullDetailResponse{
+		Pull:           pr,
+		Comments:       comments,
+		Reviews:        reviews,
+		InlineComments: inlineComments,
+		Commits:        commits,
+		MentionedUsers: s.mentionedUsers(r.Context(), bodies...),
 	})
 }
 
@@ -272,15 +269,15 @@ func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
 		files = []git.DiffFile{}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"base_sha":        cmp.BaseSHA,
-		"head_sha":        cmp.HeadSHA,
-		"mergeable":       mergeable,
-		"conflict_files":  conflictFiles,
-		"patch":           cmp.Patch,
-		"patch_truncated": cmp.PatchTruncated,
-		"files":           files,
-		"inline_comments": inlineComments,
+	writeJSON(w, http.StatusOK, types.PRDiffResponse{
+		BaseSHA:        cmp.BaseSHA,
+		HeadSHA:        cmp.HeadSHA,
+		Mergeable:      mergeable,
+		ConflictFiles:  conflictFiles,
+		Patch:          cmp.Patch,
+		PatchTruncated: cmp.PatchTruncated,
+		Files:          files,
+		InlineComments: inlineComments,
 	})
 }
 
@@ -339,7 +336,7 @@ func (s *Server) handleUpdatePull(w http.ResponseWriter, r *http.Request) {
 			updated.Mergeable = cmp.Mergeable
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"pull": updated, "mentioned_users": s.mentionedUsers(r.Context(), updated.Body)})
+	writeJSON(w, http.StatusOK, types.PullUpdatedResponse{Pull: updated, MentionedUsers: s.mentionedUsers(r.Context(), updated.Body)})
 }
 
 func (s *Server) handleCreatePRComment(w http.ResponseWriter, r *http.Request) {
@@ -377,7 +374,7 @@ func (s *Server) handleCreatePRComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifier.prEvent(r.Context(), repo, pr, user, mail.PRCommented, comment.Body, "")
-	writeJSON(w, http.StatusCreated, map[string]any{"comment": comment, "mentioned_users": s.mentionedUsers(r.Context(), comment.Body)})
+	writeJSON(w, http.StatusCreated, types.PRCommentResponse{Comment: comment, MentionedUsers: s.mentionedUsers(r.Context(), comment.Body)})
 }
 
 func (s *Server) handleUpdatePRComment(w http.ResponseWriter, r *http.Request) {
@@ -434,7 +431,7 @@ func (s *Server) handleUpdatePRComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifier.prMentionsAdded(r.Context(), repo, pr, user, comment.Body, updated.Body)
-	writeJSON(w, http.StatusOK, map[string]any{"comment": updated, "mentioned_users": s.mentionedUsers(r.Context(), updated.Body)})
+	writeJSON(w, http.StatusOK, types.PRCommentResponse{Comment: updated, MentionedUsers: s.mentionedUsers(r.Context(), updated.Body)})
 }
 
 func (s *Server) handleDeletePRComment(w http.ResponseWriter, r *http.Request) {
@@ -482,7 +479,7 @@ func (s *Server) handleDeletePRComment(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 func (s *Server) handleCreatePRReview(w http.ResponseWriter, r *http.Request) {
@@ -567,10 +564,10 @@ func (s *Server) handleCreatePRReview(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifier.prEvent(r.Context(), repo, pr, user, mail.PRReviewed, review.Body, review.State, inlineBodies...)
 
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"review":          review,
-		"inline_comments": inlineComments,
-		"mentioned_users": s.mentionedUsers(r.Context(), review.Body),
+	writeJSON(w, http.StatusCreated, types.PRReviewResponse{
+		Review:         review,
+		InlineComments: inlineComments,
+		MentionedUsers: s.mentionedUsers(r.Context(), review.Body),
 	})
 }
 
@@ -629,7 +626,7 @@ func (s *Server) handleCreatePRInlineComment(w http.ResponseWriter, r *http.Requ
 	}
 
 	s.notifier.prEvent(r.Context(), repo, pr, user, mail.PRCommented, ic.Body, "")
-	writeJSON(w, http.StatusCreated, map[string]any{"inline_comment": ic})
+	writeJSON(w, http.StatusCreated, types.InlineCommentResponse{InlineComment: ic})
 }
 
 func (s *Server) handleUpdatePRInlineComment(w http.ResponseWriter, r *http.Request) {
@@ -694,7 +691,7 @@ func (s *Server) handleUpdatePRInlineComment(w http.ResponseWriter, r *http.Requ
 	if req.Body != nil {
 		s.notifier.prMentionsAdded(r.Context(), repo, pr, user, ic.Body, updated.Body)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"inline_comment": updated})
+	writeJSON(w, http.StatusOK, types.InlineCommentResponse{InlineComment: updated})
 }
 
 func (s *Server) handleDeletePRInlineComment(w http.ResponseWriter, r *http.Request) {
@@ -742,7 +739,7 @@ func (s *Server) handleDeletePRInlineComment(w http.ResponseWriter, r *http.Requ
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
@@ -910,7 +907,7 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 	s.notifier.prEvent(ctx, repo, mergedPR, user, mail.PRMerged, "", "")
 	s.transport.OnPush(ctx, repo.ID, user.ID)
 
-	writeJSON(w, http.StatusOK, map[string]any{"pull": mergedPR})
+	writeJSON(w, http.StatusOK, types.PullResponse{Pull: mergedPR})
 }
 
 func (s *Server) handleSetPRLabels(w http.ResponseWriter, r *http.Request) {
@@ -951,7 +948,7 @@ func (s *Server) handleSetPRLabels(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"labels": labels})
+	writeJSON(w, http.StatusOK, types.LabelsResponse{Labels: labels})
 }
 
 // handleSetPRAssignees replaces a PR's assignees. Only users with write access
@@ -991,7 +988,7 @@ func (s *Server) handleSetPRAssignees(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only users newly assigned here get an email.
 	s.notifier.prAssigned(repo, pr, actor, added)
-	writeJSON(w, http.StatusOK, map[string]any{"assignees": assignees})
+	writeJSON(w, http.StatusOK, types.AssigneesResponse{Assignees: assignees})
 }
 
 // handleSetPRReviewers replaces a PR's requested reviewers. Only users with
@@ -1035,5 +1032,5 @@ func (s *Server) handleSetPRReviewers(w http.ResponseWriter, r *http.Request) {
 	// list, and reviewers the store adds on its own, are not emailed again.
 	s.notifier.reviewRequested(repo, pr, user, added)
 
-	writeJSON(w, http.StatusOK, map[string]any{"reviewers": reviewers})
+	writeJSON(w, http.StatusOK, types.ReviewersResponse{Reviewers: reviewers})
 }

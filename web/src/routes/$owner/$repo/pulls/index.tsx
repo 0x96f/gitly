@@ -24,7 +24,7 @@ import {
   LabelChip,
   RelativeTime,
 } from "~/components/ui";
-import type { PullRequest } from "~/lib/types";
+import type { PullRequest } from "~/lib/types/pull";
 
 interface PullsSearch {
   q?: string;

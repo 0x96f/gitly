@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gitly/internal/api/types"
 	"gitly/internal/auth"
 	"gitly/internal/git"
 	"gitly/internal/store"
@@ -64,7 +65,7 @@ func (s *Server) handleCreateRepo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.populateRepoCloneURLs(repo)
-	writeJSON(w, http.StatusCreated, map[string]any{"repo": repo})
+	writeJSON(w, http.StatusCreated, types.RepoResponse{Repo: repo})
 }
 
 func (s *Server) handleGetRepo(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +73,7 @@ func (s *Server) handleGetRepo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"repo": repo})
+	writeJSON(w, http.StatusOK, types.RepoResponse{Repo: repo})
 }
 
 func (s *Server) handleUpdateRepo(w http.ResponseWriter, r *http.Request) {
@@ -171,7 +172,7 @@ func (s *Server) handleUpdateRepo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.populateRepoCloneURLs(updated)
-	writeJSON(w, http.StatusOK, map[string]any{"repo": updated})
+	writeJSON(w, http.StatusOK, types.RepoResponse{Repo: updated})
 }
 
 func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +215,7 @@ func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 		log.Printf("delete repo: %s/%s: purge %s: %v", repo.Owner.Username, repo.Name, trashPath, err)
 	}
 	s.deleteRepoAttachmentObjects(ctx, repo.ID, attachmentKeys)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 func (s *Server) handleListCollaborators(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +232,7 @@ func (s *Server) handleListCollaborators(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"collaborators": collabs})
+	writeJSON(w, http.StatusOK, types.CollaboratorsResponse{Collaborators: collabs})
 }
 
 func (s *Server) handleAddCollaborator(w http.ResponseWriter, r *http.Request) {
@@ -275,9 +276,9 @@ func (s *Server) handleAddCollaborator(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only a new collaborator gets an email, not a permission change.
 	if created {
-		s.notifier.collaboratorAdded(repo, actor, target, collab.Permission)
+		s.notifier.collaboratorAdded(repo, actor, target, string(collab.Permission))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"collaborator": collab})
+	writeJSON(w, http.StatusOK, types.CollaboratorResponse{Collaborator: collab})
 }
 
 func (s *Server) handleRemoveCollaborator(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +298,7 @@ func (s *Server) handleRemoveCollaborator(w http.ResponseWriter, r *http.Request
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 // handleWatchRepo makes the viewer watch the repo, so they get email about
@@ -332,7 +333,7 @@ func (s *Server) setWatch(w http.ResponseWriter, r *http.Request, watch bool) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"watching": watch})
+	writeJSON(w, http.StatusOK, types.WatchResponse{Watching: watch})
 }
 
 func (s *Server) handleStarRepo(w http.ResponseWriter, r *http.Request) {
@@ -350,10 +351,7 @@ func (s *Server) handleStarRepo(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"starred":     true,
-		"stars_count": count,
-	})
+	writeJSON(w, http.StatusOK, types.StarResponse{Starred: true, StarsCount: count})
 }
 
 func (s *Server) handleUnstarRepo(w http.ResponseWriter, r *http.Request) {
@@ -371,10 +369,7 @@ func (s *Server) handleUnstarRepo(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"starred":     false,
-		"stars_count": count,
-	})
+	writeJSON(w, http.StatusOK, types.StarResponse{Starred: false, StarsCount: count})
 }
 
 func (s *Server) handleListStargazers(w http.ResponseWriter, r *http.Request) {
@@ -388,7 +383,7 @@ func (s *Server) handleListStargazers(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	writeJSON(w, http.StatusOK, types.UsersResponse{Users: users})
 }
 
 func (s *Server) handleForkRepo(w http.ResponseWriter, r *http.Request) {
@@ -469,7 +464,7 @@ func (s *Server) handleForkRepo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.populateRepoCloneURLs(forked)
-	writeJSON(w, http.StatusCreated, map[string]any{"repo": forked})
+	writeJSON(w, http.StatusCreated, types.RepoResponse{Repo: forked})
 }
 
 // checkForkSize refuses, with 413, a fork that would break the size limits:
@@ -526,5 +521,5 @@ func (s *Server) handleListForks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.populateReposCloneURLs(forks)
-	writeJSON(w, http.StatusOK, map[string]any{"forks": forks})
+	writeJSON(w, http.StatusOK, types.ForksResponse{Forks: forks})
 }

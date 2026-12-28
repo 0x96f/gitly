@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"gitly/internal/api/types"
 	"gitly/internal/store"
 )
 
@@ -17,7 +18,7 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	writeJSON(w, http.StatusOK, types.UsersResponse{Users: users})
 }
 
 // handleAdminCreateUser creates an account without a password and emails the
@@ -58,9 +59,9 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create invite link")
 		return
 	}
-	resp := map[string]any{"user": user, "email_sent": sent}
+	resp := types.AdminCreateUserResponse{User: user, EmailSent: sent}
 	if !sent {
-		resp["setup_url"] = setupURL
+		resp.SetupURL = setupURL
 	}
 	writeJSON(w, http.StatusCreated, resp)
 }
@@ -118,7 +119,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
+	writeJSON(w, http.StatusOK, types.UserResponse{User: updated})
 }
 
 // handleAdminResetUser signs the user out everywhere and emails a new
@@ -153,9 +154,9 @@ func (s *Server) handleAdminResetUser(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.DeleteUserSessions(r.Context(), targetID)
 
-	resp := map[string]any{"ok": true, "email_sent": sent}
+	resp := types.AdminResetUserResponse{OK: true, EmailSent: sent}
 	if !sent {
-		resp["setup_url"] = setupURL
+		resp.SetupURL = setupURL
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

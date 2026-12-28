@@ -37,7 +37,7 @@ import {
 } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
 import { getAdminUsersFn } from "~/lib/auth-server";
-import type { User, UserRole } from "~/lib/types";
+import type { User, UserRole } from "~/lib/types/user";
 
 export const Route = createFileRoute("/admin/users")({
   beforeLoad: ({ context }) => {

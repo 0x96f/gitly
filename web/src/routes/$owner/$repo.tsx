@@ -3,7 +3,7 @@ import { pageTitle } from "~/lib/instance";
 import { createFileRoute, Outlet, useRouter } from "@tanstack/react-router";
 import { RepoFrame, RepoNotFound } from "~/components/repo";
 import { getRepoFn } from "~/lib/repo-server";
-import type { Repo } from "~/lib/types";
+import type { Repo } from "~/lib/types/repo";
 
 export const Route = createFileRoute("/$owner/$repo")({
   loader: async ({ params }) => {

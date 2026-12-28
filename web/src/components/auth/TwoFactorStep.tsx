@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { AlertCircle } from "lucide-react";
 import { Button, Input } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
-import type { TwoFactorMethod } from "~/lib/types";
+import type { TwoFactorMethod } from "~/lib/types/auth";
 
 const METHOD_LABELS: Record<TwoFactorMethod, string> = {
   totp: "Authenticator app",

@@ -15,7 +15,8 @@ import { DEFAULT_INSTANCE, InstanceContext } from "~/lib/instance";
 import { getInstanceFn } from "~/lib/instance-server";
 import { getThemeMode, THEME_INIT_SCRIPT, ThemeProvider } from "~/lib/theme";
 import { getThemeModeFn } from "~/lib/theme-server";
-import type { InstanceInfo, User } from "~/lib/types";
+import type { InstanceInfo } from "~/lib/types/instance";
+import type { User } from "~/lib/types/user";
 import "~/styles/app.css";
 
 export interface RootAuthContextValue {

@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { Link } from "@tanstack/react-router";
 import { CornerLeftUp, FileCode2, FileText, Folder } from "lucide-react";
 import { RelativeTime } from "~/components/ui";
-import type { TreeEntry } from "~/lib/types";
+import type { TreeEntry } from "~/lib/types/git";
 import { encodeRefSplat, isMarkdownPath } from "./utils";
 
 export interface FileTreeTableProps {

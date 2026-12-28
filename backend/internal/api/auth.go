@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"gitly/internal/api/types"
 	"gitly/internal/auth"
 	"gitly/internal/store"
 )
@@ -60,7 +61,7 @@ func (s *Server) createAndSetSession(w http.ResponseWriter, r *http.Request, use
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
-	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	writeJSON(w, http.StatusOK, types.UserResponse{User: user})
 }
 
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +120,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	writeJSON(w, http.StatusOK, types.UserResponse{User: user})
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +128,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.DeleteSession(r.Context(), auth.HashToken(strings.TrimSpace(c.Value)))
 	}
 	s.clearSessionCookie(w)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 const invalidLinkMessage = "this link was already used or has expired"
@@ -161,13 +162,13 @@ func (s *Server) handleAuthSetupClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"kind":         inv.Kind,
-		"username":     inv.User.Username,
-		"email":        inv.User.Email,
-		"display_name": inv.User.DisplayName,
-		"ticket":       ticket,
-		"expires_at":   expiresAt.Format(time.RFC3339),
+	writeJSON(w, http.StatusOK, types.AuthSetupClaimResponse{
+		Kind:        inv.Kind,
+		Username:    inv.User.Username,
+		Email:       inv.User.Email,
+		DisplayName: inv.User.DisplayName,
+		Ticket:      ticket,
+		ExpiresAt:   expiresAt.Format(time.RFC3339),
 	})
 }
 
@@ -239,7 +240,7 @@ func (s *Server) handleAuthSetupComplete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	writeJSON(w, http.StatusOK, types.UserResponse{User: user})
 }
 
 // handleAuthForgotPassword emails a password reset link. The reply is the
@@ -263,9 +264,9 @@ func (s *Server) handleAuthForgotPassword(w http.ResponseWriter, r *http.Request
 	s.runInBackground(r, "forgot password", func(ctx context.Context) {
 		s.queuePasswordReset(ctx, login)
 	})
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"message": "If an account matches, we sent it an email with a link to reset the password.",
+	writeJSON(w, http.StatusOK, types.ForgotPasswordResponse{
+		OK:      true,
+		Message: "If an account matches, we sent it an email with a link to reset the password.",
 	})
 }
 
@@ -356,5 +357,5 @@ func (s *Server) handleAuthChangePassword(w http.ResponseWriter, r *http.Request
 		_ = s.createAndSetSession(w, r, user.ID)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }

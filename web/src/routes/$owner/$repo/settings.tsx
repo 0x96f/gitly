@@ -28,12 +28,9 @@ import {
 } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
 import { getRepoSettingsDataFn } from "~/lib/repo-server";
-import type {
-  Collaborator,
-  CollaboratorPermission,
-  Label,
-  User,
-} from "~/lib/types";
+import type { Label } from "~/lib/types/issue";
+import type { Collaborator, CollaboratorPermission } from "~/lib/types/repo";
+import type { User } from "~/lib/types/user";
 
 const LABEL_COLOR_PRESETS = [
   "5750f1",

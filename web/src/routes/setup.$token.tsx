@@ -6,7 +6,7 @@ import { TwoFactorStep } from "~/components/auth";
 import { GitlyLogo, ThemeToggle } from "~/components/shell";
 import { Button, buttonVariants, Input } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
-import type { AuthSetupClaim, TwoFactorChallengeReply } from "~/lib/types";
+import type { AuthSetupClaimResponse, TwoFactorChallengeReply } from "~/lib/types/api";
 
 // The page does not load anything on the server. Opening a setup or reset
 // link spends it, so the claim happens once, in the browser, after the page
@@ -25,9 +25,9 @@ export const Route = createFileRoute("/setup/$token")({
 
 // React runs effects twice in development. Sharing one request per token
 // keeps that from spending the link twice.
-const claims = new Map<string, Promise<AuthSetupClaim>>();
+const claims = new Map<string, Promise<AuthSetupClaimResponse>>();
 
-function claimOnce(token: string): Promise<AuthSetupClaim> {
+function claimOnce(token: string): Promise<AuthSetupClaimResponse> {
   let pending = claims.get(token);
   if (!pending) {
     pending = api.auth.claimSetup(token);
@@ -38,7 +38,7 @@ function claimOnce(token: string): Promise<AuthSetupClaim> {
 
 type ClaimState =
   | { status: "loading" }
-  | { status: "ready"; claim: AuthSetupClaim }
+  | { status: "ready"; claim: AuthSetupClaimResponse }
   | { status: "invalid"; message: string };
 
 function SetupAccountPage() {

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gitly/internal/api/types"
 	"gitly/internal/storage"
 	"gitly/internal/store"
 )
@@ -195,12 +196,12 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"id":           att.ID,
-		"filename":     att.Filename,
-		"url":          "/api/v1/attachments/" + att.ID,
-		"content_type": att.ContentType,
-		"size_bytes":   att.SizeBytes,
+	writeJSON(w, http.StatusCreated, types.UploadedAttachment{
+		ID:          att.ID,
+		Filename:    att.Filename,
+		URL:         "/api/v1/attachments/" + att.ID,
+		ContentType: att.ContentType,
+		SizeBytes:   att.SizeBytes,
 	})
 }
 

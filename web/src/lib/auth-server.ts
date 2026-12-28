@@ -1,13 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { api, ApiError } from "./api";
-import type {
-  PersonalAccessToken,
-  SSHKey,
-  User,
-  UserDashboardResponse,
-  UserProfileResponse,
-} from "./types";
+import type { UserDashboardResponse, UserProfileResponse } from "./types/api";
+import type { PersonalAccessToken, SSHKey, User } from "./types/user";
 
 function getServerCookieHeader(): string | undefined {
   return getRequestHeader("cookie") ?? undefined;

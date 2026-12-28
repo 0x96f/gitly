@@ -11,7 +11,7 @@ import { MarkdownEditor } from "~/components/markdown";
 import { useRepo } from "~/components/repo";
 import { Button, buttonVariants, Input } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
-import type { User } from "~/lib/types";
+import type { User } from "~/lib/types/user";
 
 export const Route = createFileRoute("/$owner/$repo/issues/new")({
   beforeLoad: ({ context, params }) => {

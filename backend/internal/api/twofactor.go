@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gitly/internal/api/types"
 	"gitly/internal/auth"
 	"gitly/internal/store"
 )
@@ -134,16 +135,13 @@ func (s *Server) startSignInChallenge(w http.ResponseWriter, r *http.Request, us
 // writeChallenge writes the reply that asks the client for a second factor.
 // email_sent is included only when emailSent is not nil.
 func writeChallenge(w http.ResponseWriter, token string, methods []string, expiresAt time.Time, emailSent *bool) {
-	resp := map[string]any{
-		"two_factor_required": true,
-		"challenge":           token,
-		"methods":             methods,
-		"expires_at":          expiresAt.Format(time.RFC3339),
-	}
-	if emailSent != nil {
-		resp["email_sent"] = *emailSent
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, types.TwoFactorChallengeReply{
+		TwoFactorRequired: true,
+		Challenge:         token,
+		Methods:           methods,
+		ExpiresAt:         expiresAt.Format(time.RFC3339),
+		EmailSent:         emailSent,
+	})
 }
 
 // handleTwoFactorEmail sends a new email code for a login challenge.
@@ -197,7 +195,7 @@ func (s *Server) handleTwoFactorEmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, emailSendFailedMessage)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 // checkTOTP checks a TOTP code for userID and records its time step, so the
@@ -349,7 +347,7 @@ func (s *Server) handleTwoFactorVerify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	writeJSON(w, http.StatusOK, types.UserResponse{User: user})
 }
 
 // writeReserveError answers a failed ReserveChallengeAttempt. A user over
@@ -434,12 +432,12 @@ func (s *Server) handleGetTwoFactor(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"totp_enabled":        st.TOTPEnabled,
-		"email_enabled":       st.EmailEnabled,
-		"recovery_codes_left": st.RecoveryCodesLeft,
-		"totp_available":      s.secretBox != nil,
-		"email_available":     s.emailAvailable(user),
+	writeJSON(w, http.StatusOK, types.TwoFactorStatus{
+		TOTPEnabled:       st.TOTPEnabled,
+		EmailEnabled:      st.EmailEnabled,
+		RecoveryCodesLeft: st.RecoveryCodesLeft,
+		TOTPAvailable:     s.secretBox != nil,
+		EmailAvailable:    s.emailAvailable(user),
 	})
 }
 
@@ -491,10 +489,10 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"secret":  key.Secret(),
-		"uri":     key.URL(),
-		"qr_code": qr,
+	writeJSON(w, http.StatusOK, types.TOTPSetup{
+		Secret: key.Secret(),
+		URI:    key.URL(),
+		QRCode: qr,
 	})
 }
 
@@ -562,7 +560,7 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"recovery_codes": codes})
+	writeJSON(w, http.StatusOK, types.RecoveryCodesResponse{RecoveryCodes: codes})
 }
 
 // requireTOTPProof checks the password and a TOTP or recovery code of a user
@@ -621,7 +619,7 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 // handleRegenerateRecoveryCodes replaces all recovery codes. It needs the
@@ -654,7 +652,7 @@ func (s *Server) handleRegenerateRecoveryCodes(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"recovery_codes": codes})
+	writeJSON(w, http.StatusOK, types.RecoveryCodesResponse{RecoveryCodes: codes})
 }
 
 // handleEmailTwoFactorSetup emails a code that the user must enter to turn
@@ -701,7 +699,7 @@ func (s *Server) handleEmailTwoFactorSetup(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusServiceUnavailable, emailSendFailedMessage)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"challenge": token})
+	writeJSON(w, http.StatusOK, types.TwoFactorChallengeResponse{Challenge: token})
 }
 
 // handleEmailTwoFactorEnable turns email two-factor on with the code from
@@ -759,7 +757,7 @@ func (s *Server) handleEmailTwoFactorEnable(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 // handleEmailTwoFactorDisable turns email two-factor off. It needs the
@@ -795,7 +793,7 @@ func (s *Server) handleEmailTwoFactorDisable(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 // handleAdminResetTwoFactor turns off every two-factor method of a user who
@@ -817,5 +815,5 @@ func (s *Server) handleAdminResetTwoFactor(w http.ResponseWriter, r *http.Reques
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }

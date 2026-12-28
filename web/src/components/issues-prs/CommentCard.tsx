@@ -3,7 +3,7 @@ import { AlertCircle, Pencil, Trash2 } from "lucide-react";
 import { MarkdownEditor, MarkdownView } from "~/components/markdown";
 import { Avatar, Badge, Button, RelativeTime } from "~/components/ui";
 import { ApiError } from "~/lib/api";
-import type { User } from "~/lib/types";
+import type { User } from "~/lib/types/user";
 import { AppLink } from "./AppLink";
 
 export interface CommentCardProps {
@@ -49,9 +49,10 @@ export function CommentCard({
   const [error, setError] = useState<string | null>(null);
 
   const wasEdited =
-    Boolean(updatedAt) &&
+    updatedAt !== undefined &&
+    updatedAt !== "" &&
     updatedAt !== createdAt &&
-    Math.abs(new Date(updatedAt!).getTime() - new Date(createdAt).getTime()) >
+    Math.abs(new Date(updatedAt).getTime() - new Date(createdAt).getTime()) >
       2000;
 
   const handleStartEdit = () => {

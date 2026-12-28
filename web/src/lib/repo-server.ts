@@ -3,19 +3,11 @@ import { getRequestHeader } from "@tanstack/react-start/server";
 import { api, ApiError } from "./api";
 import { preloadHighlightedFile, preloadHighlightedPatch } from "./diffs";
 import { getThemeMode } from "./theme";
-import type {
-  BlobResponse,
-  BranchInfo,
-  Collaborator,
-  CommitDetail,
-  CommitsResponse,
-  Label,
-  Repo,
-  RepoOverview,
-  TagInfo,
-  TreeResponse,
-  User,
-} from "./types";
+import type { CommitDetail, CommitsResponse, RepoOverview, TreeResponse } from "./types/api";
+import type { BlobResponse, BranchInfo, TagInfo } from "./types/git";
+import type { Label } from "./types/issue";
+import type { Collaborator, Repo } from "./types/repo";
+import type { User } from "./types/user";
 
 function getCookieHeader(): string | undefined {
   return getRequestHeader("cookie") ?? undefined;

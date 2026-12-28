@@ -23,7 +23,8 @@ import {
 } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
 import { DiffWorkerProvider } from "~/lib/diffs";
-import type { Repo, User } from "~/lib/types";
+import type { Repo } from "~/lib/types/repo";
+import type { User } from "~/lib/types/user";
 import { RepoContext } from "./RepoContext";
 import { displayWebsiteUrl, formatCount, normalizeWebsiteUrl } from "./utils";
 

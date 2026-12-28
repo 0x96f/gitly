@@ -72,6 +72,7 @@ All packages are under `backend/internal/` unless noted.
 | `gitssh` | Built-in SSH server for Git commands | `server.go` |
 | `storage` | `Storage` interface (Put, Open, Delete, List) for attachment bytes. A local-disk version and an S3 version | `storage.go`, `local.go`, `s3.go` |
 | `mail` | Cloudflare Email Service and Resend clients, background send queue, email templates (HTML with [templ](https://templ.guide/), text with embedded `.txt.tmpl` files) | `mail.go`, `cloudflare.go`, `resend.go`, `templates.go`; wording and markup live in the subpackage `mail/templates/` (`*.templ`, generated `*_templ.go` that is committed, `*.txt.tmpl`) |
+| `api/types` | JSON response structs of the REST API. Only types, no logic. Imports `store` and `git` | `types.go`, `users.go`, `repos.go`, `git.go`, `issues.go`, `pulls.go` |
 | `api` | REST handlers, middleware, route table, transport adapter, email notifications, background jobs and maintenance | `server.go`, `middleware.go`, `auth.go`, `admin.go`, `users.go`, `repos.go`, `git.go`, `issues.go`, `pulls.go`, `attachments.go`, `transport_adapter.go`, `notify.go`, `maintenance.go` |
 
 ### Dependency direction
@@ -81,7 +82,8 @@ Verified from the Go imports:
 ```
 cmd/gitly -> api, auth, config, db, git, gitssh, mail, store
 
-api      -> auth, config, git, githttp, gitssh, mail, store
+api      -> auth, config, git, githttp, gitssh, mail, store, api/types
+api/types -> git, store  (response structs only)
 store    -> auth        (name validation only)
 githttp  -> git
 gitssh   -> git

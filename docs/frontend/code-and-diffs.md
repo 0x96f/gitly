@@ -28,4 +28,4 @@ The server reads the `gitly_theme` cookie with `getThemeMode(cookie)` and passes
 
 `DiffViewer` takes `inlineComments`, `canComment`, `currentUserId`, `onCreateInlineComment`, `onToggleResolve` and `onDeleteInlineComment`. Comments are turned into line annotations (one per side and line) and rendered by `renderAnnotation` as threads. A thread is a root comment and its replies (`reply_to_id`). Each thread can be resolved, replied to, or deleted. When `canComment` is true, the gutter utility button and a click on a line number open a composer for that line. The page-level wiring is in [issues-and-pulls.md](issues-and-pulls.md).
 
-`DiffViewer` exports its own `PRInlineComment` type, with a slim author (`id`, `username`, `display_name`). `lib/types.ts` has another `PRInlineComment` with a full `User` author. Both are structurally compatible for the fields the viewer reads.
+`DiffViewer` exports its own `PRInlineComment` type, with a slim author (`id`, `username`, `display_name`). `lib/types/pull.ts` has another `PRInlineComment` with a full `User` author. Both are structurally compatible for the fields the viewer reads.

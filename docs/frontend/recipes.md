@@ -22,7 +22,7 @@ Each recipe follows code that already exists. Run `make typecheck-web` at the en
 
 ## Add an API call with SSR support
 
-1. Add or update types in `lib/types.ts` (see the last recipe).
+1. Add or update types in `lib/types/` (see the last recipe).
 2. Add a method to the right group in `lib/api.ts`. Reads take `opts?: ApiRequestOptions` and pass it to `apiFetch`. Use `encodeSeg` and `buildQuery`.
 3. Add a server function next to the others, as in `lib/repo-server.ts`:
 
@@ -62,13 +62,24 @@ There is no `useMutation` in the code, so follow the handler pattern:
 4. Components that need repo data call `useRepo()`. Components that navigate use the typed `Link` or `AppLink` (string hrefs).
 5. Keep code that only runs in the browser (`window`, `document`, `navigator`) inside effects or event handlers, because components also render on the server.
 
-## Keep `lib/types.ts` in sync with the backend
+## Keep `lib/types/` in sync with the backend
 
-`web/src/lib/types.ts` holds hand-written types for the backend's JSON. Nothing generates or checks them, so they can drift. When a backend response changes:
+`web/src/lib/types/` holds hand-written types for the backend's JSON. Nothing generates or checks them, so they can drift. There is one file per domain, and each file starts with a comment naming the Go file it mirrors. There is no barrel (`index.ts` or `export *`). Import from the specific file, for example `import type { Repo } from "~/lib/types/repo"`.
 
-1. Find the Go struct and its `json:"..."` tags in `backend/internal/store/*.go` (users, repos, issues, PRs, comments, labels, keys, tokens) or `backend/internal/git/types.go` (trees, blobs, commits, branches, tags, compare). See [../backend/api.md](../backend/api.md) for the endpoints.
-2. Update the matching interface. Match the JSON key names exactly (snake_case). A Go pointer or `omitempty` field is usually optional or `| null` in TypeScript.
-3. Update `api.ts` request bodies and response generics, and any server function that fills defaults (for example `res.labels ?? []`).
+| File | Mirrors |
+| --- | --- |
+| `api.ts` | `backend/internal/api/types/*.go`, one to one, with the same type names. This includes wrappers such as `RepoResponse` (`{ repo }`), `UsersResponse` (`{ users }`) and `OKResponse` (`{ ok }`). |
+| `user.ts` | `backend/internal/store/users.go`: `User`, `UserRole`, `SSHKey`, `PersonalAccessToken`. |
+| `repo.ts` | `backend/internal/store/repos.go`: `Repo`, `RepoForkSource`, `Collaborator`, `CollaboratorPermission`. |
+| `issue.ts` | `backend/internal/store/issues.go`: `Issue`, `IssueComment`, `IssueState`, `Label`. Also the web-only `DashboardIssue`. |
+| `pull.ts` | `backend/internal/store/pulls.go`: `PullRequest`, the `PR*` types, `MergeStrategy`. Also the web-only `DashboardPR`. |
+| `git.ts` | `backend/internal/git/types.go`: `TreeEntry`, `CommitSummary`, `BranchInfo`, `TagInfo`, `LanguageStat`, `ReadmeFile`, `DiffFileStat`, plus `BlobResponse`. |
+| `auth.ts` | Web-only sign-in and two-factor types: `AuthLinkKind`, `TwoFactorMethod`, `LoginReply`. |
+| `instance.ts` | Web-only `InstanceInfo` (branding from the web server env). |
+
+When a backend response changes:
+
+1. Find the Go struct and its `json:"..."` tags. See [../backend/api.md](../backend/api.md) for the endpoints.
+2. Update the matching type. Match the JSON key names exactly (snake_case). An `omitempty` field is optional (`?`). A pointer without `omitempty` is `T | null` when it can be nil, and plain `T` when the handler never sends nil.
+3. In `lib/api.ts`, use the named response type as the `apiFetch` generic, never an inline shape. Update request bodies and any server function that fills defaults (for example `res.labels ?? []`).
 4. Run `make typecheck-web`. It finds type errors but not shape drift, so compare the fields by hand.
-
-Response wrapper shapes such as `{ repo }`, `{ users }` and `{ ok }` are written inline in `api.ts`.

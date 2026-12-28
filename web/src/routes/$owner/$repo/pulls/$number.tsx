@@ -48,14 +48,8 @@ import {
 import { api, ApiError } from "~/lib/api";
 import { DiffWorkerProvider, getFileDiffAnchorId } from "~/lib/diffs";
 import { useTheme } from "~/lib/theme";
-import type {
-  PRComment,
-  PRInlineComment,
-  PRReview,
-  PRReviewState,
-  PullRequest,
-  User,
-} from "~/lib/types";
+import type { PRComment, PRInlineComment, PRReview, PRReviewState, PullRequest } from "~/lib/types/pull";
+import type { User } from "~/lib/types/user";
 
 type PullTab = "conversation" | "commits" | "files";
 

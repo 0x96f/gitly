@@ -46,8 +46,9 @@ export function getActiveStatusFromQuery<T extends string>(
     const lower = token.toLowerCase();
     if (lower.startsWith("is:")) {
       const val = lower.slice(3);
-      if ((allowed as readonly string[]).includes(val)) {
-        found = val as T;
+      const match = allowed.find((a) => a === val);
+      if (match !== undefined) {
+        found = match;
       }
     }
   }

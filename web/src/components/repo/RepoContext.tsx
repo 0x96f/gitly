@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
-import type { Repo, User } from "~/lib/types";
+import type { Repo } from "~/lib/types/repo";
+import type { User } from "~/lib/types/user";
 
 export interface RepoContextValue {
   repo: Repo;

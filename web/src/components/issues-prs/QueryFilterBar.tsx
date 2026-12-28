@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { buttonVariants, Dropdown } from "~/components/ui";
-import type { Label } from "~/lib/types";
+import type { Label } from "~/lib/types/issue";
 import { AppLink } from "./AppLink";
 import {
   getActiveStatusFromQuery,

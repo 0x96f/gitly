@@ -34,7 +34,7 @@ import {
 } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
 import { getSettingsDataFn } from "~/lib/auth-server";
-import type { PersonalAccessToken, SSHKey } from "~/lib/types";
+import type { PersonalAccessToken, SSHKey } from "~/lib/types/user";
 
 type SettingsTab = "profile" | "security" | "ssh-keys" | "tokens";
 

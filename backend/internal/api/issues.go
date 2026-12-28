@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"gitly/internal/api/types"
 	"gitly/internal/mail"
 	"gitly/internal/store"
 )
@@ -20,7 +21,7 @@ func (s *Server) handleListLabels(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"labels": labels})
+	writeJSON(w, http.StatusOK, types.LabelsResponse{Labels: labels})
 }
 
 func (s *Server) handleCreateLabel(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +44,7 @@ func (s *Server) handleCreateLabel(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"label": label})
+	writeJSON(w, http.StatusCreated, types.LabelResponse{Label: label})
 }
 
 func (s *Server) handleUpdateLabel(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +73,7 @@ func (s *Server) handleUpdateLabel(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"label": label})
+	writeJSON(w, http.StatusOK, types.LabelResponse{Label: label})
 }
 
 func (s *Server) handleDeleteLabel(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +92,7 @@ func (s *Server) handleDeleteLabel(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 // Issues
@@ -112,13 +113,10 @@ func (s *Server) handleListIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"issues": issues,
-		"counts": map[string]int{
-			"open":   openCount,
-			"closed": closedCount,
-		},
-		"total": total,
+	writeJSON(w, http.StatusOK, types.IssuesListResponse{
+		Issues: issues,
+		Counts: types.IssueCounts{Open: openCount, Closed: closedCount},
+		Total:  total,
 	})
 }
 
@@ -153,7 +151,7 @@ func (s *Server) handleCreateIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifier.issueEvent(r.Context(), repo, issue, user, mail.IssueOpened, issue.Body)
-	writeJSON(w, http.StatusCreated, map[string]any{"issue": issue})
+	writeJSON(w, http.StatusCreated, types.IssueCreatedResponse{Issue: issue})
 }
 
 func (s *Server) handleGetIssue(w http.ResponseWriter, r *http.Request) {
@@ -177,10 +175,10 @@ func (s *Server) handleGetIssue(w http.ResponseWriter, r *http.Request) {
 	for _, c := range comments {
 		bodies = append(bodies, c.Body)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"issue":           issue,
-		"comments":        comments,
-		"mentioned_users": s.mentionedUsers(r.Context(), bodies...),
+	writeJSON(w, http.StatusOK, types.IssueDetailResponse{
+		Issue:          issue,
+		Comments:       comments,
+		MentionedUsers: s.mentionedUsers(r.Context(), bodies...),
 	})
 }
 
@@ -236,7 +234,7 @@ func (s *Server) handleUpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if req.Body != nil {
 		s.notifier.issueMentionsAdded(r.Context(), repo, updated, user, issue.Body, updated.Body)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"issue": updated, "mentioned_users": s.mentionedUsers(r.Context(), updated.Body)})
+	writeJSON(w, http.StatusOK, types.IssueUpdatedResponse{Issue: updated, MentionedUsers: s.mentionedUsers(r.Context(), updated.Body)})
 }
 
 func (s *Server) handleCreateIssueComment(w http.ResponseWriter, r *http.Request) {
@@ -274,7 +272,7 @@ func (s *Server) handleCreateIssueComment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.notifier.issueEvent(r.Context(), repo, issue, user, mail.IssueCommented, comment.Body)
-	writeJSON(w, http.StatusCreated, map[string]any{"comment": comment, "mentioned_users": s.mentionedUsers(r.Context(), comment.Body)})
+	writeJSON(w, http.StatusCreated, types.IssueCommentResponse{Comment: comment, MentionedUsers: s.mentionedUsers(r.Context(), comment.Body)})
 }
 
 func (s *Server) handleUpdateIssueComment(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +329,7 @@ func (s *Server) handleUpdateIssueComment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.notifier.issueMentionsAdded(r.Context(), repo, issue, user, comment.Body, updated.Body)
-	writeJSON(w, http.StatusOK, map[string]any{"comment": updated, "mentioned_users": s.mentionedUsers(r.Context(), updated.Body)})
+	writeJSON(w, http.StatusOK, types.IssueCommentResponse{Comment: updated, MentionedUsers: s.mentionedUsers(r.Context(), updated.Body)})
 }
 
 func (s *Server) handleDeleteIssueComment(w http.ResponseWriter, r *http.Request) {
@@ -379,7 +377,7 @@ func (s *Server) handleDeleteIssueComment(w http.ResponseWriter, r *http.Request
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 func (s *Server) handleSetIssueLabels(w http.ResponseWriter, r *http.Request) {
@@ -420,7 +418,7 @@ func (s *Server) handleSetIssueLabels(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"labels": labels})
+	writeJSON(w, http.StatusOK, types.LabelsResponse{Labels: labels})
 }
 
 // errAssigneesNeedWrite is the 403 message when a reader without write
@@ -465,5 +463,5 @@ func (s *Server) handleSetIssueAssignees(w http.ResponseWriter, r *http.Request)
 	}
 	// Only users newly assigned here get an email.
 	s.notifier.issueAssigned(repo, issue, actor, added)
-	writeJSON(w, http.StatusOK, map[string]any{"assignees": assignees})
+	writeJSON(w, http.StatusOK, types.AssigneesResponse{Assignees: assignees})
 }

@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { InstanceInfo } from "./types";
+import type { InstanceInfo } from "./types/instance";
 
 /** Used when the env vars are empty or invalid. Matches the backend defaults. */
 export const DEFAULT_INSTANCE: InstanceInfo = {

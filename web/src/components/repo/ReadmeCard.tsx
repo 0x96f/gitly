@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { BookOpen } from "lucide-react";
 import { MarkdownView } from "~/components/markdown";
-import type { ReadmeFile } from "~/lib/types";
+import type { ReadmeFile } from "~/lib/types/git";
 import { encodeRefSplat } from "./utils";
 
 export interface ReadmeCardProps {

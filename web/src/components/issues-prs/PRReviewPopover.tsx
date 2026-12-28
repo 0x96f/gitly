@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { Button, Textarea } from "~/components/ui";
 import { ApiError } from "~/lib/api";
-import type { PRReviewState } from "~/lib/types";
+import type { PRReviewState } from "~/lib/types/pull";
 
 export interface PRReviewPopoverProps {
   onSubmitReview: (input: {

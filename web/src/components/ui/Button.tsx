@@ -71,12 +71,12 @@ export function Button({
 }: ButtonProps) {
   const classes = buttonVariants({ variant, size, className });
 
-  if (asChild && isValidElement(children)) {
-    const child = children as ReactElement<{ className?: string }>;
+  if (asChild && isValidElement<{ className?: string }>(children)) {
+    const child = children;
     return cloneElement(child, {
       ...props,
       className: [classes, child.props.className].filter(Boolean).join(" "),
-    } as Record<string, unknown>);
+    });
   }
 
   return (

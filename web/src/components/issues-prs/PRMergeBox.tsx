@@ -17,7 +17,7 @@ import {
   Textarea,
 } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
-import type { MergeStrategy, PullRequest } from "~/lib/types";
+import type { MergeStrategy, PullRequest } from "~/lib/types/pull";
 import { AppLink } from "./AppLink";
 
 export interface PRMergeBoxProps {

@@ -152,6 +152,7 @@ export function Toolbar() {
     const top = anchor.getTopLevelElementOrThrow();
     let block: BlockType = "paragraph";
     if ($isHeadingNode(top)) {
+      // Lexical also has h4 to h6, which the toolbar shows as plain text.
       block = top.getTag() as BlockType;
     } else if ($isListNode(top)) {
       const type = top.getListType();

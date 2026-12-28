@@ -32,7 +32,10 @@ import {
 import { api, ApiError } from "~/lib/api";
 import { DiffWorkerProvider } from "~/lib/diffs";
 import { useTheme } from "~/lib/theme";
-import type { BranchInfo, CompareResponse, Repo, User } from "~/lib/types";
+import type { CompareResponse } from "~/lib/types/api";
+import type { BranchInfo } from "~/lib/types/git";
+import type { Repo } from "~/lib/types/repo";
+import type { User } from "~/lib/types/user";
 
 interface NewPullSearch {
   base?: string;
@@ -103,8 +106,8 @@ function NewPullPage() {
   const baseRepoKey = `${owner}/${repo}`;
 
   // Ordered head repository options: current repo + user's own fork(s) first + remaining forks
-  const headRepoOptions = useMemo(() => {
-    if (!repoData) return [] as Repo[];
+  const headRepoOptions = useMemo((): Repo[] => {
+    if (!repoData) return [];
     const map = new Map<string, Repo>();
     map.set(repoKey(repoData), repoData);
 

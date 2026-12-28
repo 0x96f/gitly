@@ -12,7 +12,10 @@ import {
 } from "lucide-react";
 import { Avatar, LabelChip } from "~/components/ui";
 import { ApiError } from "~/lib/api";
-import type { Collaborator, Label, PRReviewer, User } from "~/lib/types";
+import type { Label } from "~/lib/types/issue";
+import type { PRReviewer } from "~/lib/types/pull";
+import type { Collaborator } from "~/lib/types/repo";
+import type { User } from "~/lib/types/user";
 import { AppLink } from "./AppLink";
 
 export interface MetadataSidebarProps {

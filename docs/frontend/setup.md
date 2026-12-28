@@ -54,7 +54,7 @@ Make targets: `make dev-web` runs `bun run dev`. `make build-web` runs `bun run 
 make typecheck-web   # same as: cd web && bun run typecheck
 ```
 
-Strict mode is on. It checks types only and does not check that `lib/types.ts` matches the backend ([recipes.md](recipes.md)).
+Strict mode is on. It checks types only and does not check that `lib/types/` matches the backend ([recipes.md](recipes.md)).
 
 ## Tests and linting
 

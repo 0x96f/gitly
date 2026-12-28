@@ -32,7 +32,7 @@ import {
   RelativeTime,
 } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
-import type { Issue, IssueComment } from "~/lib/types";
+import type { Issue, IssueComment } from "~/lib/types/issue";
 
 export const Route = createFileRoute("/$owner/$repo/issues/$number")({
   loader: async ({ params }) => {

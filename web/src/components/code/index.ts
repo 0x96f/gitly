@@ -4,4 +4,4 @@ export {
   type CreateInlineCommentInput,
   type DiffViewerProps,
 } from "./DiffViewer";
-export type { PRInlineComment } from "~/lib/types";
+export type { PRInlineComment } from "~/lib/types/pull";

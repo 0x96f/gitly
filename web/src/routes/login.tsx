@@ -11,7 +11,7 @@ import { TwoFactorStep } from "~/components/auth";
 import { GitlyLogo, ThemeToggle } from "~/components/shell";
 import { Button, Input } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
-import type { TwoFactorChallengeReply } from "~/lib/types";
+import type { TwoFactorChallengeReply } from "~/lib/types/api";
 
 interface LoginSearch {
   return_url?: string;

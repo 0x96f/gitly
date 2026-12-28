@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Check, ChevronDown, GitBranch, Search, Tag } from "lucide-react";
 import { Dropdown } from "~/components/ui";
-import type { BranchInfo, TagInfo } from "~/lib/types";
+import type { BranchInfo, TagInfo } from "~/lib/types/git";
 
 export interface RefSelectorProps {
   owner: string;

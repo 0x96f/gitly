@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gitly/internal/api/types"
 	"gitly/internal/auth"
 	"gitly/internal/store"
 )
@@ -29,7 +30,7 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
+	writeJSON(w, http.StatusOK, types.UserResponse{User: updated})
 }
 
 func (s *Server) handleUserDashboard(w http.ResponseWriter, r *http.Request) {
@@ -64,11 +65,11 @@ func (s *Server) handleUserDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"repos":         repos,
-		"starred":       starred,
-		"recent_issues": recentIssues,
-		"recent_prs":    recentPRs,
+	writeJSON(w, http.StatusOK, types.UserDashboardResponse{
+		Repos:        repos,
+		Starred:      starred,
+		RecentIssues: recentIssues,
+		RecentPRs:    recentPRs,
 	})
 }
 
@@ -86,7 +87,7 @@ func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
 	for i := range keys {
 		keys[i].PublicKey = ""
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
+	writeJSON(w, http.StatusOK, types.SSHKeysResponse{Keys: keys})
 }
 
 func (s *Server) handleCreateSSHKey(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +122,7 @@ func (s *Server) handleCreateSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key.PublicKey = ""
-	writeJSON(w, http.StatusCreated, map[string]any{"key": key})
+	writeJSON(w, http.StatusCreated, types.SSHKeyResponse{Key: key})
 }
 
 func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +142,7 @@ func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +156,7 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
+	writeJSON(w, http.StatusOK, types.TokensResponse{Tokens: tokens})
 }
 
 func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
@@ -215,9 +216,9 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"token":           tok,
-		"plaintext_token": plaintext,
+	writeJSON(w, http.StatusCreated, types.TokenCreatedResponse{
+		Token:          tok,
+		PlaintextToken: plaintext,
 	})
 }
 
@@ -238,7 +239,7 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, types.OKResponse{OK: true})
 }
 
 func (s *Server) handleSearchUsers(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +253,7 @@ func (s *Server) handleSearchUsers(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	writeJSON(w, http.StatusOK, types.UsersResponse{Users: users})
 }
 
 // maxProfileReadmeChars caps a profile README. It counts characters (runes), not bytes.
@@ -291,12 +292,12 @@ func (s *Server) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"user":                   target,
-		"repos":                  repos,
-		"pinned_repos":           pinned,
-		"readme":                 readme,
-		"readme_mentioned_users": s.mentionedUsers(r.Context(), readme),
+	writeJSON(w, http.StatusOK, types.UserProfileResponse{
+		User:                 target,
+		Repos:                repos,
+		PinnedRepos:          pinned,
+		Readme:               readme,
+		ReadmeMentionedUsers: s.mentionedUsers(r.Context(), readme),
 	})
 }
 
@@ -340,7 +341,7 @@ func (s *Server) handleSetPinnedRepos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.populateReposCloneURLs(pinned)
-	writeJSON(w, http.StatusOK, map[string]any{"pinned_repos": pinned})
+	writeJSON(w, http.StatusOK, types.PinnedReposResponse{PinnedRepos: pinned})
 }
 
 // handleSetProfileReadme saves the signed-in user's profile README.
@@ -377,8 +378,8 @@ func (s *Server) handleSetProfileReadme(w http.ResponseWriter, r *http.Request) 
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"readme":          req.Readme,
-		"mentioned_users": s.mentionedUsers(r.Context(), req.Readme),
+	writeJSON(w, http.StatusOK, types.ProfileReadmeResponse{
+		Readme:         req.Readme,
+		MentionedUsers: s.mentionedUsers(r.Context(), req.Readme),
 	})
 }

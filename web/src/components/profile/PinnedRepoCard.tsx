@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { Badge, RelativeTime } from "~/components/ui";
-import type { Repo } from "~/lib/types";
+import type { Repo } from "~/lib/types/repo";
 
 // One pinned repository on a user profile. Cards sit in an equal-height grid,
 // so the description grows (flex-1) and keeps the footers aligned.

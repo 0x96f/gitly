@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gitly/internal/api/types"
 	"gitly/internal/git"
 	"gitly/internal/store"
 )
@@ -40,21 +41,17 @@ func (s *Server) handleRepoOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if empty {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ref":            repo.DefaultBranch,
-			"default_branch": repo.DefaultBranch,
-			"is_empty":       true,
-			"entries":        []git.TreeEntry{},
-			"commits":        []git.CommitSummary{},
-			"branches":       []git.BranchInfo{},
-			"tags":           []git.TagInfo{},
-			"counts": map[string]int{
-				"commits":  0,
-				"branches": 0,
-				"tags":     0,
-			},
-			"languages": []git.LanguageStat{},
-			"readme":    nil,
+		writeJSON(w, http.StatusOK, types.RepoOverview{
+			Ref:           repo.DefaultBranch,
+			DefaultBranch: repo.DefaultBranch,
+			IsEmpty:       true,
+			Entries:       []git.TreeEntry{},
+			Commits:       []git.CommitSummary{},
+			Branches:      []git.BranchInfo{},
+			Tags:          []git.TagInfo{},
+			Counts:        types.RepoCounts{},
+			Languages:     []git.LanguageStat{},
+			Readme:        nil,
 		})
 		return
 	}
@@ -127,21 +124,21 @@ func (s *Server) handleRepoOverview(w http.ResponseWriter, r *http.Request) {
 
 	readme, _ := s.git.FindReadme(ctx, repo.ID, ref, "")
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ref":            ref,
-		"default_branch": repo.DefaultBranch,
-		"is_empty":       false,
-		"entries":        entries,
-		"commits":        commits,
-		"branches":       branches,
-		"tags":           tags,
-		"counts": map[string]int{
-			"commits":  commitCount,
-			"branches": len(branches),
-			"tags":     len(tags),
+	writeJSON(w, http.StatusOK, types.RepoOverview{
+		Ref:           ref,
+		DefaultBranch: repo.DefaultBranch,
+		IsEmpty:       false,
+		Entries:       entries,
+		Commits:       commits,
+		Branches:      branches,
+		Tags:          tags,
+		Counts: types.RepoCounts{
+			Commits:  commitCount,
+			Branches: len(branches),
+			Tags:     len(tags),
 		},
-		"languages": languages,
-		"readme":    readme,
+		Languages: languages,
+		Readme:    readme,
 	})
 }
 
@@ -162,12 +159,7 @@ func (s *Server) handleRepoTree(w http.ResponseWriter, r *http.Request) {
 
 	if empty, err := s.git.IsEmpty(ctx, repo.ID); err == nil && empty {
 		if relPath == "" {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ref":     ref,
-				"path":    "",
-				"entries": []git.TreeEntry{},
-				"readme":  nil,
-			})
+			writeJSON(w, http.StatusOK, types.TreeResponse{Ref: ref, Path: "", Entries: []git.TreeEntry{}, Readme: nil})
 			return
 		}
 		writeError(w, http.StatusNotFound, "not found")
@@ -185,12 +177,7 @@ func (s *Server) handleRepoTree(w http.ResponseWriter, r *http.Request) {
 
 	readme, _ := s.git.FindReadme(ctx, repo.ID, ref, relPath)
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ref":     ref,
-		"path":    relPath,
-		"entries": entries,
-		"readme":  readme,
-	})
+	writeJSON(w, http.StatusOK, types.TreeResponse{Ref: ref, Path: relPath, Entries: entries, Readme: readme})
 }
 
 func (s *Server) handleRepoBlob(w http.ResponseWriter, r *http.Request) {
@@ -439,11 +426,7 @@ func (s *Server) handleRepoCommits(w http.ResponseWriter, r *http.Request) {
 	perPage := parseQueryInt(r, "per_page", 30)
 
 	if empty, err := s.git.IsEmpty(ctx, repo.ID); err == nil && empty {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ref":      ref,
-			"commits":  []git.CommitSummary{},
-			"has_more": false,
-		})
+		writeJSON(w, http.StatusOK, types.CommitsResponse{Ref: ref, Commits: []git.CommitSummary{}, HasMore: false})
 		return
 	}
 
@@ -456,11 +439,7 @@ func (s *Server) handleRepoCommits(w http.ResponseWriter, r *http.Request) {
 		commits = []git.CommitSummary{}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ref":      ref,
-		"commits":  commits,
-		"has_more": hasMore,
-	})
+	writeJSON(w, http.StatusOK, types.CommitsResponse{Ref: ref, Commits: commits, HasMore: hasMore})
 }
 
 func (s *Server) handleRepoCommitDetail(w http.ResponseWriter, r *http.Request) {
@@ -479,11 +458,11 @@ func (s *Server) handleRepoCommitDetail(w http.ResponseWriter, r *http.Request) 
 		detail.Files = []git.DiffFile{}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"commit":          detail.Commit,
-		"patch":           detail.Patch,
-		"patch_truncated": detail.PatchTruncated,
-		"files":           detail.Files,
+	writeJSON(w, http.StatusOK, types.CommitDetail{
+		Commit:         detail.Commit,
+		Patch:          detail.Patch,
+		PatchTruncated: detail.PatchTruncated,
+		Files:          detail.Files,
 	})
 }
 
@@ -513,7 +492,7 @@ func (s *Server) handleRepoBranches(w http.ResponseWriter, r *http.Request) {
 	if branches == nil {
 		branches = []git.BranchInfo{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"branches": branches})
+	writeJSON(w, http.StatusOK, types.BranchesResponse{Branches: branches})
 }
 
 func (s *Server) handleRepoTags(w http.ResponseWriter, r *http.Request) {
@@ -530,7 +509,7 @@ func (s *Server) handleRepoTags(w http.ResponseWriter, r *http.Request) {
 	if tags == nil {
 		tags = []git.TagInfo{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})
+	writeJSON(w, http.StatusOK, types.TagsResponse{Tags: tags})
 }
 
 func (s *Server) handleRepoArchive(w http.ResponseWriter, r *http.Request) {
@@ -611,15 +590,15 @@ func (s *Server) handleRepoCompare(w http.ResponseWriter, r *http.Request) {
 		cmp.ConflictFiles = []string{}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"base_sha":        cmp.BaseSHA,
-		"head_sha":        cmp.HeadSHA,
-		"mergeable":       cmp.Mergeable,
-		"conflict_files":  cmp.ConflictFiles,
-		"commits":         cmp.Commits,
-		"patch":           cmp.Patch,
-		"patch_truncated": cmp.PatchTruncated,
-		"files":           cmp.Files,
+	writeJSON(w, http.StatusOK, types.CompareResponse{
+		BaseSHA:        cmp.BaseSHA,
+		HeadSHA:        cmp.HeadSHA,
+		Mergeable:      cmp.Mergeable,
+		ConflictFiles:  cmp.ConflictFiles,
+		Commits:        cmp.Commits,
+		Patch:          cmp.Patch,
+		PatchTruncated: cmp.PatchTruncated,
+		Files:          cmp.Files,
 	})
 }
 

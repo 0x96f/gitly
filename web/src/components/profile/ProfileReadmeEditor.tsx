@@ -23,7 +23,7 @@ import { MarkdownEditor } from "~/components/markdown/MarkdownEditor";
 import { Button } from "~/components/ui";
 import { api, ApiError } from "~/lib/api";
 import { renderMarkdownToHtml } from "~/lib/markdown";
-import type { ProfileReadmeResponse } from "~/lib/types";
+import type { ProfileReadmeResponse } from "~/lib/types/api";
 import { ImageNode } from "./lexical/ImageNode";
 import { editorTheme } from "./lexical/theme";
 import { Toolbar } from "./lexical/Toolbar";

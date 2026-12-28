@@ -45,7 +45,7 @@ import {
   type DiffCommentSide,
   type DiffTheme,
 } from "~/lib/diffs";
-import type { PRInlineComment } from "~/lib/types";
+import type { PRInlineComment } from "~/lib/types/pull";
 
 export interface CreateInlineCommentInput {
   path: string;
@@ -122,9 +122,9 @@ function groupThreads(comments: PRInlineComment[]): InlineCommentThread[] {
     if (cached !== undefined) return cached;
     let curr = comment;
     const visited = new Set<number>([curr.id]);
-    while (curr.reply_to_id != null && byId.has(curr.reply_to_id)) {
-      const parent = byId.get(curr.reply_to_id)!;
-      if (visited.has(parent.id)) break;
+    while (curr.reply_to_id != null) {
+      const parent = byId.get(curr.reply_to_id);
+      if (!parent || visited.has(parent.id)) break;
       visited.add(parent.id);
       curr = parent;
     }

@@ -8,7 +8,7 @@
    - Parse path values with `parsePathInt` / `parsePathInt64` and query values with `parseQueryInt`.
    - Decode JSON with `decodeJSON` (1 MiB cap). Use pointer fields for optional "patch" values. Use `decodeOptionalJSON` when the body may be empty.
    - Call the store, and on error call `writeStoreError`. For Git errors call `writeGitError`.
-   - Respond with `writeJSON(w, status, map[string]any{"thing": value})`.
+   - Respond with `writeJSON(w, status, types.ThingResponse{Thing: value})`. Define the response struct in `internal/api/types`, in the file for its area,, never as `map[string]any`. Reuse an existing struct when the shape is the same, and use `types.OKResponse{OK: true}` for a bare success reply.
 3. **Register the route** in `registerRoutes` in `server.go`: `s.mux.HandleFunc("PATCH /api/v1/repos/{owner}/{repo}/things/{id}", s.handleUpdateThing)`. Wrap with `s.rateLimit(limiter, handler)` for abuse-prone routes, and add a limiter field in `NewServer` if you need a new one.
 4. **CSRF and PAT-write enforcement are automatic** for any non-GET route, because `serveAPI` does them before routing. GET routes are open to any valid PAT, including read-only ones, so a GET that exposes private data must go through `resolveRepo` (or an equivalent visibility check).
 5. **Test it** in `internal/api` with `newTestEnv`. Cover: success, anonymous, a non-collaborator on a private repo (must be 404), and a read-only PAT on mutating routes (must be 403).

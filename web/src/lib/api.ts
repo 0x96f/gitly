@@ -1,52 +1,67 @@
 import type {
   AdminCreateUserResponse,
   AdminResetUserResponse,
-  Attachment,
-  AuthSetupClaim,
-  BlobResponse,
-  BranchInfo,
-  Collaborator,
-  CollaboratorPermission,
+  AssigneesResponse,
+  AuthSetupClaimResponse,
+  BranchesResponse,
+  CollaboratorResponse,
+  CollaboratorsResponse,
   CommitDetail,
   CommitsResponse,
   CompareResponse,
-  Issue,
-  IssueComment,
+  ForgotPasswordResponse,
+  ForksResponse,
+  InlineCommentResponse,
+  IssueCommentResponse,
+  IssueCreatedResponse,
   IssueDetailResponse,
   IssuesListResponse,
-  IssueState,
-  LoginReply,
-  Label,
-  MergeStrategy,
-  PersonalAccessToken,
-  PRComment,
-  PRDiffResponse,
-  PRInlineComment,
-  PRInlineSide,
-  PRReview,
-  PRReviewState,
-  PRReviewer,
-  PullDetailResponse,
-  PullRequest,
-  PullRequestState,
-  PullsListResponse,
-  Repo,
-  RepoOverview,
-  SSHKey,
-  StarResponse,
-  TagInfo,
-  TOTPSetup,
-  TwoFactorMethod,
-  TwoFactorStatus,
-  TreeResponse,
-  User,
+  IssueUpdatedResponse,
+  LabelResponse,
+  LabelsResponse,
+  OKResponse,
   PinnedReposResponse,
+  PRCommentResponse,
+  PRDiffResponse,
+  PresentUserResponse,
   ProfileReadmeResponse,
+  PRReviewResponse,
+  PullDetailResponse,
+  PullResponse,
+  PullsListResponse,
+  PullUpdatedResponse,
+  RecoveryCodesResponse,
+  RepoOverview,
+  RepoResponse,
+  ReviewersResponse,
+  SSHKeyResponse,
+  SSHKeysResponse,
+  StarResponse,
+  TagsResponse,
+  TokenCreatedResponse,
+  TokensResponse,
+  TOTPSetup,
+  TreeResponse,
+  TwoFactorChallengeResponse,
+  TwoFactorStatus,
+  UploadedAttachment,
   UserDashboardResponse,
   UserProfileResponse,
-  UserRole,
+  UserResponse,
+  UsersResponse,
   WatchResponse,
-} from "./types";
+} from "./types/api";
+import type { LoginReply, TwoFactorMethod } from "./types/auth";
+import type { BlobResponse } from "./types/git";
+import type { IssueState } from "./types/issue";
+import type {
+  MergeStrategy,
+  PRInlineSide,
+  PRReviewState,
+  PullRequestState,
+} from "./types/pull";
+import type { CollaboratorPermission } from "./types/repo";
+import type { UserRole } from "./types/user";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -214,14 +229,14 @@ function jsonRequest(
 export const api = {
   auth: {
     me(opts?: ApiRequestOptions) {
-      return apiFetch<{ user: User | null }>("/auth/me", opts);
+      return apiFetch<UserResponse>("/auth/me", opts);
     },
     login(body: { identifier: string; password: string }) {
       return apiFetch<LoginReply>("/auth/login", jsonRequest("POST", body));
     },
     /** Emails a new code for a login challenge. */
     sendTwoFactorEmail(challenge: string) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         "/auth/2fa/email",
         jsonRequest("POST", { challenge }),
       );
@@ -231,17 +246,17 @@ export const api = {
       method: TwoFactorMethod;
       code: string;
     }) {
-      return apiFetch<{ user: User }>(
+      return apiFetch<PresentUserResponse>(
         "/auth/2fa/verify",
         jsonRequest("POST", body),
       );
     },
     logout() {
-      return apiFetch<{ ok: boolean }>("/auth/logout", jsonRequest("POST"));
+      return apiFetch<OKResponse>("/auth/logout", jsonRequest("POST"));
     },
     /** Opens a setup or reset link. This spends the link, so call it once, from the browser. */
     claimSetup(token: string) {
-      return apiFetch<AuthSetupClaim>(
+      return apiFetch<AuthSetupClaimResponse>(
         `/auth/setup/${encodeSeg(token)}/claim`,
         jsonRequest("POST"),
       );
@@ -254,22 +269,19 @@ export const api = {
       return apiFetch<LoginReply>("/auth/setup", jsonRequest("POST", body));
     },
     forgotPassword(body: { login: string }) {
-      return apiFetch<{ ok: boolean; message: string }>(
+      return apiFetch<ForgotPasswordResponse>(
         "/auth/forgot-password",
         jsonRequest("POST", body),
       );
     },
     changePassword(body: { current_password: string; new_password: string }) {
-      return apiFetch<{ ok: boolean }>(
-        "/auth/password",
-        jsonRequest("POST", body),
-      );
+      return apiFetch<OKResponse>("/auth/password", jsonRequest("POST", body));
     },
   },
 
   admin: {
     listUsers(opts?: ApiRequestOptions) {
-      return apiFetch<{ users: User[] }>("/admin/users", opts);
+      return apiFetch<UsersResponse>("/admin/users", opts);
     },
     createUser(body: {
       username: string;
@@ -286,7 +298,7 @@ export const api = {
       id: number,
       body: { role?: UserRole; is_active?: boolean; display_name?: string },
     ) {
-      return apiFetch<{ user: User }>(
+      return apiFetch<PresentUserResponse>(
         `/admin/users/${id}`,
         jsonRequest("PATCH", body),
       );
@@ -298,7 +310,7 @@ export const api = {
       );
     },
     resetTwoFactor(id: number) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         `/admin/users/${id}/2fa/reset`,
         jsonRequest("POST"),
       );
@@ -316,43 +328,43 @@ export const api = {
       );
     },
     totpEnable(body: { code: string }) {
-      return apiFetch<{ recovery_codes: string[] }>(
+      return apiFetch<RecoveryCodesResponse>(
         "/user/2fa/totp/enable",
         jsonRequest("POST", body),
       );
     },
     totpDisable(body: { password: string; code: string }) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         "/user/2fa/totp/disable",
         jsonRequest("POST", body),
       );
     },
     regenerateRecoveryCodes(body: { password: string; code: string }) {
-      return apiFetch<{ recovery_codes: string[] }>(
+      return apiFetch<RecoveryCodesResponse>(
         "/user/2fa/recovery-codes",
         jsonRequest("POST", body),
       );
     },
     emailTwoFactorSetup(body: { password: string }) {
-      return apiFetch<{ challenge: string }>(
+      return apiFetch<TwoFactorChallengeResponse>(
         "/user/2fa/email/setup",
         jsonRequest("POST", body),
       );
     },
     emailTwoFactorEnable(body: { challenge: string; code: string }) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         "/user/2fa/email/enable",
         jsonRequest("POST", body),
       );
     },
     emailTwoFactorDisable(body: { password: string }) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         "/user/2fa/email/disable",
         jsonRequest("POST", body),
       );
     },
     updateProfile(body: { display_name: string }) {
-      return apiFetch<{ user: User }>(
+      return apiFetch<PresentUserResponse>(
         "/user/profile",
         jsonRequest("PATCH", body),
       );
@@ -372,50 +384,50 @@ export const api = {
     uploadAvatar(file: File) {
       const formData = new FormData();
       formData.append("file", file);
-      return apiFetch<{ user: User }>("/user/avatar", {
+      return apiFetch<PresentUserResponse>("/user/avatar", {
         method: "PUT",
         body: formData,
       });
     },
     deleteAvatar() {
-      return apiFetch<{ user: User }>("/user/avatar", jsonRequest("DELETE"));
+      return apiFetch<PresentUserResponse>(
+        "/user/avatar",
+        jsonRequest("DELETE"),
+      );
     },
     dashboard(opts?: ApiRequestOptions) {
       return apiFetch<UserDashboardResponse>("/user/dashboard", opts);
     },
     listSSHKeys(opts?: ApiRequestOptions) {
-      return apiFetch<{ keys: SSHKey[] }>("/user/ssh-keys", opts);
+      return apiFetch<SSHKeysResponse>("/user/ssh-keys", opts);
     },
     addSSHKey(body: { title: string; public_key: string }) {
-      return apiFetch<{ key: SSHKey }>(
+      return apiFetch<SSHKeyResponse>(
         "/user/ssh-keys",
         jsonRequest("POST", body),
       );
     },
     deleteSSHKey(id: number) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         `/user/ssh-keys/${id}`,
         jsonRequest("DELETE"),
       );
     },
     listTokens(opts?: ApiRequestOptions) {
-      return apiFetch<{ tokens: PersonalAccessToken[] }>("/user/tokens", opts);
+      return apiFetch<TokensResponse>("/user/tokens", opts);
     },
     createToken(body: {
       name: string;
       scopes: string[];
       expires_in_days?: number;
     }) {
-      return apiFetch<{ token: PersonalAccessToken; plaintext_token: string }>(
+      return apiFetch<TokenCreatedResponse>(
         "/user/tokens",
         jsonRequest("POST", body),
       );
     },
     deleteToken(id: number) {
-      return apiFetch<{ ok: boolean }>(
-        `/user/tokens/${id}`,
-        jsonRequest("DELETE"),
-      );
+      return apiFetch<OKResponse>(`/user/tokens/${id}`, jsonRequest("DELETE"));
     },
     getProfile(username: string, opts?: ApiRequestOptions) {
       return apiFetch<UserProfileResponse>(
@@ -424,10 +436,7 @@ export const api = {
       );
     },
     searchUsers(q: string, opts?: ApiRequestOptions) {
-      return apiFetch<{ users: User[] }>(
-        `/users/search${buildQuery({ q })}`,
-        opts,
-      );
+      return apiFetch<UsersResponse>(`/users/search${buildQuery({ q })}`, opts);
     },
   },
 
@@ -439,10 +448,10 @@ export const api = {
       is_private?: boolean;
       init_readme?: boolean;
     }) {
-      return apiFetch<{ repo: Repo }>("/repos", jsonRequest("POST", body));
+      return apiFetch<RepoResponse>("/repos", jsonRequest("POST", body));
     },
     get(owner: string, repo: string, opts?: ApiRequestOptions) {
-      return apiFetch<{ repo: Repo }>(
+      return apiFetch<RepoResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}`,
         opts,
       );
@@ -462,19 +471,19 @@ export const api = {
         record_approval_bypass?: boolean;
       },
     ) {
-      return apiFetch<{ repo: Repo }>(
+      return apiFetch<RepoResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}`,
         jsonRequest("PATCH", body),
       );
     },
     delete(owner: string, repo: string) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}`,
         jsonRequest("DELETE"),
       );
     },
     listCollaborators(owner: string, repo: string, opts?: ApiRequestOptions) {
-      return apiFetch<{ collaborators: Collaborator[] }>(
+      return apiFetch<CollaboratorsResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/collaborators`,
         opts,
       );
@@ -484,13 +493,13 @@ export const api = {
       repo: string,
       body: { username: string; permission: CollaboratorPermission },
     ) {
-      return apiFetch<{ collaborator: Collaborator }>(
+      return apiFetch<CollaboratorResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/collaborators`,
         jsonRequest("POST", body),
       );
     },
     removeCollaborator(owner: string, repo: string, username: string) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/collaborators/${encodeSeg(username)}`,
         jsonRequest("DELETE"),
       );
@@ -520,19 +529,19 @@ export const api = {
       );
     },
     listStars(owner: string, repo: string, opts?: ApiRequestOptions) {
-      return apiFetch<{ users: User[] }>(
+      return apiFetch<UsersResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/stars`,
         opts,
       );
     },
     fork(owner: string, repo: string, body?: { name?: string }) {
-      return apiFetch<{ repo: Repo }>(
+      return apiFetch<RepoResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/fork`,
         jsonRequest("POST", body ?? {}),
       );
     },
     listForks(owner: string, repo: string, opts?: ApiRequestOptions) {
-      return apiFetch<{ forks: Repo[] }>(
+      return apiFetch<ForksResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/forks`,
         opts,
       );
@@ -627,13 +636,13 @@ export const api = {
       );
     },
     branches(owner: string, repo: string, opts?: ApiRequestOptions) {
-      return apiFetch<{ branches: BranchInfo[] }>(
+      return apiFetch<BranchesResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branches`,
         opts,
       );
     },
     tags(owner: string, repo: string, opts?: ApiRequestOptions) {
-      return apiFetch<{ tags: TagInfo[] }>(
+      return apiFetch<TagsResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/tags`,
         opts,
       );
@@ -657,7 +666,7 @@ export const api = {
 
   labels: {
     list(owner: string, repo: string, opts?: ApiRequestOptions) {
-      return apiFetch<{ labels: Label[] }>(
+      return apiFetch<LabelsResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/labels`,
         opts,
       );
@@ -667,7 +676,7 @@ export const api = {
       repo: string,
       body: { name: string; color: string; description?: string },
     ) {
-      return apiFetch<{ label: Label }>(
+      return apiFetch<LabelResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/labels`,
         jsonRequest("POST", body),
       );
@@ -678,13 +687,13 @@ export const api = {
       id: number,
       body: { name?: string; color?: string; description?: string },
     ) {
-      return apiFetch<{ label: Label }>(
+      return apiFetch<LabelResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/labels/${id}`,
         jsonRequest("PATCH", body),
       );
     },
     delete(owner: string, repo: string, id: number) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/labels/${id}`,
         jsonRequest("DELETE"),
       );
@@ -716,7 +725,7 @@ export const api = {
         assignee_ids?: number[];
       },
     ) {
-      return apiFetch<{ issue: Issue }>(
+      return apiFetch<IssueCreatedResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/issues`,
         jsonRequest("POST", body),
       );
@@ -733,7 +742,7 @@ export const api = {
       number: number,
       body: { title?: string; body?: string; state?: IssueState },
     ) {
-      return apiFetch<{ issue: Issue; mentioned_users: string[] }>(
+      return apiFetch<IssueUpdatedResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/issues/${number}`,
         jsonRequest("PATCH", body),
       );
@@ -744,7 +753,7 @@ export const api = {
       number: number,
       body: { body: string },
     ) {
-      return apiFetch<{ comment: IssueComment; mentioned_users: string[] }>(
+      return apiFetch<IssueCommentResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/issues/${number}/comments`,
         jsonRequest("POST", body),
       );
@@ -756,7 +765,7 @@ export const api = {
       commentId: number,
       body: { body: string },
     ) {
-      return apiFetch<{ comment: IssueComment; mentioned_users: string[] }>(
+      return apiFetch<IssueCommentResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/issues/${number}/comments/${commentId}`,
         jsonRequest("PATCH", body),
       );
@@ -767,7 +776,7 @@ export const api = {
       number: number,
       commentId: number,
     ) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/issues/${number}/comments/${commentId}`,
         jsonRequest("DELETE"),
       );
@@ -778,7 +787,7 @@ export const api = {
       number: number,
       label_ids: number[],
     ) {
-      return apiFetch<{ labels: Label[] }>(
+      return apiFetch<LabelsResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/issues/${number}/labels`,
         jsonRequest("PUT", { label_ids }),
       );
@@ -789,7 +798,7 @@ export const api = {
       number: number,
       user_ids: number[],
     ) {
-      return apiFetch<{ assignees: User[] }>(
+      return apiFetch<AssigneesResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/issues/${number}/assignees`,
         jsonRequest("PUT", { user_ids }),
       );
@@ -824,7 +833,7 @@ export const api = {
         assignee_ids?: number[];
       },
     ) {
-      return apiFetch<{ pull: PullRequest }>(
+      return apiFetch<PullResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls`,
         jsonRequest("POST", body),
       );
@@ -856,7 +865,7 @@ export const api = {
         state?: Exclude<PullRequestState, "merged">;
       },
     ) {
-      return apiFetch<{ pull: PullRequest; mentioned_users: string[] }>(
+      return apiFetch<PullUpdatedResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}`,
         jsonRequest("PATCH", body),
       );
@@ -867,7 +876,7 @@ export const api = {
       number: number,
       body: { body: string },
     ) {
-      return apiFetch<{ comment: PRComment; mentioned_users: string[] }>(
+      return apiFetch<PRCommentResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/comments`,
         jsonRequest("POST", body),
       );
@@ -879,7 +888,7 @@ export const api = {
       commentId: number,
       body: { body: string },
     ) {
-      return apiFetch<{ comment: PRComment; mentioned_users: string[] }>(
+      return apiFetch<PRCommentResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/comments/${commentId}`,
         jsonRequest("PATCH", body),
       );
@@ -890,7 +899,7 @@ export const api = {
       number: number,
       commentId: number,
     ) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/comments/${commentId}`,
         jsonRequest("DELETE"),
       );
@@ -911,11 +920,7 @@ export const api = {
         }>;
       },
     ) {
-      return apiFetch<{
-        review: PRReview;
-        inline_comments: PRInlineComment[];
-        mentioned_users: string[];
-      }>(
+      return apiFetch<PRReviewResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/reviews`,
         jsonRequest("POST", body),
       );
@@ -934,7 +939,7 @@ export const api = {
         reply_to_id?: number;
       },
     ) {
-      return apiFetch<{ inline_comment: PRInlineComment }>(
+      return apiFetch<InlineCommentResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/inline-comments`,
         jsonRequest("POST", body),
       );
@@ -946,7 +951,7 @@ export const api = {
       commentId: number,
       body: { body?: string; resolved?: boolean },
     ) {
-      return apiFetch<{ inline_comment: PRInlineComment }>(
+      return apiFetch<InlineCommentResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/inline-comments/${commentId}`,
         jsonRequest("PATCH", body),
       );
@@ -957,7 +962,7 @@ export const api = {
       number: number,
       commentId: number,
     ) {
-      return apiFetch<{ ok: boolean }>(
+      return apiFetch<OKResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/inline-comments/${commentId}`,
         jsonRequest("DELETE"),
       );
@@ -974,7 +979,7 @@ export const api = {
         bypass_approvals?: boolean;
       },
     ) {
-      return apiFetch<{ pull: PullRequest }>(
+      return apiFetch<PullResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/merge`,
         jsonRequest("POST", body),
       );
@@ -985,7 +990,7 @@ export const api = {
       number: number,
       label_ids: number[],
     ) {
-      return apiFetch<{ labels: Label[] }>(
+      return apiFetch<LabelsResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/labels`,
         jsonRequest("PUT", { label_ids }),
       );
@@ -996,7 +1001,7 @@ export const api = {
       number: number,
       user_ids: number[],
     ) {
-      return apiFetch<{ assignees: User[] }>(
+      return apiFetch<AssigneesResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/assignees`,
         jsonRequest("PUT", { user_ids }),
       );
@@ -1007,7 +1012,7 @@ export const api = {
       number: number,
       user_ids: number[],
     ) {
-      return apiFetch<{ reviewers: PRReviewer[] }>(
+      return apiFetch<ReviewersResponse>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/reviewers`,
         jsonRequest("PUT", { user_ids }),
       );
@@ -1018,7 +1023,7 @@ export const api = {
     upload(owner: string, repo: string, file: File) {
       const formData = new FormData();
       formData.append("file", file);
-      return apiFetch<Attachment>(
+      return apiFetch<UploadedAttachment>(
         `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/attachments`,
         {
           method: "POST",

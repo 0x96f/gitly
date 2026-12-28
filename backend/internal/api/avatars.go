@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 
+	"gitly/internal/api/types"
 	"gitly/internal/storage"
 )
 
@@ -162,7 +163,7 @@ func (s *Server) writeAvatarUser(w http.ResponseWriter, r *http.Request, userID 
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
+	writeJSON(w, http.StatusOK, types.UserResponse{User: updated})
 }
 
 func (s *Server) handleGetAvatar(w http.ResponseWriter, r *http.Request) {

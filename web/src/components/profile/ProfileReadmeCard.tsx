@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, useState } from "react";
 import { Pencil } from "lucide-react";
 import { MarkdownView, MentionsProvider } from "~/components/markdown";
 import { Button } from "~/components/ui";
-import type { ProfileReadmeResponse } from "~/lib/types";
+import type { ProfileReadmeResponse } from "~/lib/types/api";
 
 // The editor pulls in Lexical, so it loads only after the owner clicks Edit.
 const ProfileReadmeEditor = lazy(() => import("./ProfileReadmeEditor"));
