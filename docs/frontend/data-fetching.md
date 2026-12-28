@@ -34,6 +34,7 @@ Server functions use `createServerFn({ method: 'GET' })` with `.validator(...)` 
 | `lib/auth-server.ts` | `getCurrentUserFn`, `getDashboardFn`, `getAdminUsersFn`, `getSettingsDataFn`, `getUserProfileFn` |
 | `lib/repo-server.ts` | `getRepoFn`, `getRepoOverviewFn`, `getRepoTreeFn`, `getRepoBlobFn`, `getRepoCommitsFn`, `getRepoCommitDetailFn`, `getRepoBranchesFn`, `getRepoTagsFn`, `getRepoStarsFn`, `getRepoForksFn`, `getRepoSettingsDataFn` |
 | `lib/theme-server.ts` | `getThemeModeFn` |
+| `lib/instance-server.ts` | `getInstanceFn` (instance name and tagline from the web server's `GITLY_INSTANCE_NAME` and `GITLY_INSTANCE_DESCRIPTION` env vars, not the backend API. Values are trimmed and checked like the backend does. Empty or invalid values fall back to the defaults, and an invalid one logs a warning once) |
 | `components/issues-prs/server.ts` | `loadIssuesListFn`, `loadNewIssueDataFn`, `loadIssueDetailFn`, `loadPullsListFn`, `loadNewPullDataFn`, `loadPullDetailFn` |
 
 Patterns to copy:

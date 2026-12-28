@@ -1,4 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { pageTitle } from "~/lib/instance";
 import {
   CheckCircle2,
   CircleDot,
@@ -54,8 +55,10 @@ export const Route = createFileRoute("/$owner/$repo/issues/")({
       },
     });
   },
-  head: ({ params }) => ({
-    meta: [{ title: `Issues · ${params.owner}/${params.repo} — Gitly` }],
+  head: ({ params, matches }) => ({
+    meta: [
+      { title: pageTitle(matches, `Issues · ${params.owner}/${params.repo}`) },
+    ],
   }),
   component: IssuesListPage,
 });

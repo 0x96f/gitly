@@ -269,7 +269,7 @@ func TestMailerQueue(t *testing.T) {
 }
 
 func TestThreadEmailEscapesUserContent(t *testing.T) {
-	msg := ThreadEmail(Recipient{Email: "a@example.com"}, ThreadEvent{
+	msg := DefaultBrand.ThreadEmail(Recipient{Email: "a@example.com"}, ThreadEvent{
 		Kind:      IssueCommented,
 		BaseURL:   "https://git.example.com",
 		RepoOwner: "alice",
@@ -299,14 +299,14 @@ func TestThreadEmailEscapesUserContent(t *testing.T) {
 }
 
 func TestThreadEmailLinksAndTruncation(t *testing.T) {
-	msg := ThreadEmail(Recipient{Email: "a@example.com"}, ThreadEvent{
+	msg := DefaultBrand.ThreadEmail(Recipient{Email: "a@example.com"}, ThreadEvent{
 		Kind: PRPushed, BaseURL: "http://localhost:3000", RepoOwner: "o", RepoName: "r",
 		Number: 3, Title: "T", Actor: "bob", HeadBranch: "feat", HeadSHA: "0123456789abcdef",
 	})
 	if !strings.Contains(msg.Text, "/o/r/pulls/3") || !strings.Contains(msg.Text, "bob pushed to feat") || !strings.Contains(msg.Text, "0123456") {
 		t.Fatalf("unexpected push text:\n%s", msg.Text)
 	}
-	long := ThreadEmail(Recipient{Email: "a@example.com"}, ThreadEvent{
+	long := DefaultBrand.ThreadEmail(Recipient{Email: "a@example.com"}, ThreadEvent{
 		Kind: IssueOpened, BaseURL: "http://x", RepoOwner: "o", RepoName: "r", Number: 1, Title: "T", Actor: "a",
 		Body: strings.Repeat("x", maxQuoteRunes+100),
 	})
@@ -316,21 +316,21 @@ func TestThreadEmailLinksAndTruncation(t *testing.T) {
 }
 
 func TestAuthEmails(t *testing.T) {
-	inv := InviteEmail(Recipient{Email: "n@example.com"}, "newbie", "http://x/setup/gli_abc", "http://x/forgot-password", 7*24*time.Hour)
+	inv := DefaultBrand.InviteEmail(Recipient{Email: "n@example.com"}, "newbie", "http://x/setup/gli_abc", "http://x/forgot-password", 7*24*time.Hour)
 	for _, want := range []string{"newbie", "http://x/setup/gli_abc", "http://x/forgot-password", "7 days"} {
 		if !strings.Contains(inv.Text, want) || !strings.Contains(inv.HTML, want) {
 			t.Fatalf("invite email lacks %q:\n%s", want, inv.Text)
 		}
 	}
-	reset := ResetEmail(Recipient{Email: "n@example.com"}, "newbie", "http://x/setup/glr_abc", time.Hour, false)
+	reset := DefaultBrand.ResetEmail(Recipient{Email: "n@example.com"}, "newbie", "http://x/setup/glr_abc", time.Hour, false)
 	if !strings.Contains(reset.Text, "http://x/setup/glr_abc") || !strings.Contains(reset.Text, "1 hour") || !strings.Contains(reset.Text, "Someone asked") {
 		t.Fatalf("reset email:\n%s", reset.Text)
 	}
-	adminReset := ResetEmail(Recipient{Email: "n@example.com"}, "newbie", "http://x/setup/glr_abc", 7*24*time.Hour, true)
+	adminReset := DefaultBrand.ResetEmail(Recipient{Email: "n@example.com"}, "newbie", "http://x/setup/glr_abc", 7*24*time.Hour, true)
 	if !strings.Contains(adminReset.Text, "An administrator reset") {
 		t.Fatalf("admin reset email:\n%s", adminReset.Text)
 	}
-	code := TwoFactorEmail(Recipient{Email: "n@example.com"}, "newbie", "123456", 10*time.Minute)
+	code := DefaultBrand.TwoFactorEmail(Recipient{Email: "n@example.com"}, "newbie", "123456", 10*time.Minute)
 	if !strings.Contains(code.Text, "123456") || !strings.Contains(code.Text, "10 minutes") {
 		t.Fatalf("2fa email:\n%s", code.Text)
 	}
@@ -388,7 +388,7 @@ func TestThreadEmailHostileInput(t *testing.T) {
 				case "BaseBranch":
 					ev.BaseBranch = p
 				}
-				assertEscaped(t, ThreadEmail(Recipient{Email: "a@example.com"}, ev), p)
+				assertEscaped(t, DefaultBrand.ThreadEmail(Recipient{Email: "a@example.com"}, ev), p)
 			})
 		}
 	}
@@ -398,9 +398,9 @@ func TestAuthEmailsHostileUsername(t *testing.T) {
 	r := Recipient{Email: "a@example.com"}
 	for _, p := range hostilePayloads {
 		t.Run(p, func(t *testing.T) {
-			assertEscaped(t, InviteEmail(r, p, "http://x/s", "http://x/f", time.Hour), p)
-			assertEscaped(t, ResetEmail(r, p, "http://x/r", time.Hour, false), p)
-			assertEscaped(t, TwoFactorEmail(r, p, "123456", time.Hour), p)
+			assertEscaped(t, DefaultBrand.InviteEmail(r, p, "http://x/s", "http://x/f", time.Hour), p)
+			assertEscaped(t, DefaultBrand.ResetEmail(r, p, "http://x/r", time.Hour, false), p)
+			assertEscaped(t, DefaultBrand.TwoFactorEmail(r, p, "123456", time.Hour), p)
 		})
 	}
 }
@@ -441,7 +441,7 @@ func TestThreadEmailEveryEventLine(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			ev := base
 			ev.Kind, ev.ReviewState, ev.Mentioned = c.kind, c.reviewState, c.mentioned
-			msg := ThreadEmail(Recipient{Email: "a@example.com"}, ev)
+			msg := DefaultBrand.ThreadEmail(Recipient{Email: "a@example.com"}, ev)
 			for part, s := range map[string]string{"HTML": msg.HTML, "Text": msg.Text} {
 				if !strings.Contains(s, c.line) {
 					t.Errorf("%s lacks line %q:\n%s", part, c.line, s)
@@ -687,7 +687,7 @@ func TestAssignedEmails(t *testing.T) {
 		{IssueAssigned, "bob assigned you to issue #5.", "/o/r/issues/5"},
 		{PRAssigned, "bob assigned you to pull request #5.", "/o/r/pulls/5"},
 	} {
-		msg := ThreadEmail(Recipient{Email: "a@example.com"}, ThreadEvent{
+		msg := DefaultBrand.ThreadEmail(Recipient{Email: "a@example.com"}, ThreadEvent{
 			Kind: tc.kind, BaseURL: "https://x.test", RepoOwner: "o", RepoName: "r",
 			Number: 5, Title: "T", Actor: "bob", Body: "should not be quoted",
 		})
@@ -713,7 +713,7 @@ func TestCollaboratorEmail(t *testing.T) {
 	if got, want := ev.URL(), "https://x.test/own%20er/re%2Fpo"; got != want {
 		t.Fatalf("URL = %q, want %q", got, want)
 	}
-	msg := CollaboratorEmail(Recipient{Email: "a@example.com"}, ev)
+	msg := DefaultBrand.CollaboratorEmail(Recipient{Email: "a@example.com"}, ev)
 	if want := "[own er/re/po] bob added you as a collaborator"; msg.Subject != want {
 		t.Fatalf("subject = %q, want %q", msg.Subject, want)
 	}
@@ -734,7 +734,7 @@ func TestCollaboratorEmail(t *testing.T) {
 	}
 
 	ev.Permission = "read"
-	msg = CollaboratorEmail(Recipient{Email: "a@example.com"}, ev)
+	msg = DefaultBrand.CollaboratorEmail(Recipient{Email: "a@example.com"}, ev)
 	for name, part := range map[string]string{"html": msg.HTML, "text": msg.Text} {
 		if !strings.Contains(part, "You can now read the repository and take part in its issues and pull requests.") {
 			t.Errorf("%s: missing read wording", name)
@@ -756,9 +756,9 @@ func TestAssignedAndCollaboratorEscapeHTML(t *testing.T) {
 	const xss = `<script>alert(1)</script>"><img src=x>`
 	to := Recipient{Email: "a@example.com"}
 	msgs := map[string]Message{
-		"issue_assigned": ThreadEmail(to, ThreadEvent{Kind: IssueAssigned, BaseURL: "https://x.test", RepoOwner: xss, RepoName: xss, Number: 1, Title: xss, Actor: xss}),
-		"pr_assigned":    ThreadEmail(to, ThreadEvent{Kind: PRAssigned, BaseURL: "https://x.test", RepoOwner: xss, RepoName: xss, Number: 1, Title: xss, Actor: xss}),
-		"collaborator":   CollaboratorEmail(to, CollaboratorEvent{BaseURL: "https://x.test", RepoOwner: xss, RepoName: xss, Actor: xss, Permission: xss}),
+		"issue_assigned": DefaultBrand.ThreadEmail(to, ThreadEvent{Kind: IssueAssigned, BaseURL: "https://x.test", RepoOwner: xss, RepoName: xss, Number: 1, Title: xss, Actor: xss}),
+		"pr_assigned":    DefaultBrand.ThreadEmail(to, ThreadEvent{Kind: PRAssigned, BaseURL: "https://x.test", RepoOwner: xss, RepoName: xss, Number: 1, Title: xss, Actor: xss}),
+		"collaborator":   DefaultBrand.CollaboratorEmail(to, CollaboratorEvent{BaseURL: "https://x.test", RepoOwner: xss, RepoName: xss, Actor: xss, Permission: xss}),
 	}
 	for name, msg := range msgs {
 		for _, bad := range []string{"<script>", "<img", `"><img`} {
@@ -769,5 +769,44 @@ func TestAssignedAndCollaboratorEscapeHTML(t *testing.T) {
 		if !strings.Contains(msg.HTML, "&lt;script&gt;") {
 			t.Errorf("%s: HTML does not show escaped script", name)
 		}
+	}
+}
+
+// TestCustomBrandReplacesGitly checks that the instance name and tagline
+// reach every part of every email, and that "Gitly" appears nowhere.
+func TestCustomBrandReplacesGitly(t *testing.T) {
+	b := Brand{Name: "The Forge", Description: "Our team code"}
+	to := Recipient{Email: "a@example.com"}
+	ev := ThreadEvent{Kind: IssueOpened, BaseURL: "https://x.test", RepoOwner: "o", RepoName: "r", Number: 1, Title: "T", Actor: "bob"}
+	cases := map[string]struct {
+		msg     Message
+		subject string
+	}{
+		"invite":       {b.InviteEmail(to, "u", "http://x/s", "http://x/f", time.Hour), "Your The Forge account is ready"},
+		"reset":        {b.ResetEmail(to, "u", "http://x/r", time.Hour, false), "Reset your The Forge password"},
+		"two_factor":   {b.TwoFactorEmail(to, "u", "123456", time.Minute*10), "Your The Forge sign-in code"},
+		"thread":       {b.ThreadEmail(to, ev), ""},
+		"collaborator": {b.CollaboratorEmail(to, CollaboratorEvent{BaseURL: "https://x.test", RepoOwner: "o", RepoName: "r", Actor: "bob", Permission: "read"}), ""},
+	}
+	for name, c := range cases {
+		if c.subject != "" && c.msg.Subject != c.subject {
+			t.Errorf("%s: subject = %q, want %q", name, c.msg.Subject, c.subject)
+		}
+		for part, s := range map[string]string{"subject": c.msg.Subject, "html": c.msg.HTML, "text": c.msg.Text} {
+			if strings.Contains(strings.ToLower(s), "gitly") {
+				t.Errorf("%s %s mentions Gitly:\n%s", name, part, s)
+			}
+		}
+		for part, s := range map[string]string{"html": c.msg.HTML, "text": c.msg.Text} {
+			if !strings.Contains(s, "Sent by The Forge · Our team code") {
+				t.Errorf("%s %s lacks footer brand", name, part)
+			}
+		}
+		if !strings.Contains(c.msg.HTML, `aria-label="The Forge logo"`) {
+			t.Errorf("%s: logo label not branded", name)
+		}
+	}
+	if !strings.Contains(cases["invite"].msg.Text, "Welcome to The Forge") || !strings.Contains(cases["invite"].msg.Text, "created a The Forge account") {
+		t.Errorf("invite text not branded:\n%s", cases["invite"].msg.Text)
 	}
 }

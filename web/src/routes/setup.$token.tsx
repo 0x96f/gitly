@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { pageTitle } from "~/lib/instance";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { AlertCircle, Loader2, ShieldAlert } from "lucide-react";
 import { TwoFactorStep } from "~/components/auth";
@@ -13,9 +14,9 @@ import type { AuthSetupClaim, TwoFactorChallengeReply } from "~/lib/types";
 // not spend the link. The ticket from the claim lives only in component
 // state: closing or reloading the page loses it, and the link stays spent.
 export const Route = createFileRoute("/setup/$token")({
-  head: () => ({
+  head: ({ matches }) => ({
     meta: [
-      { title: "Set your password — Gitly" },
+      { title: pageTitle(matches, "Set your password") },
       { name: "referrer", content: "no-referrer" },
     ],
   }),

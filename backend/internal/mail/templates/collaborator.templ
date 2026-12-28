@@ -2,7 +2,7 @@ package templates
 
 // collaboratorHTML is the HTML part of the added-as-collaborator email.
 templ collaboratorHTML(d CollaboratorData) {
-	@layout() {
+	@layout(d.Common) {
 		@eyebrow() {
 			{ d.Repo }
 		}

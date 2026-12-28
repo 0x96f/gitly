@@ -5,6 +5,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from "react";
+import { pageTitle } from "~/lib/instance";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import {
   AlertCircle,
@@ -62,8 +63,8 @@ export const Route = createFileRoute("/settings")({
   loader: async () => {
     return getSettingsDataFn();
   },
-  head: () => ({
-    meta: [{ title: "Settings — Gitly" }],
+  head: ({ matches }) => ({
+    meta: [{ title: pageTitle(matches, "Settings") }],
   }),
   component: SettingsPage,
 });

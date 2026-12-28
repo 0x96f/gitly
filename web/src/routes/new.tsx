@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { pageTitle } from "~/lib/instance";
 import {
   createFileRoute,
   Link,
@@ -16,8 +17,8 @@ export const Route = createFileRoute("/new")({
       throw redirect({ to: "/login", search: { return_url: "/new" } });
     }
   },
-  head: () => ({
-    meta: [{ title: "New repository — Gitly" }],
+  head: ({ matches }) => ({
+    meta: [{ title: pageTitle(matches, "New repository") }],
   }),
   component: NewRepositoryPage,
 });

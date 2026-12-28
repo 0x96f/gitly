@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { pageTitle, useInstance } from "~/lib/instance";
 import {
   createFileRoute,
   Link,
@@ -50,8 +51,8 @@ export const Route = createFileRoute("/admin/users")({
   loader: async () => {
     return getAdminUsersFn();
   },
-  head: () => ({
-    meta: [{ title: "User management — Admin — Gitly" }],
+  head: ({ matches }) => ({
+    meta: [{ title: pageTitle(matches, "User management — Admin") }],
   }),
   component: AdminUsersPage,
 });
@@ -74,6 +75,7 @@ function buildAbsoluteSetupUrl(setupUrl?: string): string | null {
 }
 
 function AdminUsersPage() {
+  const instance = useInstance();
   const { currentUser } = Route.useRouteContext();
   const initialData = Route.useLoaderData();
   const router = useRouter();
@@ -560,7 +562,7 @@ function AdminUsersPage() {
         open={addModalOpen}
         onClose={() => !addSubmitting && setAddModalOpen(false)}
         title="Add user"
-        description="Create a Gitly account. The user chooses their own password from an invite email."
+        description={`Create a ${instance.name} account. The user chooses their own password from an invite email.`}
         size="md"
       >
         <form
@@ -655,8 +657,8 @@ function AdminUsersPage() {
           </div>
 
           <p className="text-[11px] text-foreground-muted">
-            Gitly emails the user their username and a one-time link to choose a
-            password.
+            {instance.name} emails the user their username and a one-time link
+            to choose a password.
           </p>
 
           <div className="flex items-center justify-end gap-2 pt-2">

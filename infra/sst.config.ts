@@ -36,6 +36,13 @@ export default $config({
       return val && val.length > 0 ? val : fallback;
     };
 
+    const assertMaxChars = (name: string, val: string, max: number): string => {
+      if ([...val].length > max) {
+        throw new Error(`${name} must be at most ${max} characters`);
+      }
+      return val;
+    };
+
     const assertNoControlChars = (name: string, val: string): string => {
       if (/[\r\n\0]/.test(val)) {
         throw new Error(`${name} must not contain newline or NUL characters`);
@@ -199,7 +206,25 @@ export default $config({
     );
     const mailFromName = assertNoControlChars(
       "GITLY_MAIL_FROM_NAME",
-      optionalEnv("GITLY_MAIL_FROM_NAME", "Gitly"),
+      optionalEnv("GITLY_MAIL_FROM_NAME"),
+    );
+    // Instance branding. Empty means the default. Both the backend and the web
+    // server read these, so the deploy script passes them to both.
+    const instanceName = assertMaxChars(
+      "GITLY_INSTANCE_NAME",
+      assertNoControlChars(
+        "GITLY_INSTANCE_NAME",
+        optionalEnv("GITLY_INSTANCE_NAME"),
+      ),
+      64,
+    );
+    const instanceDescription = assertMaxChars(
+      "GITLY_INSTANCE_DESCRIPTION",
+      assertNoControlChars(
+        "GITLY_INSTANCE_DESCRIPTION",
+        optionalEnv("GITLY_INSTANCE_DESCRIPTION"),
+      ),
+      200,
     );
 
     // With a provider selected, its required settings must all be set. With
@@ -610,6 +635,8 @@ runcmd:
           .digest("hex"),
         mailFrom,
         mailFromName,
+        instanceName,
+        instanceDescription,
         forceDeploy:
           process.env.FORCE_DEPLOY === "1" ? String(Date.now()) : "",
       }),
@@ -653,6 +680,8 @@ runcmd:
           GITLY_RESEND_API_KEY: $util.secret(resendApiKey),
           GITLY_MAIL_FROM: mailFrom,
           GITLY_MAIL_FROM_NAME: mailFromName,
+          GITLY_INSTANCE_NAME: instanceName,
+          GITLY_INSTANCE_DESCRIPTION: instanceDescription,
           BACKUP_RETENTION_DAYS: String(backupRetentionDays),
           BACKUP_CALENDAR: backupCalendar,
         },

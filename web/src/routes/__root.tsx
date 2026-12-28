@@ -11,9 +11,11 @@ import {
 import { PageContainer, Topbar } from "~/components/shell";
 import { buttonVariants } from "~/components/ui";
 import { getCurrentUserFn } from "~/lib/auth-server";
+import { DEFAULT_INSTANCE, InstanceContext } from "~/lib/instance";
+import { getInstanceFn } from "~/lib/instance-server";
 import { getThemeMode, THEME_INIT_SCRIPT, ThemeProvider } from "~/lib/theme";
 import { getThemeModeFn } from "~/lib/theme-server";
-import type { User } from "~/lib/types";
+import type { InstanceInfo, User } from "~/lib/types";
 import "~/styles/app.css";
 
 export interface RootAuthContextValue {
@@ -34,6 +36,10 @@ export function useCurrentUser(): User | null {
   return useContext(RootAuthContext).currentUser;
 }
 
+// The instance name only changes when the backend restarts, so the browser
+// fetches it once and reuses it for every later navigation.
+let cachedInstance: InstanceInfo | null = null;
+
 export const Route = createRootRoute({
   beforeLoad: async () => {
     const currentUser = await getCurrentUserFn();
@@ -41,16 +47,21 @@ export const Route = createRootRoute({
   },
   loader: async () => {
     const themeMode =
-      typeof document !== "undefined"
-        ? getThemeMode()
-        : await getThemeModeFn();
-    return { themeMode };
+      typeof document !== "undefined" ? getThemeMode() : await getThemeModeFn();
+    if (typeof document === "undefined") {
+      return { themeMode, instance: await getInstanceFn() };
+    }
+    // On first hydration the server value is already in the router state, so
+    // the browser only calls the server function after client navigation
+    // when nothing is cached yet.
+    cachedInstance ??= await getInstanceFn().catch(() => DEFAULT_INSTANCE);
+    return { themeMode, instance: cachedInstance };
   },
-  head: () => ({
+  head: ({ loaderData }) => ({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Gitly" },
+      { title: loaderData?.instance.name ?? DEFAULT_INSTANCE.name },
     ],
     links: [
       { rel: "icon", type: "image/svg+xml", href: "/logo.svg" },
@@ -80,7 +91,7 @@ function isAuthStandalonePath(pathname: string): boolean {
 
 function RootComponent() {
   const { currentUser } = Route.useRouteContext();
-  const { themeMode } = Route.useLoaderData();
+  const { themeMode, instance } = Route.useLoaderData();
   const router = useRouter();
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
@@ -99,18 +110,22 @@ function RootComponent() {
   return (
     <RootDocument>
       <ThemeProvider initialMode={themeMode}>
-        <RootAuthContext.Provider value={{ currentUser, refreshUser }}>
-          {!hideTopbar ? (
-            <Topbar
-              user={currentUser}
-              currentPath={pathname}
-              onLogout={handleLogout}
-            />
-          ) : null}
-          <main className={hideTopbar ? "isolate grow" : "isolate grow pb-12"}>
-            <Outlet />
-          </main>
-        </RootAuthContext.Provider>
+        <InstanceContext.Provider value={instance}>
+          <RootAuthContext.Provider value={{ currentUser, refreshUser }}>
+            {!hideTopbar ? (
+              <Topbar
+                user={currentUser}
+                currentPath={pathname}
+                onLogout={handleLogout}
+              />
+            ) : null}
+            <main
+              className={hideTopbar ? "isolate grow" : "isolate grow pb-12"}
+            >
+              <Outlet />
+            </main>
+          </RootAuthContext.Provider>
+        </InstanceContext.Provider>
       </ThemeProvider>
     </RootDocument>
   );

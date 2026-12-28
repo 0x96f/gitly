@@ -863,7 +863,7 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		strategy,
 		title,
 		req.CommitMessage,
-		userDisplayOrUsername(user),
+		s.userDisplayOrUsername(user),
 		user.Email,
 		pr.HeadRepoID,
 		pr.HeadBranch,

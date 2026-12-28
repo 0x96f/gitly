@@ -19,6 +19,7 @@ type notifier struct {
 	store   *store.Store
 	mailer  *mail.Mailer
 	baseURL string
+	brand   mail.Brand
 }
 
 // deliverable reports whether Gitly should email addr. The bootstrap admin gets
@@ -228,7 +229,7 @@ func (n *notifier) collaboratorAdded(repo *store.Repo, actor, target *store.User
 	if !n.enabled() || target.ID == actor.ID || !target.IsActive || !deliverable(target.Email) {
 		return
 	}
-	n.mailer.Enqueue(mail.CollaboratorEmail(mail.Recipient{Email: target.Email, Name: target.DisplayName}, mail.CollaboratorEvent{
+	n.mailer.Enqueue(n.brand.CollaboratorEmail(mail.Recipient{Email: target.Email, Name: target.DisplayName}, mail.CollaboratorEvent{
 		BaseURL:    n.baseURL,
 		RepoOwner:  repo.Owner.Username,
 		RepoName:   repo.Name,
@@ -242,7 +243,7 @@ func (n *notifier) send(recipients []store.User, ev mail.ThreadEvent) {
 		if !deliverable(u.Email) {
 			continue
 		}
-		n.mailer.Enqueue(mail.ThreadEmail(mail.Recipient{Email: u.Email, Name: u.DisplayName}, ev))
+		n.mailer.Enqueue(n.brand.ThreadEmail(mail.Recipient{Email: u.Email, Name: u.DisplayName}, ev))
 	}
 }
 
@@ -251,9 +252,9 @@ func (s *Server) authLinkEmail(user *store.User, kind, token string, validFor ti
 	to := mail.Recipient{Email: user.Email, Name: user.DisplayName}
 	link := s.buildSetupURL(token)
 	if kind == store.AuthTokenReset {
-		return mail.ResetEmail(to, user.Username, link, validFor, byAdmin)
+		return s.brand().ResetEmail(to, user.Username, link, validFor, byAdmin)
 	}
-	return mail.InviteEmail(to, user.Username, link, s.buildForgotPasswordURL(), validFor)
+	return s.brand().InviteEmail(to, user.Username, link, s.buildForgotPasswordURL(), validFor)
 }
 
 // issueAuthLink creates a one-time link token of kind for user and emails it.
@@ -295,7 +296,7 @@ func (s *Server) SendTwoFactorCode(ctx context.Context, user *store.User, code s
 	if !deliverable(user.Email) {
 		return mail.ErrInvalidAddress
 	}
-	return s.mailer.SendNow(ctx, mail.TwoFactorEmail(mail.Recipient{Email: user.Email, Name: user.DisplayName}, user.Username, code, validFor))
+	return s.mailer.SendNow(ctx, s.brand().TwoFactorEmail(mail.Recipient{Email: user.Email, Name: user.DisplayName}, user.Username, code, validFor))
 }
 
 // mentionedUsers returns the usernames of active users mentioned in bodies,

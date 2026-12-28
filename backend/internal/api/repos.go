@@ -45,7 +45,7 @@ func (s *Server) handleCreateRepo(w http.ResponseWriter, r *http.Request) {
 			repo.DefaultBranch,
 			repo.Name,
 			repo.Description,
-			userDisplayOrUsername(user),
+			s.userDisplayOrUsername(user),
 			user.Email,
 		)
 	} else {

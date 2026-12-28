@@ -38,7 +38,10 @@ services:
       GITLY_CF_API_TOKEN: ${GITLY_CF_API_TOKEN:-}
       GITLY_RESEND_API_KEY: ${GITLY_RESEND_API_KEY:-}
       GITLY_MAIL_FROM: ${GITLY_MAIL_FROM:-}
-      GITLY_MAIL_FROM_NAME: ${GITLY_MAIL_FROM_NAME:-Gitly}
+      GITLY_MAIL_FROM_NAME: ${GITLY_MAIL_FROM_NAME:-}
+      # Instance branding. Empty means the default. The web service needs the same values.
+      GITLY_INSTANCE_NAME: ${GITLY_INSTANCE_NAME:-}
+      GITLY_INSTANCE_DESCRIPTION: ${GITLY_INSTANCE_DESCRIPTION:-}
       GITLY_SECRET_KEY: ${GITLY_SECRET_KEY:-}
       # Optional limits. Empty means the default (see README).
       GITLY_TRUSTED_PROXIES: ${GITLY_TRUSTED_PROXIES:-}
@@ -65,4 +68,6 @@ services:
       HOST: 0.0.0.0
       PORT: 3000
       GITLY_API_URL: http://backend:8080
+      GITLY_INSTANCE_NAME: ${GITLY_INSTANCE_NAME:-}
+      GITLY_INSTANCE_DESCRIPTION: ${GITLY_INSTANCE_DESCRIPTION:-}
     restart: unless-stopped

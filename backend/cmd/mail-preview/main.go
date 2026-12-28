@@ -76,7 +76,7 @@ func samples() []sample {
 		return e
 	}
 	thread := func(name string, e mail.ThreadEvent) sample {
-		return sample{Name: name, Msg: mail.ThreadEmail(alice, e)}
+		return sample{Name: name, Msg: mail.DefaultBrand.ThreadEmail(alice, e)}
 	}
 	mentioned := func(e *mail.ThreadEvent) { e.Mentioned = true }
 	review := func(state string) func(*mail.ThreadEvent) {
@@ -95,14 +95,14 @@ func samples() []sample {
 	}
 
 	return []sample{
-		{Name: "invite", Msg: mail.InviteEmail(alice, "alice",
+		{Name: "invite", Msg: mail.DefaultBrand.InviteEmail(alice, "alice",
 			baseURL+"/setup-password?token=sample-setup-token",
 			baseURL+"/forgot-password", 72*time.Hour)},
-		{Name: "reset_self", Msg: mail.ResetEmail(alice, "alice",
+		{Name: "reset_self", Msg: mail.DefaultBrand.ResetEmail(alice, "alice",
 			baseURL+"/reset-password?token=sample-reset-token", time.Hour, false)},
-		{Name: "reset_by_admin", Msg: mail.ResetEmail(alice, "alice",
+		{Name: "reset_by_admin", Msg: mail.DefaultBrand.ResetEmail(alice, "alice",
 			baseURL+"/reset-password?token=sample-reset-token", 24*time.Hour, true)},
-		{Name: "two_factor", Msg: mail.TwoFactorEmail(alice, "alice", "482913", 10*time.Minute)},
+		{Name: "two_factor", Msg: mail.DefaultBrand.TwoFactorEmail(alice, "alice", "482913", 10*time.Minute)},
 
 		thread("issue_opened", ev(mail.IssueOpened, nil)),
 		thread("issue_commented", ev(mail.IssueCommented, nil)),
@@ -126,8 +126,8 @@ func samples() []sample {
 		thread("issue_assigned", ev(mail.IssueAssigned, nil)),
 		thread("pr_assigned", ev(mail.PRAssigned, nil)),
 
-		{Name: "collaborator_write", Msg: mail.CollaboratorEmail(alice, collab("write"))},
-		{Name: "collaborator_read", Msg: mail.CollaboratorEmail(alice, collab("read"))},
+		{Name: "collaborator_write", Msg: mail.DefaultBrand.CollaboratorEmail(alice, collab("write"))},
+		{Name: "collaborator_read", Msg: mail.DefaultBrand.CollaboratorEmail(alice, collab("read"))},
 	}
 }
 

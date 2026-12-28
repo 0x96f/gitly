@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { pageTitle, useInstance } from "~/lib/instance";
 import {
   createFileRoute,
   Link,
@@ -46,13 +47,14 @@ export const Route = createFileRoute("/login")({
       throw redirect({ href: target });
     }
   },
-  head: () => ({
-    meta: [{ title: "Sign in — Gitly" }],
+  head: ({ matches }) => ({
+    meta: [{ title: pageTitle(matches, "Sign in") }],
   }),
   component: LoginPage,
 });
 
 function LoginPage() {
+  const instance = useInstance();
   const { return_url } = Route.useSearch();
   const router = useRouter();
 
@@ -117,15 +119,17 @@ function LoginPage() {
       <div className="w-full max-w-[26rem]">
         <div className="mb-6 flex flex-col items-center text-center">
           <div className="inline-flex size-11 items-center justify-center rounded-lg border border-border-default bg-background-default shadow-xs">
-            <GitlyLogo className="h-auto w-7" />
+            <GitlyLogo className="h-auto w-7" label={instance.name} />
           </div>
           <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-foreground-default">
-            {challenge ? "Two-factor authentication" : "Sign in to Gitly"}
+            {challenge
+              ? "Two-factor authentication"
+              : `Sign in to ${instance.name}`}
           </h1>
           <p className="mt-1 text-xs text-foreground-muted">
             {challenge
               ? "Confirm it is you to finish signing in"
-              : "Self-hosted git server and code collaboration"}
+              : instance.description}
           </p>
         </div>
 

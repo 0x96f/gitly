@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"gitly/internal/auth"
 )
@@ -54,6 +56,12 @@ type Config struct {
 	MailFrom            string
 	MailFromName        string
 
+	// InstanceName and InstanceDescription brand the instance. They come
+	// from GITLY_INSTANCE_NAME and GITLY_INSTANCE_DESCRIPTION. They appear
+	// in emails, so Validate rejects control characters and long values.
+	InstanceName        string
+	InstanceDescription string
+
 	// SecretKey encrypts stored secrets such as TOTP secrets. Authenticator
 	// app two-factor is off unless it is set (at least 32 characters).
 	SecretKey string
@@ -93,6 +101,11 @@ type Config struct {
 	// mailProviderErr is set when GITLY_MAIL_PROVIDER is not a known provider.
 	mailProviderErr error
 
+	// instanceErr is set when the instance name or description is invalid.
+	instanceErr error
+	// mailFromNameErr is set when GITLY_MAIL_FROM_NAME has a control character.
+	mailFromNameErr error
+
 	// attachmentQuotaErr is set when GITLY_ATTACHMENT_QUOTA does not parse.
 	// Validate returns it.
 	attachmentQuotaErr error
@@ -115,6 +128,32 @@ const (
 	MailProviderCloudflare = "cloudflare"
 	MailProviderResend     = "resend"
 )
+
+// Defaults and limits for the instance branding settings.
+const (
+	DefaultInstanceName        = "Gitly"
+	DefaultInstanceDescription = "Self-hosted git server and code collaboration"
+	MaxInstanceNameRunes       = 64
+	MaxInstanceDescRunes       = 200
+)
+
+// checkBrandText returns an error when v is not valid UTF-8, has a control
+// or format character (such as CR, LF, tab, U+2028, or a bidi override), or
+// is longer than max runes. maxRunes 0 means no length limit.
+func checkBrandText(key, v string, maxRunes int) error {
+	if !utf8.ValidString(v) {
+		return fmt.Errorf("%s: must be valid UTF-8", key)
+	}
+	for _, r := range v {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return fmt.Errorf("%s: must not contain control characters", key)
+		}
+	}
+	if maxRunes > 0 && utf8.RuneCountInString(v) > maxRunes {
+		return fmt.Errorf("%s: must be at most %d characters", key, maxRunes)
+	}
+	return nil
+}
 
 // DefaultAttachmentQuota is the per-user attachment quota used when
 // GITLY_ATTACHMENT_QUOTA is not set: 250 MiB.
@@ -249,6 +288,30 @@ func LoadFromEnv(getenv func(string) string) Config {
 	maxRepoSize, maxRepoSizeErr := parseSizeEnv(getenv, "GITLY_MAX_REPO_SIZE", DefaultMaxRepoSize)
 	repoQuota, repoQuotaErr := parseSizeEnv(getenv, "GITLY_REPO_QUOTA", DefaultRepoQuota)
 
+	// Raw values are read without get() so invalid ones can be reported. On
+	// an error the default stays, so a caller that skips Validate never
+	// puts a bad value into a header.
+	instanceName := strings.TrimSpace(getenv("GITLY_INSTANCE_NAME"))
+	instanceDesc := strings.TrimSpace(getenv("GITLY_INSTANCE_DESCRIPTION"))
+	var instanceErr error
+	if instanceName == "" {
+		instanceName = DefaultInstanceName
+	} else if err := checkBrandText("GITLY_INSTANCE_NAME", instanceName, MaxInstanceNameRunes); err != nil {
+		instanceErr = errors.Join(instanceErr, err)
+		instanceName = DefaultInstanceName
+	}
+	if instanceDesc == "" {
+		instanceDesc = DefaultInstanceDescription
+	} else if err := checkBrandText("GITLY_INSTANCE_DESCRIPTION", instanceDesc, MaxInstanceDescRunes); err != nil {
+		instanceErr = errors.Join(instanceErr, err)
+		instanceDesc = DefaultInstanceDescription
+	}
+	mailFromName := get("GITLY_MAIL_FROM_NAME", instanceName)
+	mailFromNameErr := checkBrandText("GITLY_MAIL_FROM_NAME", mailFromName, 0)
+	if mailFromNameErr != nil {
+		mailFromName = instanceName
+	}
+
 	return Config{
 		HTTPAddr:       get("GITLY_HTTP_ADDR", "127.0.0.1:8080"),
 		SSHAddr:        get("GITLY_SSH_ADDR", "127.0.0.1:2222"),
@@ -279,7 +342,11 @@ func LoadFromEnv(getenv func(string) string) Config {
 		CloudflareAPIToken:  strings.TrimSpace(getenv("GITLY_CF_API_TOKEN")),
 		MailFrom:            strings.TrimSpace(getenv("GITLY_MAIL_FROM")),
 		SecretKey:           strings.TrimSpace(getenv("GITLY_SECRET_KEY")),
-		MailFromName:        get("GITLY_MAIL_FROM_NAME", "Gitly"),
+		MailFromName:        mailFromName,
+		mailFromNameErr:     mailFromNameErr,
+		InstanceName:        instanceName,
+		InstanceDescription: instanceDesc,
+		instanceErr:         instanceErr,
 
 		TrustedProxies:    trustedProxies,
 		trustedProxiesErr: trustedProxiesErr,
@@ -316,7 +383,7 @@ func parseSizeEnv(getenv func(string) string, key string, fallback int64) (int64
 // Validate returns an error for settings that were set but could not be
 // parsed. The serve command refuses to start when it fails.
 func (c Config) Validate() error {
-	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr, c.maxRepoSizeErr, c.repoQuotaErr, c.mailProviderErr)
+	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr, c.maxRepoSizeErr, c.repoQuotaErr, c.mailProviderErr, c.instanceErr, c.mailFromNameErr)
 }
 
 // MailConfigured reports whether every setting the selected provider needs

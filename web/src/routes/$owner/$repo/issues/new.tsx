@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { pageTitle } from "~/lib/instance";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import { AlertCircle, ArrowLeft, CircleDot, Loader2 } from "lucide-react";
 import {
@@ -31,8 +32,12 @@ export const Route = createFileRoute("/$owner/$repo/issues/new")({
       },
     });
   },
-  head: ({ params }) => ({
-    meta: [{ title: `New issue · ${params.owner}/${params.repo} — Gitly` }],
+  head: ({ params, matches }) => ({
+    meta: [
+      {
+        title: pageTitle(matches, `New issue · ${params.owner}/${params.repo}`),
+      },
+    ],
   }),
   component: NewIssuePage,
 });

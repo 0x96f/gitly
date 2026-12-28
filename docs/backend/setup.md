@@ -137,6 +137,7 @@ The variable names, defaults, and meanings are in the [root README](../../README
   - `GITLY_ATTACHMENT_QUOTA` that is not a byte count or a number with `KiB`, `MiB`, or `GiB`. `0` is allowed and means no limit.
   - `GITLY_MAX_PUSH_SIZE` that is not a valid size, is `0`, or is above `1GiB`.
   - `GITLY_MAX_REPO_SIZE` and `GITLY_REPO_QUOTA` that are not a byte count or a number with `KiB`, `MiB`, or `GiB`. `0` is allowed and means no limit.
+- `GITLY_INSTANCE_NAME` and `GITLY_INSTANCE_DESCRIPTION` are trimmed. Empty means the default (`Gitly` and `Self-hosted git server and code collaboration`). A value that is not valid UTF-8, has a control or format character (CR, LF, tab, U+2028, bidi overrides), or is over 64 characters (name) or 200 (description) stops startup, because these values go into email headers. `GITLY_MAIL_FROM_NAME` defaults to the instance name and has the same character check. The web server reads the same two variables for the UI, so set them on both; the compose files and the SST deploy pass them to both. The name is also the authenticator app issuer; a `:` in it is shown as a space there.
 - `GITLY_SSH_HOST` and `GITLY_SSH_PORT` only change the clone URLs shown to users. The SSH listener uses `GITLY_SSH_ADDR`. Keep them consistent yourself.
 - The admin password is not trimmed. The admin username and email are.
 - When `GITLY_DB_PATH` is set, `<data>/gitly.db` exists, and no file exists at `GITLY_DB_PATH`, `serve` exits with an error (`Config.CheckLegacyDB`). This stops an upgraded install from starting on a new, empty database.

@@ -501,3 +501,74 @@ func TestMaxPushSizeInvalid(t *testing.T) {
 		}
 	}
 }
+
+func envOf(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func TestInstanceBrandDefaultsAndOverrides(t *testing.T) {
+	cfg := LoadFromEnv(envOf(nil))
+	if cfg.InstanceName != "Gitly" || cfg.InstanceDescription != "Self-hosted git server and code collaboration" {
+		t.Fatalf("defaults = %q, %q", cfg.InstanceName, cfg.InstanceDescription)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg = LoadFromEnv(envOf(map[string]string{"GITLY_INSTANCE_NAME": "  The Forge ", "GITLY_INSTANCE_DESCRIPTION": " Our code "}))
+	if cfg.InstanceName != "The Forge" || cfg.InstanceDescription != "Our code" || cfg.MailFromName != "The Forge" {
+		t.Fatalf("got %q, %q, from %q", cfg.InstanceName, cfg.InstanceDescription, cfg.MailFromName)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg = LoadFromEnv(envOf(map[string]string{"GITLY_INSTANCE_NAME": "The Forge", "GITLY_MAIL_FROM_NAME": "Ops"}))
+	if cfg.MailFromName != "Ops" {
+		t.Fatalf("MailFromName = %q, want Ops", cfg.MailFromName)
+	}
+
+	cfg = LoadFromEnv(envOf(map[string]string{"GITLY_INSTANCE_NAME": "  ", "GITLY_INSTANCE_DESCRIPTION": "\t"}))
+	if cfg.InstanceName != "Gitly" || cfg.InstanceDescription == "" || cfg.Validate() != nil {
+		t.Fatalf("blank values should give defaults, got %q, %q, %v", cfg.InstanceName, cfg.InstanceDescription, cfg.Validate())
+	}
+}
+
+// The instance name and description go into email Subject and From headers,
+// so hostile values must fail Validate and never reach the config fields.
+func TestInstanceBrandHostile(t *testing.T) {
+	cases := map[string]map[string]string{
+		"crlf header injection": {"GITLY_INSTANCE_NAME": "Forge\r\nBcc: x@evil"},
+		"lf in name":            {"GITLY_INSTANCE_NAME": "Forge\nBcc: x@evil"},
+		"tab in name":           {"GITLY_INSTANCE_NAME": "A\tB"},
+		"nul in name":           {"GITLY_INSTANCE_NAME": "A\x00B"},
+		"line separator":        {"GITLY_INSTANCE_NAME": "A\u2028B"},
+		"bidi override":         {"GITLY_INSTANCE_NAME": "A\u202eB"},
+		"crlf in description":   {"GITLY_INSTANCE_DESCRIPTION": "x\r\nBcc: x@evil"},
+		"name too long":         {"GITLY_INSTANCE_NAME": strings.Repeat("a", 65)},
+		"description too long":  {"GITLY_INSTANCE_DESCRIPTION": strings.Repeat("a", 201)},
+		"invalid utf8 name":     {"GITLY_INSTANCE_NAME": "bad\xff\xfename"},
+		"invalid utf8 desc":     {"GITLY_INSTANCE_DESCRIPTION": "bad\xffdesc"},
+		"crlf in mail from":     {"GITLY_MAIL_FROM_NAME": "Ops\r\nBcc: x@evil"},
+	}
+	for name, env := range cases {
+		cfg := LoadFromEnv(envOf(env))
+		if cfg.Validate() == nil {
+			t.Errorf("%s: Validate accepted %v", name, env)
+		}
+		for _, v := range []string{cfg.InstanceName, cfg.InstanceDescription, cfg.MailFromName} {
+			if strings.ContainsAny(v, "\r\n\x00") || strings.Contains(v, "evil") {
+				t.Errorf("%s: hostile value leaked into config: %q", name, v)
+			}
+		}
+	}
+
+	// Limits are counted in runes, and the boundary is allowed.
+	ok := map[string]string{
+		"GITLY_INSTANCE_NAME":        strings.Repeat("é", 64),
+		"GITLY_INSTANCE_DESCRIPTION": strings.Repeat("é", 200),
+	}
+	if err := LoadFromEnv(envOf(ok)).Validate(); err != nil {
+		t.Fatalf("boundary values rejected: %v", err)
+	}
+}

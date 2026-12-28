@@ -21,7 +21,6 @@ const (
 	emailResendCooldown  = 60 * time.Second
 	pendingTOTPTTL       = 15 * time.Minute
 	recoveryCodeCount    = 10
-	totpIssuer           = "Gitly"
 )
 
 // Two-factor method names used in requests and responses.
@@ -473,7 +472,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "an authenticator app is already set up")
 		return
 	}
-	key, err := auth.GenerateTOTPKey(totpIssuer, user.Username)
+	key, err := auth.GenerateTOTPKey(s.cfg.InstanceName, user.Username)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create secret")
 		return
