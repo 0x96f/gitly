@@ -5,7 +5,8 @@ import { AlertCircle, Loader2, ShieldAlert } from "lucide-react";
 import { TwoFactorStep } from "~/components/auth";
 import { GitlyLogo, ThemeToggle } from "~/components/shell";
 import { Button, buttonVariants, Input } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import type { AuthSetupClaimResponse, TwoFactorChallengeReply } from "~/lib/types/api";
 
 // The page does not load anything on the server. Opening a setup or reset

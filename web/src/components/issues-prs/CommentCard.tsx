@@ -2,7 +2,7 @@ import { useState } from "react";
 import { AlertCircle, Pencil, Trash2 } from "lucide-react";
 import { MarkdownEditor, MarkdownView } from "~/components/markdown";
 import { Avatar, Badge, Button, RelativeTime } from "~/components/ui";
-import { ApiError } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import type { User } from "~/lib/types/user";
 import { AppLink } from "./AppLink";
 

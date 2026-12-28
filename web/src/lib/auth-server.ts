@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
-import { api, ApiError } from "./api";
+import { api } from "./api";
+import { ApiError } from "./api/client";
 import type { UserDashboardResponse, UserProfileResponse } from "./types/api";
 import type { PersonalAccessToken, SSHKey, User } from "./types/user";
 

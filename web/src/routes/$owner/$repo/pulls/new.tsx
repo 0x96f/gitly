@@ -29,7 +29,8 @@ import {
   Input,
   RelativeTime,
 } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import { DiffWorkerProvider } from "~/lib/diffs";
 import { useTheme } from "~/lib/theme";
 import type { CompareResponse } from "~/lib/types/api";

@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import { preloadHighlightedPatch } from "~/lib/diffs";
 import { getThemeMode } from "~/lib/theme";
 import type { BranchesResponse, ForksResponse, IssueDetailResponse, IssuesListResponse, PRDiffResponse, PullDetailResponse, PullsListResponse } from "~/lib/types/api";

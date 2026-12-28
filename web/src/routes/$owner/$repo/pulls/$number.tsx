@@ -45,7 +45,8 @@ import {
   Input,
   RelativeTime,
 } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import { DiffWorkerProvider, getFileDiffAnchorId } from "~/lib/diffs";
 import { useTheme } from "~/lib/theme";
 import type { PRComment, PRInlineComment, PRReview, PRReviewState, PullRequest } from "~/lib/types/pull";

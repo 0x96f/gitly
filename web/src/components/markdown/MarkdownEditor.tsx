@@ -6,7 +6,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import { AlertCircle, Loader2, Paperclip, X } from "lucide-react";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import { MarkdownView } from "./MarkdownView";
 
 export interface MarkdownEditorProps {

@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { AlertCircle } from "lucide-react";
 import { Button, Input } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import type { TwoFactorMethod } from "~/lib/types/auth";
 
 const METHOD_LABELS: Record<TwoFactorMethod, string> = {

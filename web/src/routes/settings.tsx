@@ -32,7 +32,8 @@ import {
   RelativeTime,
   Textarea,
 } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import { getSettingsDataFn } from "~/lib/auth-server";
 import type { PersonalAccessToken, SSHKey } from "~/lib/types/user";
 

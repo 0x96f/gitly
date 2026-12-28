@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { Avatar, LabelChip } from "~/components/ui";
-import { ApiError } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import type { Label } from "~/lib/types/issue";
 import type { PRReviewer } from "~/lib/types/pull";
 import type { Collaborator } from "~/lib/types/repo";

@@ -21,7 +21,8 @@ import {
   Input,
   Modal,
 } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import { DiffWorkerProvider } from "~/lib/diffs";
 import type { Repo } from "~/lib/types/repo";
 import type { User } from "~/lib/types/user";

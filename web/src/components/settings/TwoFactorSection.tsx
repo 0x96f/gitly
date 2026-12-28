@@ -7,7 +7,8 @@ import {
 } from "react";
 import { AlertCircle, Check, Copy, Download } from "lucide-react";
 import { Badge, Button, Input } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import type { TOTPSetup, TwoFactorStatus } from "~/lib/types/api";
 
 // Which inline form is open. Secrets and challenges live in this state only.

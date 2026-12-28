@@ -9,9 +9,9 @@
 
 How the backend enforces this: [../backend/security.md](../backend/security.md). Endpoints: [../backend/api.md](../backend/api.md).
 
-## The client: `web/src/lib/api.ts`
+## The client: `web/src/lib/api/`
 
-`apiFetch<T>(path, opts)` is the one HTTP function. `api` is a typed client grouped into `auth`, `admin`, `user`, `repos`, `git`, `labels`, `issues`, `pulls` and `attachments`.
+`apiFetch<T>(path, opts)` in `client.ts` is the one HTTP function. `ApiError` lives there too, so import it from `~/lib/api/client`. `api` (from `index.ts`) is a typed client with one file per group: `auth`, `admin`, `user`, `repos`, `git`, `labels`, `issues`, `pulls` and `attachments`.
 
 - Paths are normalized: `/repos/x` becomes `/api/v1/repos/x`. Absolute URLs pass through.
 - Base URL: empty string in the browser (same origin). On the server, `GITLY_API_URL` (default `http://127.0.0.1:8080`) with trailing slashes trimmed.

@@ -29,7 +29,7 @@ browser  ---------> | web server (Vite dev / server.mjs)      |
                     |    createServerFn --- fetch + cookie -> | backend (Go)
                     +-----------------------------------------+   /api/v1
                                                                    session cookie (__Host-gitly_session on HTTPS)
-browser (after hydration): api.* in lib/api.ts ---> /api/v1 (same origin, via proxy)
+browser (after hydration): api.* in lib/api/ ---> /api/v1 (same origin, via proxy)
 ```
 
 Two kinds of API calls exist:
@@ -56,7 +56,7 @@ Details are in [data-fetching.md](data-fetching.md). For what the backend does w
 | `web/src/components/code` | `@pierre/diffs` wrappers for files and diffs. |
 | `web/src/components/issues-prs` | Issue and PR widgets, query parsing, and SSR loaders (`server.ts`). |
 | `web/src/components/markdown` | Markdown view and editor. |
-| `web/src/lib/api.ts` | `apiFetch`, `ApiError` and the typed `api` client. |
+| `web/src/lib/api/` | The typed `api` client. `client.ts` has `apiFetch` and `ApiError`. There is one file per group. `index.ts` builds the `api` object. There is no barrel, so import `ApiError` from `~/lib/api/client`. |
 | `web/src/lib/auth-server.ts` | Server functions for user, dashboard, admin, settings, profile. |
 | `web/src/lib/repo-server.ts` | Server functions for repo data, trees, blobs, commits. |
 | `web/src/lib/diffs.ts` | `@pierre/diffs` options, patch parsing, SSR pre-highlighting, worker pool. |

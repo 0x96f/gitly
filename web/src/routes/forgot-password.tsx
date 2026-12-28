@@ -4,7 +4,8 @@ import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { AlertCircle, MailCheck } from "lucide-react";
 import { ThemeToggle } from "~/components/shell";
 import { Button, Input } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 
 export const Route = createFileRoute("/forgot-password")({
   beforeLoad: ({ context }) => {

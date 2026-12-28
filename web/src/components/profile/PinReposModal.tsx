@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { AlertCircle, Lock, Search } from "lucide-react";
 import { Badge, Button, Input, Modal } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import type { Repo } from "~/lib/types/repo";
 
 export const MAX_PINNED_REPOS = 6;

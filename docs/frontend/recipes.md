@@ -23,7 +23,7 @@ Each recipe follows code that already exists. Run `make typecheck-web` at the en
 ## Add an API call with SSR support
 
 1. Add or update types in `lib/types/` (see the last recipe).
-2. Add a method to the right group in `lib/api.ts`. Reads take `opts?: ApiRequestOptions` and pass it to `apiFetch`. Use `encodeSeg` and `buildQuery`.
+2. Add a method to the right group file in `lib/api/` (for example `lib/api/pulls.ts`). Import `apiFetch`, `encodeSeg` and `buildQuery` from `./client`. Reads take `opts?: ApiRequestOptions` and pass it to `apiFetch`.
 3. Add a server function next to the others, as in `lib/repo-server.ts`:
 
    ```ts
@@ -49,7 +49,7 @@ More detail: [data-fetching.md](data-fetching.md).
 
 There is no `useMutation` in the code, so follow the handler pattern:
 
-1. Add a write method to `api.ts` using `jsonRequest(method, body)`. It runs in the browser, so the CSRF header is added for you.
+1. Add a write method to the right group file in `lib/api/` using `jsonRequest(method, body)`. It runs in the browser, so the CSRF header is added for you.
 2. In the component, keep `busy` and `error` state. Call the method in a `try`, show `err.message` when it is an `ApiError`, and reset `busy` in `finally`.
 3. On success, update local state from the response. If other pages or the layout need the new data, call `router.invalidate()` (from `useRouter()`), or `refreshRepo()` from `useRepoContext()` for repo data. For a quick local change, use `updateRepoLocal`.
 
@@ -81,5 +81,5 @@ When a backend response changes:
 
 1. Find the Go struct and its `json:"..."` tags. See [../backend/api.md](../backend/api.md) for the endpoints.
 2. Update the matching type. Match the JSON key names exactly (snake_case). An `omitempty` field is optional (`?`). A pointer without `omitempty` is `T | null` when it can be nil, and plain `T` when the handler never sends nil.
-3. In `lib/api.ts`, use the named response type as the `apiFetch` generic, never an inline shape. Update request bodies and any server function that fills defaults (for example `res.labels ?? []`).
+3. In the group file in `lib/api/`, use the named response type as the `apiFetch` generic, never an inline shape. Update request bodies and any server function that fills defaults (for example `res.labels ?? []`).
 4. Run `make typecheck-web`. It finds type errors but not shape drift, so compare the fields by hand.

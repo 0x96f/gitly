@@ -8,7 +8,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { Button, Textarea } from "~/components/ui";
-import { ApiError } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 import type { PRReviewState } from "~/lib/types/pull";
 
 export interface PRReviewPopoverProps {

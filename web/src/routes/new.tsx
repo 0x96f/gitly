@@ -9,7 +9,8 @@ import {
 import { AlertCircle, Globe, Lock } from "lucide-react";
 import { PageContainer } from "~/components/shell";
 import { Avatar, Button, buttonVariants, Input } from "~/components/ui";
-import { api, ApiError } from "~/lib/api";
+import { api } from "~/lib/api";
+import { ApiError } from "~/lib/api/client";
 
 export const Route = createFileRoute("/new")({
   beforeLoad: ({ context }) => {
