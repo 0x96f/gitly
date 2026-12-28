@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { pageTitle } from "~/lib/instance";
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { AlertCircle, MailCheck } from "lucide-react";
 import { ThemeToggle } from "~/components/shell";
@@ -11,8 +12,8 @@ export const Route = createFileRoute("/forgot-password")({
       throw redirect({ to: "/" });
     }
   },
-  head: () => ({
-    meta: [{ title: "Reset your password — Gitly" }],
+  head: ({ matches }) => ({
+    meta: [{ title: pageTitle(matches, "Reset your password") }],
   }),
   component: ForgotPasswordPage,
 });

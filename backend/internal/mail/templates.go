@@ -13,6 +13,29 @@ import (
 // maxQuoteRunes caps how much of an issue body or comment is copied into an email.
 const maxQuoteRunes = 4000
 
+// Brand is the instance name and tagline that every email shows. Its
+// methods build the emails.
+type Brand struct {
+	Name        string
+	Description string
+}
+
+// DefaultBrand is the brand used when the operator sets none.
+var DefaultBrand = Brand{
+	Name:        "Gitly",
+	Description: "Self-hosted git server and code collaboration",
+}
+
+// common returns the template fields every email shares.
+func (b Brand) common(buttonURL, quote string) templates.Common {
+	return templates.Common{
+		BrandName:        b.Name,
+		BrandDescription: b.Description,
+		ButtonURL:        buttonURL,
+		Quote:            quote,
+	}
+}
+
 // Recipient is who an email goes to.
 type Recipient struct {
 	Email string
@@ -25,40 +48,41 @@ func newMessage(to Recipient, subject, html, text string) Message {
 
 // InviteEmail tells a new user their username and links to the page where
 // they choose a password.
-func InviteEmail(to Recipient, username, setupURL, forgotURL string, validFor time.Duration) Message {
+func (b Brand) InviteEmail(to Recipient, username, setupURL, forgotURL string, validFor time.Duration) Message {
 	d := templates.InviteData{
-		Common:    templates.Common{ButtonURL: setupURL},
+		Common:    b.common(setupURL, ""),
 		Username:  username,
 		ForgotURL: forgotURL,
 		ValidFor:  humanDuration(validFor),
 	}
 	h, t := templates.Invite(d)
-	return newMessage(to, "Your Gitly account is ready", h, t)
+	return newMessage(to, "Your "+b.Name+" account is ready", h, t)
 }
 
 // ResetEmail links to the page where a user chooses a new password. byAdmin
 // says whether an administrator started the reset rather than the forgot
 // password form.
-func ResetEmail(to Recipient, username, resetURL string, validFor time.Duration, byAdmin bool) Message {
+func (b Brand) ResetEmail(to Recipient, username, resetURL string, validFor time.Duration, byAdmin bool) Message {
 	d := templates.ResetData{
-		Common:   templates.Common{ButtonURL: resetURL},
+		Common:   b.common(resetURL, ""),
 		Username: username,
 		ValidFor: humanDuration(validFor),
 		ByAdmin:  byAdmin,
 	}
 	h, t := templates.Reset(d)
-	return newMessage(to, "Reset your Gitly password", h, t)
+	return newMessage(to, "Reset your "+b.Name+" password", h, t)
 }
 
 // TwoFactorEmail sends a one-time sign-in code.
-func TwoFactorEmail(to Recipient, username, code string, validFor time.Duration) Message {
+func (b Brand) TwoFactorEmail(to Recipient, username, code string, validFor time.Duration) Message {
 	d := templates.TwoFactorData{
+		Common:   b.common("", ""),
 		Username: username,
 		Code:     code,
 		ValidFor: humanDuration(validFor),
 	}
 	h, t := templates.TwoFactor(d)
-	return newMessage(to, "Your Gitly sign-in code", h, t)
+	return newMessage(to, "Your "+b.Name+" sign-in code", h, t)
 }
 
 // EventKind names an issue or pull request event that triggers email.
@@ -120,7 +144,7 @@ func (e ThreadEvent) URL() string {
 }
 
 // ThreadEmail renders the notification for ev.
-func ThreadEmail(to Recipient, ev ThreadEvent) Message {
+func (b Brand) ThreadEmail(to Recipient, ev ThreadEvent) Message {
 	repo := ev.RepoOwner + "/" + ev.RepoName
 	subject := fmt.Sprintf("[%s] %s (#%d)", repo, ev.Title, ev.Number)
 
@@ -135,7 +159,7 @@ func ThreadEmail(to Recipient, ev ThreadEvent) Message {
 	}
 
 	d := templates.ThreadData{
-		Common:      templates.Common{Quote: truncate(strings.TrimSpace(quote), maxQuoteRunes), ButtonURL: ev.URL()},
+		Common:      b.common(ev.URL(), truncate(strings.TrimSpace(quote), maxQuoteRunes)),
 		Kind:        string(ev.Kind),
 		Repo:        repo,
 		Number:      ev.Number,
@@ -174,10 +198,10 @@ func (e CollaboratorEvent) URL() string {
 }
 
 // CollaboratorEmail tells a user they were added as a collaborator.
-func CollaboratorEmail(to Recipient, ev CollaboratorEvent) Message {
+func (b Brand) CollaboratorEmail(to Recipient, ev CollaboratorEvent) Message {
 	repo := ev.RepoOwner + "/" + ev.RepoName
 	d := templates.CollaboratorData{
-		Common:     templates.Common{ButtonURL: ev.URL()},
+		Common:     b.common(ev.URL(), ""),
 		Repo:       repo,
 		Actor:      ev.Actor,
 		Permission: ev.Permission,

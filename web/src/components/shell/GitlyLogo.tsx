@@ -1,11 +1,14 @@
 export interface GitlyLogoProps {
   className?: string;
   "aria-hidden"?: boolean;
+  /** Accessible name when not hidden. Defaults to "Gitly". */
+  label?: string;
 }
 
 export function GitlyLogo({
   className = "h-4 w-auto",
   "aria-hidden": ariaHidden = true,
+  label = "Gitly",
 }: GitlyLogoProps) {
   return (
     <svg
@@ -15,7 +18,7 @@ export function GitlyLogo({
       fill="none"
       aria-hidden={ariaHidden}
       role={ariaHidden ? undefined : "img"}
-      aria-label={ariaHidden ? undefined : "Gitly"}
+      aria-label={ariaHidden ? undefined : label}
       className={["shrink-0 text-foreground-default", className]
         .filter(Boolean)
         .join(" ")}

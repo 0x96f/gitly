@@ -29,6 +29,9 @@ const (
 
 // GenerateTOTPKey creates a new random TOTP secret for account.
 func GenerateTOTPKey(issuer, account string) (*otp.Key, error) {
+	// A colon in the issuer would be read as the issuer/account separator in
+	// the otpauth label, so turn it into a space.
+	issuer = strings.Join(strings.Fields(strings.ReplaceAll(issuer, ":", " ")), " ")
 	return totp.Generate(totp.GenerateOpts{
 		Issuer:      issuer,
 		AccountName: account,

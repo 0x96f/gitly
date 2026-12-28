@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { pageTitle } from "~/lib/instance";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import {
   BookMarked,
@@ -31,12 +32,15 @@ export const Route = createFileRoute("/$owner/")({
   loader: async ({ params }) => {
     return getUserProfileFn({ data: { username: params.owner } });
   },
-  head: ({ loaderData, params }) => ({
+  head: ({ loaderData, params, matches }) => ({
     meta: [
       {
         title: loaderData
-          ? `${loaderData.user.display_name || loaderData.user.username} (@${loaderData.user.username}) — Gitly`
-          : `@${params.owner} not found — Gitly`,
+          ? pageTitle(
+              matches,
+              `${loaderData.user.display_name || loaderData.user.username} (@${loaderData.user.username})`,
+            )
+          : pageTitle(matches, `@${params.owner} not found`),
       },
     ],
   }),

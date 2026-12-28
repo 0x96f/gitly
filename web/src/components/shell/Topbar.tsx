@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "~/lib/api";
+import { useInstance } from "~/lib/instance";
 import type { User } from "~/lib/types";
 import { Avatar } from "~/components/ui/Avatar";
 import { buttonVariants } from "~/components/ui/Button";
@@ -33,13 +34,20 @@ import { ThemeToggle } from "./ThemeToggle";
 interface NavLinkProps {
   href: string;
   className?: string;
+  ariaLabel?: string;
   // Called on every click, before navigation. The mobile menu uses it to
   // close itself.
   onNavigate?: () => void;
   children: ReactNode;
 }
 
-function NavLink({ href, className = "", onNavigate, children }: NavLinkProps) {
+function NavLink({
+  href,
+  className = "",
+  ariaLabel,
+  onNavigate,
+  children,
+}: NavLinkProps) {
   const router = useRouter({ warn: false });
 
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -61,7 +69,12 @@ function NavLink({ href, className = "", onNavigate, children }: NavLinkProps) {
   };
 
   return (
-    <a href={href} onClick={handleClick} className={className}>
+    <a
+      href={href}
+      aria-label={ariaLabel}
+      onClick={handleClick}
+      className={className}
+    >
       {children}
     </a>
   );
@@ -91,6 +104,7 @@ function MobileNav({
   onClose,
   navItemClass,
 }: MobileNavProps) {
+  const instance = useInstance();
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -143,6 +157,7 @@ function MobileNav({
         <div className="flex min-h-11 items-center justify-between gap-2 border-b border-border-default px-4">
           <NavLink
             href="/"
+            ariaLabel={instance.name}
             onNavigate={onClose}
             className="inline-flex items-center gap-2 text-foreground-default"
           >
@@ -165,6 +180,7 @@ function MobileNav({
         >
           <NavLink
             href="/"
+            ariaLabel={instance.name}
             onNavigate={onClose}
             className={rowClass(currentPath === "/")}
           >
@@ -220,6 +236,7 @@ export interface TopbarProps {
 }
 
 export function Topbar({ user, currentPath, onLogout }: TopbarProps) {
+  const instance = useInstance();
   const router = useRouter({ warn: false });
   const [signingOut, setSigningOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -293,6 +310,7 @@ export function Topbar({ user, currentPath, onLogout }: TopbarProps) {
             ) : null}
             <NavLink
               href="/"
+              ariaLabel={instance.name}
               className="inline-flex items-center gap-2 text-foreground-default hover:opacity-85 transition-opacity"
             >
               <GitlyLogo />

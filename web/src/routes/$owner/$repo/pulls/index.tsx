@@ -1,4 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { pageTitle } from "~/lib/instance";
 import {
   ArrowRight,
   CheckCircle2,
@@ -59,8 +60,15 @@ export const Route = createFileRoute("/$owner/$repo/pulls/")({
       },
     });
   },
-  head: ({ params }) => ({
-    meta: [{ title: `Pull Requests · ${params.owner}/${params.repo} — Gitly` }],
+  head: ({ params, matches }) => ({
+    meta: [
+      {
+        title: pageTitle(
+          matches,
+          `Pull Requests · ${params.owner}/${params.repo}`,
+        ),
+      },
+    ],
   }),
   component: PullsListPage,
 });

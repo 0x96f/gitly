@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { pageTitle } from "~/lib/instance";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   AlertCircle,
@@ -80,12 +81,18 @@ export const Route = createFileRoute("/$owner/$repo/pulls/$number")({
       },
     });
   },
-  head: ({ params, loaderData }) => ({
+  head: ({ params, loaderData, matches }) => ({
     meta: [
       {
         title: loaderData?.detail?.pull
-          ? `${loaderData.detail.pull.title} · #${loaderData.detail.pull.number} · ${params.owner}/${params.repo} — Gitly`
-          : `Pull Request #${params.number} · ${params.owner}/${params.repo} — Gitly`,
+          ? pageTitle(
+              matches,
+              `${loaderData.detail.pull.title} · #${loaderData.detail.pull.number} · ${params.owner}/${params.repo}`,
+            )
+          : pageTitle(
+              matches,
+              `Pull Request #${params.number} · ${params.owner}/${params.repo}`,
+            ),
       },
     ],
   }),

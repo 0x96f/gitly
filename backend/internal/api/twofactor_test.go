@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -883,4 +884,27 @@ func TestTwoFactorPerAccountAttemptLimit(t *testing.T) {
 	}
 	resp, data = verify(c, ch["challenge"], "recovery", daveCodes[0])
 	expectCode(t, "after the window", resp, data, http.StatusOK)
+}
+
+func TestTOTPIssuerUsesInstanceName(t *testing.T) {
+	env := newTestEnvCfg(t, false, func(c *config.Config) {
+		c.SecretKey = testSecretKey
+		c.InstanceName = "Acme: The Forge"
+	})
+	env.createUser("alice", "alice@example.com", "Password123!")
+	c := env.newClient()
+	c.login("alice", "Password123!")
+	resp, data := c.do(http.MethodPost, "/api/v1/user/2fa/totp/setup", map[string]string{"password": "Password123!"}, nil)
+	expectCode(t, "setup", resp, data, http.StatusOK)
+	uri, err := url.Parse(decodeMap(t, data)["uri"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The colon is replaced, so the label still splits into issuer and account.
+	if got := uri.Query().Get("issuer"); got != "Acme The Forge" {
+		t.Fatalf("issuer = %q", got)
+	}
+	if !strings.HasPrefix(uri.Path, "/Acme The Forge:alice") {
+		t.Fatalf("label = %q", uri.Path)
+	}
 }

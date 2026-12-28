@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { pageTitle } from "~/lib/instance";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import {
   AlertCircle,
@@ -68,9 +69,14 @@ export const Route = createFileRoute("/$owner/$repo/pulls/new")({
       },
     });
   },
-  head: ({ params }) => ({
+  head: ({ params, matches }) => ({
     meta: [
-      { title: `New pull request · ${params.owner}/${params.repo} — Gitly` },
+      {
+        title: pageTitle(
+          matches,
+          `New pull request · ${params.owner}/${params.repo}`,
+        ),
+      },
     ],
   }),
   component: NewPullPage,

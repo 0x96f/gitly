@@ -30,9 +30,9 @@ func logoCellStyle(color string) string {
 	return s
 }
 
-// logo draws the Gitly logo with table cells, so it needs no image.
-templ logo() {
-	<table role="img" aria-label="Gitly logo" cellpadding="0" cellspacing="2" border="0">
+// logo draws the instance logo with table cells, so it needs no image.
+templ logo(name string) {
+	<table role="img" aria-label={ name + " logo" } cellpadding="0" cellspacing="2" border="0">
 		for _, row := range logoRows {
 			<tr>
 				for i := 0; i < len(row); i++ {
@@ -47,8 +47,16 @@ templ logo() {
 	</table>
 }
 
+// footerTagline is the description after the name in the footer, or nothing.
+func footerTagline(c Common) string {
+	if c.BrandDescription == "" {
+		return ""
+	}
+	return " · " + c.BrandDescription
+}
+
 // layout wraps every HTML email in the shared page frame.
-templ layout() {
+templ layout(c Common) {
 	<!DOCTYPE html>
 	<html>
 		<head>
@@ -67,9 +75,9 @@ templ layout() {
 									<table role="presentation" cellpadding="0" cellspacing="0" border="0">
 										<tr>
 											<td valign="middle" style="padding-right:10px;">
-												@logo()
+												@logo(c.BrandName)
 											</td>
-											<td valign="middle" style="font-size:18px;font-weight:700;letter-spacing:-0.2px;color:#1e1c1f;">Gitly</td>
+											<td valign="middle" style="font-size:18px;font-weight:700;letter-spacing:-0.2px;color:#1e1c1f;">{ c.BrandName }</td>
 										</tr>
 									</table>
 								</td>
@@ -80,7 +88,7 @@ templ layout() {
 								</td>
 							</tr>
 							<tr>
-								<td align="center" style="padding:20px 4px 0;font-size:12px;color:#7a777b;text-align:center;">Sent by Gitly, your self-hosted Git forge.</td>
+								<td align="center" style="padding:20px 4px 0;font-size:12px;color:#7a777b;text-align:center;">Sent by { c.BrandName }{ footerTagline(c) }</td>
 							</tr>
 						</table>
 					</td>

@@ -305,7 +305,11 @@ GITLY_CF_ACCOUNT_ID=
 GITLY_CF_API_TOKEN=
 GITLY_RESEND_API_KEY=
 GITLY_MAIL_FROM=
-GITLY_MAIL_FROM_NAME=Gitly
+GITLY_MAIL_FROM_NAME=
+# Optional: instance branding. Set both on the backend and the web server.
+# The compose files and the SST deploy pass them to both.
+# GITLY_INSTANCE_NAME=Gitly
+# GITLY_INSTANCE_DESCRIPTION=Self-hosted git server and code collaboration
 
 # Required for authenticator app (TOTP) 2FA. At least 32 characters.
 # Keep a copy with your backups: losing it locks out TOTP users until an admin resets 2FA.

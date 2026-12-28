@@ -15,4 +15,6 @@ matching .templ file.
 {{end}}
 --
 {{template "footer" .}}
+
+Sent by {{.BrandName}}{{with .BrandDescription}} · {{.}}{{end}}
 {{end}}

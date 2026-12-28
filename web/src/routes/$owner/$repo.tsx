@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { pageTitle } from "~/lib/instance";
 import { createFileRoute, Outlet, useRouter } from "@tanstack/react-router";
 import { RepoFrame, RepoNotFound } from "~/components/repo";
 import { getRepoFn } from "~/lib/repo-server";
@@ -11,8 +12,8 @@ export const Route = createFileRoute("/$owner/$repo")({
     });
     return { repo };
   },
-  head: ({ params }) => ({
-    meta: [{ title: `${params.owner}/${params.repo} — Gitly` }],
+  head: ({ params, matches }) => ({
+    meta: [{ title: pageTitle(matches, `${params.owner}/${params.repo}`) }],
   }),
   component: RepoLayoutRoute,
 });

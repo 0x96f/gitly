@@ -8,6 +8,8 @@ TanStack Router, file-based. Each file in `web/src/routes` calls `createFileRout
 - `loader` reads `themeMode` (via `getThemeModeFn` on SSR or `getThemeMode()` in the browser).
 - It renders the HTML shell, the stylesheet, Google Fonts links, and `THEME_INIT_SCRIPT` inline in `<head>` ([styling.md](styling.md)).
 - It wraps the app in `ThemeProvider` and `RootAuthContext`. `useCurrentUser()` and `useRootAuth()` (`currentUser`, `refreshUser`) read auth context. `refreshUser` calls `router.invalidate()`.
+- Its loader also returns `instance` (`{ name, description }`) from `getInstanceFn()`, which reads the web server's `GITLY_INSTANCE_NAME` and `GITLY_INSTANCE_DESCRIPTION` env vars (not the backend API). The browser caches it in a module variable after the first load, so client navigation does not refetch it. It only changes when the web server restarts. `InstanceContext` and `useInstance()` (in `lib/instance.tsx`) expose it to components. Use `useInstance()` for brand text, and never hardcode the instance name.
+- Page titles: in a route `head`, destructure `matches` and call `pageTitle(matches, "Settings")` from `lib/instance.tsx`. It returns `Settings — <instance name>`.
 - It renders `Topbar` on every page except `/login`, `/forgot-password`, and `/setup/*`.
 - `RootNotFound` is the global 404.
 - Router defaults (`web/src/router.tsx`): `scrollRestoration: true`, `defaultPreload: 'intent'`, `defaultPreloadStaleTime: 0`.

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 )
 
@@ -309,5 +310,25 @@ func TestSecretBoxSealsDiffer(t *testing.T) {
 	b, _ := box.Seal([]byte("same"), "ctx")
 	if bytes.Equal(a, b) {
 		t.Fatal("two seals of the same plaintext are identical")
+	}
+}
+
+func TestGenerateTOTPKeyIssuerWithColonAndSpaces(t *testing.T) {
+	for _, issuer := range []string{"The Forge", "Acme: Code", "a:b:c", ":x:"} {
+		key, err := GenerateTOTPKey(issuer, "alice")
+		if err != nil {
+			t.Fatalf("%q: %v", issuer, err)
+		}
+		parsed, err := otp.NewKeyFromURL(key.String())
+		if err != nil {
+			t.Fatalf("%q: bad URI %s: %v", issuer, key.String(), err)
+		}
+		if parsed.AccountName() != "alice" || strings.Contains(parsed.Issuer(), ":") || parsed.Issuer() == "" {
+			t.Fatalf("%q: issuer=%q account=%q uri=%s", issuer, parsed.Issuer(), parsed.AccountName(), key.String())
+		}
+	}
+	key, _ := GenerateTOTPKey("The Forge", "alice")
+	if key.Issuer() != "The Forge" {
+		t.Fatalf("issuer = %q", key.Issuer())
 	}
 }

@@ -479,3 +479,9 @@ export interface PullDetailResponse {
   /** Active users mentioned in the PR, its comments, and its reviews. Only these are linked. */
   mentioned_users: string[];
 }
+
+/** Instance branding from the web server env (GITLY_INSTANCE_NAME and GITLY_INSTANCE_DESCRIPTION). */
+export interface InstanceInfo {
+  name: string;
+  description: string;
+}

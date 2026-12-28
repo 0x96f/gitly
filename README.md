@@ -188,7 +188,9 @@ The SSH server stores its auto-generated Ed25519 host key at `$GITLY_DATA_DIR/ss
 | `GITLY_CF_API_TOKEN`   | _(empty)_               | _(empty)_               | Cloudflare API token with the **Email Sending: Edit** permission (Cloudflare provider)  |
 | `GITLY_RESEND_API_KEY` | _(empty)_               | _(empty)_               | Resend API key with **Sending access** (Resend provider)                                |
 | `GITLY_MAIL_FROM`      | _(empty)_               | _(empty)_               | Sender address, on a domain verified with your email provider                           |
-| `GITLY_MAIL_FROM_NAME` | `Gitly`                 | `Gitly`                 | Sender display name                                                                     |
+| `GITLY_MAIL_FROM_NAME` | instance name           | instance name           | Sender display name. Defaults to the instance name                                      |
+| `GITLY_INSTANCE_NAME`  | `Gitly`                 | `Gitly`                 | Instance name shown in the web UI, emails, and the authenticator app. Up to 64 characters, no control characters. Set it on both the backend and the web server. An invalid value stops the backend at startup. The web server logs a warning and uses the default |
+| `GITLY_INSTANCE_DESCRIPTION` | `Self-hosted git server and code collaboration` | `Self-hosted git server and code collaboration` | Instance tagline shown in the web UI and email footers. Up to 200 characters, no control characters. Set it on both the backend and the web server. An invalid value stops the backend at startup. The web server logs a warning and uses the default |
 | `GITLY_SECRET_KEY`     | _(empty)_               | _(empty)_               | Key that encrypts stored secrets. Needed for authenticator app two-factor. At least 32 characters |
 | `GITLY_TRUSTED_PROXIES` | loopback and private ranges | loopback and private ranges | Comma-separated IPs or CIDRs of reverse proxies whose `X-Forwarded-For` is believed for rate limits. Default: `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`. `none` trusts no proxy. An invalid value stops startup |
 

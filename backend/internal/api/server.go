@@ -127,6 +127,13 @@ func (u unavailableStorage) List(context.Context, func(string) error) error {
 // cfg.SecretKey is set but shorter than auth.MinSecretKeyLength; the serve
 // command checks this first and reports it as a startup error.
 func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...Option) *Server {
+	// A Config built by hand may leave the branding empty.
+	if cfg.InstanceName == "" {
+		cfg.InstanceName = config.DefaultInstanceName
+	}
+	if cfg.InstanceDescription == "" {
+		cfg.InstanceDescription = config.DefaultInstanceDescription
+	}
 	transport := NewTransportAdapter(st, engine)
 	transport.maxRepoSize = cfg.MaxRepoSize
 	transport.repoQuota = cfg.RepoQuota
@@ -174,7 +181,7 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 			s.storage = local
 		}
 	}
-	s.notifier = &notifier{store: st, mailer: s.mailer, baseURL: strings.TrimRight(cfg.PublicBaseURL, "/")}
+	s.notifier = &notifier{store: st, mailer: s.mailer, baseURL: strings.TrimRight(cfg.PublicBaseURL, "/"), brand: s.brand()}
 	transport.notifier = s.notifier
 	s.registerRoutes()
 	return s
@@ -290,6 +297,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerRoutes() {
+
 	// Auth
 	s.mux.HandleFunc("GET /api/v1/auth/me", s.handleAuthMe)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.rateLimit(s.loginLimiter, s.handleAuthLogin))
@@ -556,9 +564,15 @@ func (s *Server) populateReposCloneURLs(repos []store.Repo) {
 	}
 }
 
-func userDisplayOrUsername(u *store.User) string {
+// brand is the instance name and tagline used in emails.
+func (s *Server) brand() mail.Brand {
+	return mail.Brand{Name: s.cfg.InstanceName, Description: s.cfg.InstanceDescription}
+}
+
+// userDisplayOrUsername names u, or the instance when u is nil.
+func (s *Server) userDisplayOrUsername(u *store.User) string {
 	if u == nil {
-		return "Gitly"
+		return s.cfg.InstanceName
 	}
 	if strings.TrimSpace(u.DisplayName) != "" {
 		return strings.TrimSpace(u.DisplayName)

@@ -1,4 +1,5 @@
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { pageTitle } from "~/lib/instance";
 import {
   createFileRoute,
   Link,
@@ -38,8 +39,8 @@ export const Route = createFileRoute("/")({
   loader: async () => {
     return getDashboardFn();
   },
-  head: () => ({
-    meta: [{ title: "Repositories — Gitly" }],
+  head: ({ matches }) => ({
+    meta: [{ title: pageTitle(matches, "Repositories") }],
   }),
   component: DashboardPage,
 });
