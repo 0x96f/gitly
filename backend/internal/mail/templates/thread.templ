@@ -5,8 +5,11 @@ import "strconv"
 // threadHTML is the HTML part of an issue or pull request notification.
 templ threadHTML(d ThreadData) {
 	@layout() {
+		@eyebrow() {
+			{ d.Repo } #{ strconv.Itoa(d.Number) }
+		}
 		@heading() {
-			{ d.Repo } #{ strconv.Itoa(d.Number) }: { d.Title }
+			{ d.Title }
 		}
 		@paragraph() {
 			@threadLine(d)

@@ -41,7 +41,7 @@
 
 Each email has an HTML part and a plain-text part. They are written twice, so edit both.
 
-1. **Edit the HTML** in `backend/internal/mail/templates/<email>.templ` (`invite`, `reset`, `two_factor`, `thread`). Shared page parts (frame, paragraph, button, footer) are in `layout.templ`.
+1. **Edit the HTML** in `backend/internal/mail/templates/<email>.templ` (`invite`, `reset`, `two_factor`, `thread`). Shared page parts (logo, frame, eyebrow, heading, paragraph, button, footer) are in `layout.templ`.
 2. **Edit the text** in `backend/internal/mail/templates/<email>.txt.tmpl`. It defines `heading`, `body`, `button_label`, and `footer`. The shared frame is `templates/layout.txt.tmpl`.
 3. **Keep logic in Go.** `mail/templates.go` builds the data (subject, URL, short SHA, formatted duration, which events quote the body). Only wording and markup go in `mail/templates/`. That package must not import `mail`. A new field means a change in the data struct in `mail/templates/templates.go` and in `mail/templates.go`.
 4. **Regenerate** with `make generate-backend`. It writes the `*_templ.go` files. Commit them. `make check-generate` fails if they are stale, and `make build-backend` and `make test-backend` regenerate them first.
