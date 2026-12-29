@@ -23,10 +23,11 @@ Both share one `store.Store`, one `git.Engine`, and one `api.TransportAdapter`.
 6. `git.NewEngine(cfg.ReposDir())`.
 7. `newMailer(cfg)` builds the email sender for the provider in `GITLY_MAIL_PROVIDER` (`cloudflare` or `resend`). There is no default. If it is empty, email is off, and startup logs that any other mail settings are ignored because `GITLY_MAIL_PROVIDER` is not set. If the selected provider's settings are incomplete, or the value is unknown, startup fails. The startup log names the provider.
 8. `api.NewServer(cfg, store, engine, api.WithMailer(mailer))`. This builds the `TransportAdapter`, the Git HTTP handler, the rate limiters, and the notifier, and registers routes.
-9. `gitssh.NewServer(...)` loads or generates the host key. It gets `apiServer.Transport().SSHBackend()` as its backend.
-10. The HTTP server starts with `ReadHeaderTimeout` 10s and `IdleTimeout` 120s. There is no read, write, or request timeout, so long Git transfers are not cut off.
-11. The SSH server starts in its own goroutine.
-12. The maintenance loop starts (`StartMaintenance`). It runs in the background, so startup does not wait for it. See [Background work](#background-work).
+9. `protect.InstallHook` creates the `git-hooks/pre-receive` symlink, and `SetHooksDir` passes the directory to the transport adapter.
+10. `gitssh.NewServer(...)` loads or generates the host key. It gets `apiServer.Transport().SSHBackend()` as its backend.
+11. The HTTP server starts with `ReadHeaderTimeout` 10s and `IdleTimeout` 120s. There is no read, write, or request timeout, so long Git transfers are not cut off.
+12. The SSH server starts in its own goroutine.
+13. The maintenance loop starts (`StartMaintenance`). It runs in the background, so startup does not wait for it. See [Background work](#background-work).
 
 ### Shutdown
 
@@ -68,6 +69,7 @@ All packages are under `backend/internal/` unless noted.
 | `auth` | Password hashing, token generation and hashing, SSH key parsing, CSRF check, name validation, rate limiter | `auth.go`, `validate.go`, `ratelimit.go` |
 | `store` | All SQL. Models, queries, filter-query parsing, cleanup of expired sign-in records | `store.go`, `users.go`, `repos.go`, `issues.go`, `pulls.go`, `attachments.go`, `query.go`, `cleanup.go` |
 | `git` | Wraps the `git` CLI for bare repos: init, browse, diff, merge, archive | `engine.go`, `browse.go`, `merge.go`, `languages.go`, `types.go` |
+| `protect` | Protected branch rules, the checks that enforce them, and the `pre-receive` hook. A leaf package | `protect.go`, `hook.go` |
 | `githttp` | Git Smart HTTP handler (`info/refs`, `git-upload-pack`, `git-receive-pack`) | `handler.go` |
 | `gitssh` | Built-in SSH server for Git commands | `server.go` |
 | `storage` | `Storage` interface (Put, Open, Delete, List) for attachment bytes. A local-disk version and an S3 version | `storage.go`, `local.go`, `s3.go` |
@@ -80,14 +82,14 @@ All packages are under `backend/internal/` unless noted.
 Verified from the Go imports:
 
 ```
-cmd/gitly -> api, auth, config, db, git, gitssh, mail, store
+cmd/gitly -> api, auth, config, db, git, gitssh, mail, protect, store
 
-api      -> auth, config, git, githttp, gitssh, mail, store, api/types
+api      -> auth, config, git, githttp, gitssh, mail, protect, store, api/types
 api/types -> git, store  (response structs only)
-store    -> auth        (name validation only)
-githttp  -> git
-gitssh   -> git
-git, auth, config, db -> (no internal imports)
+store    -> auth, protect   (auth: name validation only)
+githttp  -> git, protect
+gitssh   -> git, protect
+git, auth, config, db, protect -> (no internal imports)
 mail -> mail/templates (which imports no internal packages)
 ```
 
@@ -112,6 +114,8 @@ By default everything lives under `GITLY_DATA_DIR` (default `./data`). `GITLY_DB
   attachments/                   0700
     <uuid>                       0600   one file per attachment, no extension
   ssh_host_ed25519_key           0600   created on first start by gitssh
+  git-hooks/                     0755   created at serve start
+    pre-receive                         symlink to the gitly binary (absolute path), see git.md
 ```
 
 Details:
@@ -121,6 +125,7 @@ Details:
 - **Attachments.** `handleUploadAttachment` generates a UUID v4, puts the bytes in the configured `storage.Storage` under that key, and stores the same UUID in `attachments.storage_path`. The local version writes one file per key to `attachments/<key>` with mode 0600, through a temp file and an atomic rename. The S3 version stores the object under `GITLY_S3_BASE_PATH` in the bucket. Every key must pass `storage.ValidateKey`: ASCII letters, digits, `-`, `_`, and `.`, not starting with `.`, at most 128 bytes. On read, a `storage_path` that fails this check is treated as not found.
 - **Git repos are not in object storage.** Git needs a filesystem, so repos always stay under `GITLY_REPOS_DIR`.
 - **One writer, one replicator.** The backend is the only writer of the SQLite file. In Docker Compose, Litestream must be the only process that replicates it. Do not run a second replicator or copy tool against the live file.
+- **Git hooks.** `protect.InstallHook` makes `git-hooks/pre-receive` at every `serve` start, so it always points at the running binary. A failure stops startup. See [Protected branches](git.md#protected-branches).
 - **SSH host key.** `gitssh.LoadOrGenerateHostKey` reads the file if it exists. Otherwise it creates an Ed25519 key, writes it with mode 0600, and creates the parent directory with 0700. A file that exists but cannot be parsed is a startup error. The key is never regenerated automatically.
 
 ## Request flow

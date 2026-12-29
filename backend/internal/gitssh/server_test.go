@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"gitly/internal/git"
+	"gitly/internal/protect"
 )
 
 type sshRepo struct {
@@ -26,6 +27,10 @@ type sshRepo struct {
 	readers   map[int64]bool
 	writers   map[int64]bool
 	pushLimit int64 // returned as RepoAccess.PushLimit
+	// pushRules and hooksDir are returned to writers as
+	// RepoAccess.PushRules and RepoAccess.HooksDir.
+	pushRules []protect.Rule
+	hooksDir  string
 }
 
 type mockSSHBackend struct {
@@ -86,13 +91,18 @@ func (m *mockSSHBackend) ResolveRepoAccess(_ context.Context, owner, repo string
 	if !ok {
 		return nil, nil
 	}
-	return &RepoAccess{
+	access := &RepoAccess{
 		RepoID:    r.id,
 		IsPrivate: r.isPrivate,
 		CanRead:   !r.isPrivate || r.readers[userID] || r.writers[userID],
 		CanWrite:  r.writers[userID],
 		PushLimit: r.pushLimit,
-	}, nil
+	}
+	if access.CanWrite {
+		access.PushRules = r.pushRules
+		access.HooksDir = r.hooksDir
+	}
+	return access, nil
 }
 
 func (m *mockSSHBackend) OnPush(_ context.Context, repoID, pusherID int64) {

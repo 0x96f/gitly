@@ -42,3 +42,12 @@ export interface Collaborator {
 }
 
 export type CollaboratorPermission = "read" | "write";
+
+export interface BranchProtection {
+  id: number;
+  pattern: string;
+  require_pull_request: boolean;
+  bypass_users: User[];
+  created_at: string;
+  updated_at: string;
+}

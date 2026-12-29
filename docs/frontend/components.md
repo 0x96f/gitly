@@ -38,6 +38,14 @@ Each folder under `web/src/components` has an `index.ts` barrel. Import from the
 | `EmptyRepoCard` | Push instructions for an empty repo, using the repo's clone URLs. |
 | helpers (`utils.ts`) | `formatCount`, `formatBytes`, `encodePathSegments`, `encodeRefSplat`, `isMarkdownPath`, `normalizeWebsiteUrl`, `displayWebsiteUrl`. |
 
+## `components/repo-settings`
+
+| Component | What it does |
+| --- | --- |
+| `ProtectedBranchesCard` | Card on the repo settings page. Props: `owner`, `repo`, `initialRules` (`BranchProtection[]`). Lists the rules with a "require pull request" toggle (PATCH), a delete button (asks to confirm), and the bypass users of each rule, with a form to add one by username (needs write access) and a button to remove one. A form at the top adds a rule from a pattern (`main` or `release/*`) and the toggle. API errors, such as a duplicate pattern, show in the card. State is local. |
+
+`getRepoSettingsDataFn` (`lib/repo-server.ts`) loads the rules with `api.repos.listBranchProtections`, and falls back to an empty list if that call fails. Rules, patterns and enforcement: [backend git.md](../backend/git.md#protected-branches).
+
 ## `components/profile`
 
 | Component | What it does |

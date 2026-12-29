@@ -1,4 +1,6 @@
 import type {
+  BranchProtectionResponse,
+  BranchProtectionsResponse,
   CollaboratorResponse,
   CollaboratorsResponse,
   ForksResponse,
@@ -73,6 +75,65 @@ export const repos = {
   removeCollaborator(owner: string, repo: string, username: string) {
     return apiFetch<OKResponse>(
       `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/collaborators/${encodeSeg(username)}`,
+      jsonRequest("DELETE"),
+    );
+  },
+  listBranchProtections(
+    owner: string,
+    repo: string,
+    opts?: ApiRequestOptions,
+  ) {
+    return apiFetch<BranchProtectionsResponse>(
+      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branch-protections`,
+      opts,
+    );
+  },
+  createBranchProtection(
+    owner: string,
+    repo: string,
+    body: { pattern: string; require_pull_request: boolean },
+  ) {
+    return apiFetch<BranchProtectionResponse>(
+      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branch-protections`,
+      jsonRequest("POST", body),
+    );
+  },
+  updateBranchProtection(
+    owner: string,
+    repo: string,
+    id: number,
+    body: { pattern?: string; require_pull_request?: boolean },
+  ) {
+    return apiFetch<BranchProtectionResponse>(
+      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branch-protections/${id}`,
+      jsonRequest("PATCH", body),
+    );
+  },
+  deleteBranchProtection(owner: string, repo: string, id: number) {
+    return apiFetch<void>(
+      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branch-protections/${id}`,
+      jsonRequest("DELETE"),
+    );
+  },
+  addBranchProtectionBypass(
+    owner: string,
+    repo: string,
+    id: number,
+    body: { username: string },
+  ) {
+    return apiFetch<BranchProtectionResponse>(
+      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branch-protections/${id}/bypass`,
+      jsonRequest("POST", body),
+    );
+  },
+  removeBranchProtectionBypass(
+    owner: string,
+    repo: string,
+    id: number,
+    username: string,
+  ) {
+    return apiFetch<BranchProtectionResponse>(
+      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branch-protections/${id}/bypass/${encodeSeg(username)}`,
       jsonRequest("DELETE"),
     );
   },

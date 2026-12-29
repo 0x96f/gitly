@@ -19,6 +19,7 @@ import (
 
 	"gitly/internal/auth"
 	"gitly/internal/git"
+	"gitly/internal/protect"
 )
 
 type testRepo struct {
@@ -27,6 +28,10 @@ type testRepo struct {
 	readers   map[int64]bool
 	writers   map[int64]bool
 	pushLimit int64 // returned as RepoAccess.PushLimit
+	// pushRules and hooksDir are returned to writers as
+	// RepoAccess.PushRules and RepoAccess.HooksDir.
+	pushRules []protect.Rule
+	hooksDir  string
 }
 
 type fakeCredential struct {
@@ -102,6 +107,8 @@ func (m *mockBackend) ResolveRepoAccess(_ context.Context, owner, repo string, u
 		}
 		if r.writers[user.UserID] {
 			access.CanWrite = true
+			access.PushRules = r.pushRules
+			access.HooksDir = r.hooksDir
 		}
 	}
 	return access, nil

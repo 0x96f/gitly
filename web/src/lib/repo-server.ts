@@ -7,7 +7,7 @@ import { getThemeMode } from "./theme";
 import type { CommitDetail, CommitsResponse, RepoOverview, TreeResponse } from "./types/api";
 import type { BlobResponse, BranchInfo, TagInfo } from "./types/git";
 import type { Label } from "./types/issue";
-import type { Collaborator, Repo } from "./types/repo";
+import type { BranchProtection, Collaborator, Repo } from "./types/repo";
 import type { User } from "./types/user";
 
 function getCookieHeader(): string | undefined {
@@ -494,6 +494,7 @@ export const getRepoForksFn = createServerFn({ method: "GET" })
 
 export interface RepoSettingsLoaderData {
   collaborators: Collaborator[];
+  branchProtections: BranchProtection[];
   labels: Label[];
   branches: BranchInfo[];
 }
@@ -502,10 +503,13 @@ export const getRepoSettingsDataFn = createServerFn({ method: "GET" })
   .validator((input: { owner: string; repo: string }) => input)
   .handler(async ({ data }): Promise<RepoSettingsLoaderData> => {
     const cookie = getCookieHeader();
-    const [collabRes, labelsRes, branchesRes] = await Promise.all([
+    const [collabRes, protectionsRes, labelsRes, branchesRes] = await Promise.all([
       api.repos
         .listCollaborators(data.owner, data.repo, { cookie })
         .catch(() => ({ collaborators: [] })),
+      api.repos
+        .listBranchProtections(data.owner, data.repo, { cookie })
+        .catch(() => ({ branch_protections: [] })),
       api.labels
         .list(data.owner, data.repo, { cookie })
         .catch(() => ({ labels: [] })),
@@ -515,6 +519,7 @@ export const getRepoSettingsDataFn = createServerFn({ method: "GET" })
     ]);
     return {
       collaborators: collabRes.collaborators ?? [],
+      branchProtections: protectionsRes.branch_protections ?? [],
       labels: labelsRes.labels ?? [],
       branches: branchesRes.branches ?? [],
     };

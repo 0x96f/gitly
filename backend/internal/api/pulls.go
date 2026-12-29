@@ -12,6 +12,7 @@ import (
 	"gitly/internal/api/types"
 	"gitly/internal/git"
 	"gitly/internal/mail"
+	"gitly/internal/protect"
 	"gitly/internal/store"
 )
 
@@ -899,7 +900,8 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Delete the head branch only after the merge is recorded. Best effort.
-	if allowDeleteBranch {
+	// A branch protected for the merger in the head repo is kept.
+	if allowDeleteBranch && s.headBranchDeletable(txCtx, pr.HeadRepoID, pr.HeadBranch, user.ID) {
 		s.git.DeleteHeadBranch(txCtx, repo.ID, pr.BaseBranch, pr.HeadRepoID, pr.HeadBranch)
 	}
 
@@ -1033,4 +1035,26 @@ func (s *Server) handleSetPRReviewers(w http.ResponseWriter, r *http.Request) {
 	s.notifier.reviewRequested(repo, pr, user, added)
 
 	writeJSON(w, http.StatusOK, types.ReviewersResponse{Reviewers: reviewers})
+}
+
+// headBranchDeletable reports whether userID may delete headBranch of the
+// head repo under its protected branch rules. A failure to load the rules
+// counts as "no", so the best effort deletion is skipped.
+func (s *Server) headBranchDeletable(ctx context.Context, headRepoID int64, headBranch string, userID int64) bool {
+	rules, err := s.store.PushRulesForUser(ctx, headRepoID, userID)
+	if err != nil {
+		log.Printf("merge: load push rules for head repo %d: %v", headRepoID, err)
+		return false
+	}
+	const oldID = "1111111111111111111111111111111111111111"
+	zero := strings.Repeat("0", len(oldID))
+	noAncestry := func(context.Context, string, string) (bool, error) {
+		return false, errors.New("ancestry is not checked for a deletion")
+	}
+	err = protect.Check(ctx, rules, protect.RefUpdate{Ref: "refs/heads/" + headBranch, Old: oldID, New: zero}, noAncestry)
+	if err != nil {
+		log.Printf("merge: keeping head branch %q of repo %d: %v", headBranch, headRepoID, err)
+		return false
+	}
+	return true
 }

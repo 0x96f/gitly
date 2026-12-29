@@ -25,7 +25,7 @@
   2. For a cross-fork PR whose author can no longer read the head repo, returns 409 (see **Head access** above).
   3. Best-effort `SyncPRHead`, then updates `base_sha` and `head_sha`.
   4. Picks `refs/pull/<n>/head` as the head ref (falls back to `head_sha`).
-  5. Decides whether the head branch may be deleted. If `delete_branch` is true, it is allowed when the PR is same-repo, or when the merger has write access to the head repo (`Store.CanWriteRepo`).
+  5. Decides whether the head branch may be deleted. If `delete_branch` is true, it is allowed when the PR is same-repo, or when the merger has write access to the head repo (`Store.CanWriteRepo`). It is also skipped when the head branch is protected for the merger in the head repo, or when the rules cannot be loaded (`headBranchDeletable`). The merge still succeeds. Merging into a protected base branch is allowed ([git.md](git.md#protected-branches)).
   6. `Engine.PrepareMerge` builds the merge commit without moving any branch. Default title: `Merge pull request #<n>: <title>`.
   7. `MarkPullRequestMergedThen` runs one database transaction. It marks the PR merged (merge SHA, strategy, merger, and time) and moves the base branch with `UpdateBranch` right before the commit. If the Git move or the commit fails, the PR stays open and the base branch is back where it was ([git.md](git.md#merge-strategies-preparemerge-updatebranch-deleteheadbranch)).
   8. `DeleteHeadBranch` if step 5 allowed it, then `TouchRepoUpdatedAt`, the merge email, and `OnPush`, so other PRs that use the base repo as head repo are re-synced.

@@ -107,6 +107,18 @@ For reads, an unauthorized viewer of a private repo always gets `404 not found`,
 
 Status codes used by `resolveRepo`: 404 not found or not readable, 401 `authentication required` for anonymous callers on write or owner routes, 403 `repository write permission required` / `repository owner permission required` / `token lacks repo:write scope`.
 
+## Protected branches
+
+Owners restrict force pushes, deletion, and direct pushes on chosen branches ([git.md](git.md#protected-branches)). The security points:
+
+- **One place enforces it.** Both Git transports run `receive-pack` with a `pre-receive` hook when rules apply to the pusher. The REST API cannot change branches, except the merge, which is the pull request path.
+- **Fails closed.** A push is rejected, not allowed, when the server cannot load the rules (HTTP 500, SSH `ERROR: repository not found`), when the hooks directory is missing or not absolute (HTTP 500, SSH `ERROR: internal server error`), or when the hook cannot read its rules, its input, or the ancestry (the hook declines the push). A rule load error also fails fetches by a writer, because the rules are loaded with the access check.
+- **The rules reach the hook through the environment, not the client.** The server builds git's environment from scratch and adds `GITLYHOOK_RULES` itself. A client cannot set it: Git HTTP does not copy request headers into the environment, and SSH accepts only `GIT_PROTOCOL` in `env` requests. The hook reads no config and no database. The name has no `GITLY_` prefix, so the deploy env coverage test does not treat it as a setting.
+- **The hook is a symlink to the running binary** in `<GITLY_DATA_DIR>/git-hooks`, made at each start. Startup fails if it cannot be made. The directory is outside the repos, and `core.hooksPath` is passed per push, so repo-local hooks never run.
+- **Management is owner only.** Bypass users must be active and have write access when added. The owner has no automatic exemption.
+- **Hostile input.** The hook limits stdin to 100000 lines of at most 4096 bytes, takes only 40 or 64 character lowercase hex IDs (which also keeps them from being read as git options), and `DecodeRules` rejects unknown fields and invalid patterns. Patterns are checked on create (`ValidatePattern`).
+- **Known gap.** Matching is case-sensitive, which can be dodged on a case-insensitive filesystem ([known-issues.md](known-issues.md)).
+
 ## Rate limiting
 
 `auth.RateLimiter` is an in-memory sliding window per key. State is lost on restart and not shared across processes.

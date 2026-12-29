@@ -57,7 +57,7 @@ Rules for new migrations:
 
 ## Schema overview
 
-Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. `003_pr_approvals.sql` adds the PR approval settings. `004_two_factor.sql` adds the two-factor tables. `005_user_avatars.sql` adds `users.avatar_key`. `006_pinned_repos.sql` adds `pinned_repos`. `007_profile_readme.sql` adds `users.profile_readme`. `008_attachments_uploader_index.sql` adds an index on `attachments.uploader_id`. `009_repo_disk_size.sql` adds `repositories.disk_size`. Timestamps are `TEXT` (see conventions below).
+Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and the link-claim columns on `invite_tokens`. `003_pr_approvals.sql` adds the PR approval settings. `004_two_factor.sql` adds the two-factor tables. `005_user_avatars.sql` adds `users.avatar_key`. `006_pinned_repos.sql` adds `pinned_repos`. `007_profile_readme.sql` adds `users.profile_readme`. `008_attachments_uploader_index.sql` adds an index on `attachments.uploader_id`. `009_repo_disk_size.sql` adds `repositories.disk_size`. `010_protected_branches.sql` adds `protected_branches` and `protected_branch_bypass`. Timestamps are `TEXT` (see conventions below).
 
 **Accounts and credentials**
 
@@ -81,6 +81,8 @@ Most tables are in `001_initial.sql`. `002_notifications.sql` adds `watches` and
 | `stars` | Stars | Primary key `(user_id, repo_id)`. |
 | `pinned_repos` | Repos a user pins to their profile | Primary key `(user_id, repo_id)`, `UNIQUE(user_id, position)`. `position` starts at 0 and sets the display order. Cascade on user and repo delete. `SetPinnedRepos` replaces all of a user's pins in one transaction, allows at most `MaxPinnedRepos` (6), and accepts only repos the user owns. `ListPinnedRepos` also filters on `owner_id`, so a pin for a repo the user no longer owns is not shown. |
 | `watches` | Who gets email about a repo | Primary key `(user_id, repo_id)`. Cascade on user and repo delete. A repo's creator watches it from the start (`CreateRepo`, including forks). The migration made every existing owner watch their repos. |
+| `protected_branches` | Protected branch rules | `UNIQUE(repo_id, pattern)`. `pattern` is a branch name or glob. `require_pull_request` is a 0/1 int. Cascade on repo delete. See [git.md](git.md#protected-branches). |
+| `protected_branch_bypass` | Users who skip one rule | Primary key `(rule_id, user_id)`, with an index on `user_id`. Cascade on rule and user delete. |
 | `labels` | Per-repo labels | `UNIQUE(repo_id, name)`, `NOCASE`. `color` is 6 hex digits without `#`. |
 | `attachments` | Uploaded files metadata | `id` is a TEXT UUID. Cascade on repo delete. `handleDeleteRepo` also deletes the stored objects, best effort. |
 

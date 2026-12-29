@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -21,11 +22,18 @@ import (
 	"gitly/internal/git"
 	"gitly/internal/gitssh"
 	"gitly/internal/mail"
+	"gitly/internal/protect"
 	"gitly/internal/storage"
 	"gitly/internal/store"
 )
 
 func main() {
+	// Git starts this binary as the pre-receive hook through a symlink
+	// named pre-receive. The hook needs no config and no database: the
+	// server passes the pusher's rules in the environment.
+	if protect.IsHookInvocation(os.Args[0]) {
+		os.Exit(protect.RunPreReceive(context.Background(), os.Stdin, os.Stderr, os.Getenv))
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "gitly: %v\n", err)
 		os.Exit(1)
@@ -320,6 +328,18 @@ func cmdServe() error {
 		return fmt.Errorf("attachment storage: %w", err)
 	}
 	apiServer := api.NewServer(cfg, st, engine, api.WithMailer(mailer), api.WithStorage(attachments))
+
+	// Protected branch rules run as a pre-receive hook: a symlink to this
+	// binary in <data dir>/git-hooks. Git runs hooks from the repo dir, so
+	// the path must be absolute.
+	hooksDir, err := filepath.Abs(filepath.Join(cfg.DataDir, "git-hooks"))
+	if err != nil {
+		return fmt.Errorf("hooks dir: %w", err)
+	}
+	if err := protect.InstallHook(hooksDir); err != nil {
+		return fmt.Errorf("install pre-receive hook: %w", err)
+	}
+	apiServer.Transport().SetHooksDir(hooksDir)
 
 	// api.NewServer passes cfg.MaxPushSize to the Git HTTP handler.
 	sshServer, err := gitssh.NewServer(cfg.SSHAddr, cfg.SSHHostKeyPath(), engine, apiServer.Transport().SSHBackend(),

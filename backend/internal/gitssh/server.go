@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"gitly/internal/git"
+	"gitly/internal/protect"
 )
 
 const (
@@ -59,6 +61,14 @@ type RepoAccess struct {
 	// repo. 0 means only the server's own limit applies. The backend uses
 	// it to enforce per-repo and per-user size limits.
 	PushLimit int64
+	// PushRules are the protected branch rules that apply to this pusher.
+	// When it is not empty, receive-pack runs the pre-receive hook in
+	// HooksDir with these rules. Empty means no hook runs.
+	PushRules []protect.Rule
+	// HooksDir is the absolute directory that holds the pre-receive hook.
+	// A push with PushRules but no HooksDir is refused, so protection is
+	// never skipped.
+	HooksDir string
 }
 
 // Backend decouples the Git SSH server from storage internals.
@@ -545,15 +555,25 @@ func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd stri
 		return 1
 	}
 
+	env := gitEnv(gitProtocol)
 	subcmd := strings.TrimPrefix(cmdName, "git-")
 	args := []string{subcmd, repoPath}
 	if cmdName == cmdReceivePack {
+		hookArgs, hookEnv, err := preReceiveHook(access.PushRules, access.HooksDir, env)
+		if err != nil {
+			// Fail closed: never run a push without its protection.
+			log.Printf("git ssh: repo %d: %v", access.RepoID, err)
+			_, _ = io.WriteString(ch.Stderr(), "ERROR: internal server error\n")
+			return 1
+		}
+		env = hookEnv
 		// git stops reading and rejects the push once the pack passes the
 		// limit, before any ref is updated.
 		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", s.pushLimit(access))}, args...)
+		args = append(hookArgs, args...)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = gitEnv(gitProtocol)
+	cmd.Env = env
 	cmd.Stdout = ch
 	cmd.Stderr = ch.Stderr()
 
@@ -585,6 +605,8 @@ func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd stri
 		return 1
 	}
 
+	// receive-pack also exits 0 when the pre-receive hook declines the
+	// push. OnPush then finds no ref changed, which is harmless.
 	if cmdName == cmdReceivePack {
 		s.backend.OnPush(ctx, access.RepoID, userID)
 	}
@@ -693,6 +715,31 @@ func sendExitStatus(ch ssh.Channel, code uint32) {
 	_, _ = ch.SendRequest("exit-status", false, payload)
 }
 
+// preReceiveHook returns the git arguments and the child environment that
+// make receive-pack run the protected branch hook for rules. env is the
+// environment gitEnv built; the result is a copy with the rules added. The
+// rules are encoded per push, because they depend on the pusher. With no
+// rules it returns no arguments and env unchanged. With rules but no
+// absolute hooksDir it returns an error, and the caller must refuse the
+// push.
+func preReceiveHook(rules []protect.Rule, hooksDir string, env []string) ([]string, []string, error) {
+	if len(rules) == 0 {
+		return nil, env, nil
+	}
+	if hooksDir == "" || !filepath.IsAbs(hooksDir) {
+		return nil, nil, fmt.Errorf("protected branch rules apply but the hooks dir %q is not an absolute path; push refused", hooksDir)
+	}
+	encoded, err := protect.EncodeRules(rules)
+	if err != nil {
+		return nil, nil, err
+	}
+	args := []string{"-c", "core.hooksPath=" + hooksDir}
+	out := append(append([]string(nil), env...), protect.EnvRules+"="+encoded)
+	return args, out, nil
+}
+
+// gitEnv builds the environment of a git child from scratch, so no server
+// or client variable leaks into git or its hooks.
 func gitEnv(protocol string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),

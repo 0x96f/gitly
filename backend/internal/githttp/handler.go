@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"gitly/internal/auth"
 	"gitly/internal/git"
+	"gitly/internal/protect"
 )
 
 const (
@@ -33,6 +36,14 @@ type RepoAccess struct {
 	// repo. 0 means only the handler's own limit applies. The backend uses
 	// it to enforce per-repo and per-user size limits.
 	PushLimit int64
+	// PushRules are the protected branch rules that apply to this pusher.
+	// When it is not empty, receive-pack runs the pre-receive hook in
+	// HooksDir with these rules. Empty means no hook runs.
+	PushRules []protect.Rule
+	// HooksDir is the absolute directory that holds the pre-receive hook.
+	// A push with PushRules but no HooksDir is refused, so protection is
+	// never skipped.
+	HooksDir string
 }
 
 // AuthUser represents an authenticated Git HTTP user.
@@ -237,8 +248,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pusherID = user.UserID
 		}
 		// access comes from this request, so a receive-pack POST uses the
-		// PushLimit the backend worked out for this push.
-		h.serveRPC(w, r, service, repoPath, access.RepoID, pusherID, h.pushLimit(access))
+		// PushLimit and PushRules the backend worked out for this push.
+		h.serveRPC(w, r, service, repoPath, pusherID, access)
 	default:
 		http.Error(w, "not found", http.StatusNotFound)
 	}
@@ -400,9 +411,23 @@ func (h *Handler) serveInfoRefs(w http.ResponseWriter, r *http.Request, service,
 	_, _ = w.Write(stdout.Bytes())
 }
 
-// serveRPC runs upload-pack or receive-pack for one POST. pushLimit is the
-// largest pack a push may send; it is at least 1.
-func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repoPath string, repoID, pusherID, pushLimit int64) {
+// serveRPC runs upload-pack or receive-pack for one POST. access is the
+// repo access resolved for this request.
+func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repoPath string, pusherID int64, access *RepoAccess) {
+	pushLimit := h.pushLimit(access)
+	env := gitEnv(r.Header.Get("Git-Protocol"))
+	var hookArgs []string
+	if service == serviceReceivePack {
+		var err error
+		hookArgs, env, err = preReceiveHook(access.PushRules, access.HooksDir, env)
+		if err != nil {
+			// Fail closed: never run a push without its protection.
+			log.Printf("git http: repo %d: %v", access.RepoID, err)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
+	}
+
 	// Cap the body both as sent and after gzip decoding. The first cap
 	// stops a client that streams endless bytes, the second a gzip bomb.
 	limit := h.bodyLimit(service, pushLimit)
@@ -427,9 +452,10 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repo
 		// git stops reading and rejects the push once the pack passes
 		// the limit, before any ref is updated.
 		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", pushLimit)}, args...)
+		args = append(hookArgs, args...)
 	}
 	cmd := exec.CommandContext(r.Context(), "git", args...)
-	cmd.Env = gitEnv(r.Header.Get("Git-Protocol"))
+	cmd.Env = env
 	cmd.Stdin = body
 
 	var stderr bytes.Buffer
@@ -453,8 +479,10 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repo
 	_, copyErr := io.Copy(w, stdout)
 	waitErr := cmd.Wait()
 
+	// receive-pack also exits 0 when the pre-receive hook declines the
+	// push. OnPush then finds no ref changed, which is harmless.
 	if copyErr == nil && waitErr == nil && service == serviceReceivePack {
-		h.backend.OnPush(r.Context(), repoID, pusherID)
+		h.backend.OnPush(r.Context(), access.RepoID, pusherID)
 	}
 }
 
@@ -528,6 +556,31 @@ func pktLine(s string) string {
 	return fmt.Sprintf("%04x%s", len(s)+4, s)
 }
 
+// preReceiveHook returns the git arguments and the child environment that
+// make receive-pack run the protected branch hook for rules. env is the
+// environment gitEnv built; the result is a copy with the rules added. The
+// rules are encoded per push, because they depend on the pusher. With no
+// rules it returns no arguments and env unchanged. With rules but no
+// absolute hooksDir it returns an error, and the caller must refuse the
+// push.
+func preReceiveHook(rules []protect.Rule, hooksDir string, env []string) ([]string, []string, error) {
+	if len(rules) == 0 {
+		return nil, env, nil
+	}
+	if hooksDir == "" || !filepath.IsAbs(hooksDir) {
+		return nil, nil, fmt.Errorf("protected branch rules apply but the hooks dir %q is not an absolute path; push refused", hooksDir)
+	}
+	encoded, err := protect.EncodeRules(rules)
+	if err != nil {
+		return nil, nil, err
+	}
+	args := []string{"-c", "core.hooksPath=" + hooksDir}
+	out := append(append([]string(nil), env...), protect.EnvRules+"="+encoded)
+	return args, out, nil
+}
+
+// gitEnv builds the environment of a git child from scratch, so no server
+// or client variable leaks into git or its hooks.
 func gitEnv(protocol string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),

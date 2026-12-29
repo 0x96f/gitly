@@ -179,6 +179,21 @@ The archive handler writes headers and the 200 status before it starts `git arch
 
 Merge errors: 409 `pull request is not open`, 409 `merge conflict`, 409 `ref changed concurrently, please retry`, 400 for an invalid strategy.
 
+## Protected branches
+
+All routes are owner only (`resolveRepo` with `requireOwner`). A private repo the viewer cannot read gives 404, an anonymous caller gets 401, a reader who is not the owner gets 403, and a PAT without `repo:write` gets 403. How rules work: [git.md](git.md#protected-branches).
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/repos/{o}/{r}/branch-protections` | `{"branch_protections": [...]}`. Each rule is `{id, pattern, require_pull_request, bypass_users, created_at, updated_at}`. `bypass_users` is a list of public users, never null. |
+| POST | `/repos/{o}/{r}/branch-protections` | Body `{pattern, require_pull_request}`. 201 `{"branch_protection"}`. 400 for a bad pattern. 409 if the repo already has a rule with that pattern. |
+| PATCH | `/repos/{o}/{r}/branch-protections/{id}` | Any of `pattern`, `require_pull_request`. `{"branch_protection"}`. Same 400 and 409 as create. |
+| DELETE | `/repos/{o}/{r}/branch-protections/{id}` | `{"ok": true}` |
+| POST | `/repos/{o}/{r}/branch-protections/{id}/bypass` | Body `{username}`. Adds the user to the rule's bypass list and returns `{"branch_protection"}`. The user must be active and have write access now, else 422 `user must have write access to this repository`. 404 for an unknown user. |
+| DELETE | `/repos/{o}/{r}/branch-protections/{id}/bypass/{username}` | Returns `{"branch_protection"}`. 404 for an unknown user or a user who is not on the list. |
+
+A rule ID that does not exist, belongs to another repo, or is not a number gives 404.
+
 ## Attachments
 
 | Method | Path | Auth | Notes |

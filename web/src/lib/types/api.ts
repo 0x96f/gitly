@@ -15,7 +15,7 @@ import type {
 } from "./git";
 import type { DashboardIssue, Issue, IssueComment, Label } from "./issue";
 import type { DashboardPR, PRComment, PRInlineComment, PRReview, PRReviewer, PullRequest } from "./pull";
-import type { Collaborator, Repo } from "./repo";
+import type { BranchProtection, Collaborator, Repo } from "./repo";
 import type { PersonalAccessToken, SSHKey, User } from "./user";
 
 // types.go
@@ -53,6 +53,14 @@ export interface RepoResponse {
 
 export interface CollaboratorsResponse {
   collaborators: Collaborator[];
+}
+
+export interface BranchProtectionsResponse {
+  branch_protections: BranchProtection[];
+}
+
+export interface BranchProtectionResponse {
+  branch_protection: BranchProtection;
 }
 
 export interface CollaboratorResponse {

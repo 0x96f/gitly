@@ -12,6 +12,7 @@ import (
 	"gitly/internal/git"
 	"gitly/internal/githttp"
 	"gitly/internal/gitssh"
+	"gitly/internal/protect"
 	"gitly/internal/store"
 )
 
@@ -27,6 +28,28 @@ type TransportAdapter struct {
 	// off. NewServer sets them from the config.
 	maxRepoSize int64
 	repoQuota   int64
+
+	// hooksDir is the absolute directory that holds the pre-receive hook
+	// symlink. SetHooksDir sets it before serving. While it is empty, a
+	// push that protected branch rules apply to is refused.
+	hooksDir string
+}
+
+// SetHooksDir sets the absolute directory that holds the pre-receive hook
+// (see protect.InstallHook). Call it before the transports serve requests:
+// it is not safe to call while requests run.
+func (t *TransportAdapter) SetHooksDir(dir string) {
+	t.hooksDir = dir
+}
+
+// PushRules returns the protected branch rules of repoID that apply to
+// userID, that is, every rule whose bypass list does not include userID.
+func (t *TransportAdapter) PushRules(ctx context.Context, repoID, userID int64) ([]protect.Rule, error) {
+	rules, err := t.store.PushRulesForUser(ctx, repoID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("load push rules: %w", err)
+	}
+	return rules, nil
 }
 
 // NewTransportAdapter constructs a TransportAdapter.
@@ -337,6 +360,12 @@ func (h *httpTransportBackend) ResolveRepoAccess(ctx context.Context, owner, rep
 	}
 	if canWrite {
 		access.PushLimit = h.t.pushLimit(ctx, repo)
+		// Fail closed: without the rules a push could skip protection.
+		access.PushRules, err = h.t.PushRules(ctx, repo.ID, *viewerID)
+		if err != nil {
+			return nil, err
+		}
+		access.HooksDir = h.t.hooksDir
 	}
 	return access, nil
 }
@@ -389,6 +418,12 @@ func (s *sshTransportBackend) ResolveRepoAccess(ctx context.Context, owner, repo
 	}
 	if canWrite {
 		access.PushLimit = s.t.pushLimit(ctx, repo)
+		// Fail closed: without the rules a push could skip protection.
+		access.PushRules, err = s.t.PushRules(ctx, repo.ID, userID)
+		if err != nil {
+			return nil, err
+		}
+		access.HooksDir = s.t.hooksDir
 	}
 	return access, nil
 }

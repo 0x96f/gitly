@@ -6,6 +6,7 @@ These are facts about the current code that are easy to trip over. "Open issues"
 
 - **Queued email can be lost.** Notifications wait in an in-memory queue (256 messages). A crash or a full queue drops them, and a failed send is retried only once. Forgot-password email uses the same queue, so a burst of notifications (for example many @mentions) can drop reset emails for other users. Invite and admin reset emails are sent before the response, so the admin sees a failure.
 - **Edits can repeat a mention email.** Gitly does not store who was mentioned. An edit compares the old and new text, so removing a mention and adding it back in two edits emails that user again each time ([issues-and-pulls.md](issues-and-pulls.md#email-notifications)).
+- **Protected branches can be dodged on a case-insensitive filesystem.** Rules match branch names with a case-sensitive compare. On a case-insensitive filesystem (for example some macOS dev setups), a push to `MAIN` may write the same loose ref file as `main`, so `MAIN` does not match a rule for `main`. Linux deployments are not affected ([git.md](git.md#protected-branches)).
 
 ## By design
 

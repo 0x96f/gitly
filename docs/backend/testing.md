@@ -44,6 +44,16 @@ cd backend && go test ./internal/git
 | `internal/git/size_test.go` | `RepoSize` on a real repo and the `git count-objects -v` parser |
 | `internal/git/trash_test.go` | `TrashRepo`, `RestoreRepo`, `PurgeTrash`, and `SweepTrash` on real directories, and hostile trash paths |
 | `internal/githttp/push_limit_test.go`, `internal/gitssh/push_limit_test.go` | The push limit as `receive.maxInputSize` over each transport, and the body cap on Git HTTP |
+| `internal/protect/protect_test.go` | `IsZeroID`, `Matches` (glob rules, `*` and `?` not crossing `/`), `ValidatePattern`, the `Check` cases (force push, delete, create, require pull request, several rules, non-branch refs), rule JSON round trip, and hostile `DecodeRules` input |
+| `internal/protect/hook_test.go` | `RunPreReceive` against a real repo, the rules env var (unset, unreadable), malformed stdin, non-hex IDs in the ancestry check, `InstallHook` (symlink, replacing an existing path), and `IsHookInvocation` |
+| `internal/store/branch_protections_test.go` | Rule create, list, update, and delete, duplicate and invalid patterns, rules of another repo returning not found, the bypass list, and cascade on repo delete |
+| `internal/api/branch_protections_test.go` | The branch protection endpoints as owner, access control (anonymous, reader, non-owner, private repo, read-only PAT), hostile input, and the bypass list including the write access check |
+| `internal/api/merge_protected_test.go` | Merging with `delete_branch` keeps a head branch that is protected for the merger |
+| `internal/api/protected_push_test.go` | Real pushes through the API server over HTTP: force push and delete rejected, require pull request, bypass users, fail closed with no hooks dir, and the `PushRules` that `ResolveRepoAccess` returns |
+| `internal/githttp/protected_push_test.go` | The pre-receive hook over Git HTTP with a mock backend: rejected pushes and messages, fail closed with no hooks dir, a clean git environment, and server env rules not weakening protection |
+| `internal/gitssh/protected_push_test.go` | The same over SSH: rejected pushes, fail closed with no hooks dir, an `env` request that cannot set the rules, and a clean git environment |
+
+**Hook binary in tests.** The `api`, `githttp`, and `gitssh` test packages each have a `TestMain` (in `main_test.go`). When the test binary is started through a symlink named `pre-receive`, it runs `protect.RunPreReceive` instead of the tests. Protected branch tests use `protect.InstallHook` to make that symlink, so git runs the test binary as the hook, as it runs the gitly binary in production.
 
 **Shared helpers.** Test helpers are local to each package (there is no shared test package). In `internal/api` (package `api_test`):
 

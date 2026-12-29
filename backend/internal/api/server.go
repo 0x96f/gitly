@@ -357,6 +357,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/repos/{owner}/{repo}/collaborators", s.handleAddCollaborator)
 	s.mux.HandleFunc("DELETE /api/v1/repos/{owner}/{repo}/collaborators/{username}", s.handleRemoveCollaborator)
 
+	// Protected branches (owner only)
+	s.mux.HandleFunc("GET /api/v1/repos/{owner}/{repo}/branch-protections", s.handleListBranchProtections)
+	s.mux.HandleFunc("POST /api/v1/repos/{owner}/{repo}/branch-protections", s.handleCreateBranchProtection)
+	s.mux.HandleFunc("PATCH /api/v1/repos/{owner}/{repo}/branch-protections/{id}", s.handleUpdateBranchProtection)
+	s.mux.HandleFunc("DELETE /api/v1/repos/{owner}/{repo}/branch-protections/{id}", s.handleDeleteBranchProtection)
+	s.mux.HandleFunc("POST /api/v1/repos/{owner}/{repo}/branch-protections/{id}/bypass", s.handleAddBranchProtectionBypass)
+	s.mux.HandleFunc("DELETE /api/v1/repos/{owner}/{repo}/branch-protections/{id}/bypass/{username}", s.handleRemoveBranchProtectionBypass)
+
 	// Watch, Star & Fork
 	s.mux.HandleFunc("PUT /api/v1/repos/{owner}/{repo}/watch", s.handleWatchRepo)
 	s.mux.HandleFunc("DELETE /api/v1/repos/{owner}/{repo}/watch", s.handleUnwatchRepo)

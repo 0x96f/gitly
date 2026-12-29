@@ -17,6 +17,16 @@ type CollaboratorResponse struct {
 	Collaborator *store.Collaborator `json:"collaborator"`
 }
 
+// BranchProtectionsResponse wraps the protected branch rules of a repository.
+type BranchProtectionsResponse struct {
+	BranchProtections []store.BranchProtection `json:"branch_protections"`
+}
+
+// BranchProtectionResponse wraps one protected branch rule.
+type BranchProtectionResponse struct {
+	BranchProtection *store.BranchProtection `json:"branch_protection"`
+}
+
 // WatchResponse reports whether the viewer now watches a repository.
 type WatchResponse struct {
 	Watching bool `json:"watching"`

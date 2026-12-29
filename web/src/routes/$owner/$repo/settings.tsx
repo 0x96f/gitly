@@ -28,6 +28,7 @@ import {
 } from "~/components/ui";
 import { api } from "~/lib/api";
 import { ApiError } from "~/lib/api/client";
+import { ProtectedBranchesCard } from "~/components/repo-settings/ProtectedBranchesCard";
 import { getRepoSettingsDataFn } from "~/lib/repo-server";
 import type { Label } from "~/lib/types/issue";
 import type { Collaborator, CollaboratorPermission } from "~/lib/types/repo";
@@ -884,6 +885,12 @@ function RepoSettingsPage() {
           )}
         </div>
       </section>
+
+      <ProtectedBranchesCard
+        owner={owner}
+        repo={repoName}
+        initialRules={initialData.branchProtections}
+      />
 
       {/* 3. Labels Card */}
       <section className="tngl-card overflow-hidden">

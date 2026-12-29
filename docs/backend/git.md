@@ -142,6 +142,51 @@ The commit author and committer are the merging user (display name or username, 
 
 ---
 
+## Protected branches
+
+Package `backend/internal/protect`. The repo owner sets rules for branches. A rule is a pattern and a flag. The rules are stored in `protected_branches` and `protected_branch_bypass` ([schema](database.md#schema-overview)), and managed through [the API](api.md#protected-branches). Git enforces them in a `pre-receive` hook.
+
+### Rules
+
+- A pattern is a branch name without `refs/heads/`, either exact (`main`) or a glob (`release/*`). Matching uses `path.Match`, so `*` and `?` do not cross `/`. Matching is case-sensitive. `ValidatePattern` rejects an empty pattern, one over 255 bytes, spaces and control characters, a `refs/` prefix, a leading `/` or `-`, a trailing `/`, `..`, `//`, `\`, and a bad glob.
+- Every protected branch rejects force pushes (an update that is not a fast-forward) and deletion.
+- With `require_pull_request`, a rule also rejects any update to an existing branch, so changes must come through a merged pull request.
+- Creating a branch that matches a rule is always allowed.
+- Only `refs/heads/*` is checked. Tags are never protected.
+- When several rules match a branch, each one is checked. The first violation blocks the update.
+- A rule has a bypass list of users. A listed user does not get that rule, and still gets the others. The repo owner is not exempt unless on the list.
+
+### The hook
+
+- At `serve` start, `cmdServe` calls `protect.InstallHook` on `<GITLY_DATA_DIR>/git-hooks` (made absolute). It creates `pre-receive` there as a symlink to the running binary, swapped in with a rename so a running push never sees a missing hook. If this fails, startup fails. `SetHooksDir` then gives the path to the transport adapter.
+- When rules apply to a pusher, both transports start `git receive-pack` with `-c core.hooksPath=<dir>` and put the rules in the environment as JSON in `GITLYHOOK_RULES`. The name has no `GITLY_` prefix on purpose. It is set per push and is not a deploy setting, so the [env coverage test](../../AGENTS.md#cross-app-rules) must ignore it. With no rules, no hook runs.
+- `main` checks `protect.IsHookInvocation(os.Args[0])` before anything else. When the binary is started as `pre-receive`, it runs `protect.RunPreReceive` and exits. It reads no config and no database.
+- The hook reads `<old> <new> <ref>` lines from stdin and runs `Check` on each. An all-zero new ID is a deletion, and an all-zero old ID is a create. For any other update it asks `git merge-base --is-ancestor <old> <new>` in the hook's own environment, so it sees the pushed objects in git's quarantine. Not an ancestor means a force push. The ancestry check runs at most once per ref.
+- The hook reports every blocked ref, then exits 1, so one blocked ref rejects the whole push. The client sees:
+
+```text
+remote: gitly: branch "main" is protected by rule "main": force pushes are not allowed
+ ! [remote rejected] main -> main (pre-receive hook declined)
+```
+
+The other reasons are `deleting a protected branch is not allowed` and `changes must be made through a pull request`.
+
+### Fails closed
+
+The push is rejected when:
+
+- The rules in `GITLYHOOK_RULES` cannot be decoded (not one JSON array, unknown fields, trailing data, or a bad pattern): `gitly: protected branch rules are unreadable; push rejected`.
+- The stdin is malformed (a line that is not three fields with hex IDs, a line over 4096 bytes, or more than 100000 lines), or the ancestry check fails: `gitly: could not check protected branch rules: push rejected`.
+- The server cannot load the rules, or has no absolute hooks directory. See the HTTP and SSH sections below for the status each transport returns.
+
+An unset `GITLYHOOK_RULES` means no rules apply and the hook accepts the push. The server sets the variable on every push that has rules, and builds the git child's environment from scratch, so a client cannot clear or change it. Over SSH, `env` requests cannot set it either.
+
+### Merging
+
+A merge into a protected base branch is allowed, because a pull request is the permitted path. The "delete head branch" step is skipped when the head branch is protected for the merger in the head repo, or when the rules cannot be loaded. The merge still succeeds ([issues-and-pulls.md](issues-and-pulls.md#pull-requests)). The merge moves the base branch with `git update-ref`, not through `receive-pack`, so the hook does not run for it.
+
+---
+
 ## Git transports
 
 Both transports run `git upload-pack` or `git receive-pack` against the bare repo. They share the same authorization ideas but have separate code.
@@ -173,7 +218,9 @@ Wrong methods return 405. Any other `service` value returns 403 `service not all
 
 A nonexistent repo and an unreadable private repo look the same to anonymous callers (401) and to signed-in users (404).
 
-**Protocol.** `info/refs` runs git with the request's `Git-Protocol` header as `GIT_PROTOCOL`, but only if it contains just letters, digits, and `= : . - _` (max 128 chars). The POST body can be gzip-encoded (`Content-Encoding: gzip`). The handler streams git's stdout to the response. After a successful `receive-pack` (no copy error and git exited cleanly) it calls `Backend.OnPush`.
+**Protocol.** `info/refs` runs git with the request's `Git-Protocol` header as `GIT_PROTOCOL`, but only if it contains just letters, digits, and `= : . - _` (max 128 chars). The POST body can be gzip-encoded (`Content-Encoding: gzip`). The handler streams git's stdout to the response. After a successful `receive-pack` (no copy error and git exited cleanly) it calls `Backend.OnPush`. Git also exits cleanly when the pre-receive hook declines a push, so `OnPush` runs then too. It finds no changed ref.
+
+**Protected branches.** For a user with write access, `RepoAccess` also carries `PushRules` and `HooksDir`. When `PushRules` is not empty, `receive-pack` runs as `git -c core.hooksPath=<HooksDir> ... receive-pack` with the rules in `GITLYHOOK_RULES` ([Protected branches](#protected-branches)). If the rules apply but `HooksDir` is empty or not absolute, the handler logs the problem and answers 500 `internal server error` without starting git. The git child's environment is built from scratch (`gitEnv`), so the client cannot add variables to it.
 
 **Size limits.** The push size limit comes from `GITLY_MAX_PUSH_SIZE` (default and maximum 1 GiB), passed in with `WithMaxPushSize`. For a user with write access, the handler uses the lower of that and `RepoAccess.PushLimit`, which is set from the repo size limits ([Repository size limits](#repository-size-limits)).
 
@@ -189,6 +236,7 @@ A nonexistent repo and an unreadable private repo look the same to anonymous cal
 - **Timeouts:** 15 seconds for the SSH handshake, 10 seconds for the key lookup. After the handshake, the connection is closed when nothing is read or written for 5 minutes (`defaultIdleTimeout`). Each read or write moves the deadline ahead. Each git command runs under its own context, canceled after 1 hour (`defaultCommandTimeout`) or when the connection ends.
 - **Channels:** only `session` channels. Other types are rejected. One connection may have at most 10 session channels open at once (`defaultMaxSessions`). More are rejected with `too many open sessions`.
 - **Push size:** `receive-pack` runs as `git -c receive.maxInputSize=<limit> receive-pack`, with the limit from `GITLY_MAX_PUSH_SIZE` (`WithMaxPushSize`). A larger push is rejected before any ref is updated, as over HTTP. For a user with write access, the limit is also lowered by `RepoAccess.PushLimit` ([Repository size limits](#repository-size-limits)).
+- **Protected branches:** when `RepoAccess.PushRules` is not empty, `receive-pack` runs with `-c core.hooksPath=<HooksDir>` and `GITLYHOOK_RULES` set, as over HTTP ([Protected branches](#protected-branches)). If `HooksDir` is empty or not absolute, the server logs it, writes `ERROR: internal server error` to stderr, and exits with status 1 without starting git. The `env` request cannot set `GITLYHOOK_RULES`, because only `GIT_PROTOCOL` is accepted.
 - **Session requests:**
   - `env`: only `GIT_PROTOCOL` with a safe value is accepted. Others are refused.
   - `pty-req`: refused.
@@ -203,6 +251,8 @@ A nonexistent repo and an unreadable private repo look the same to anonymous cal
 ### `TransportAdapter` and `OnPush`
 
 `api.TransportAdapter` (`transport_adapter.go`) is built once in `NewServer`. `HTTPBackend()` and `SSHBackend()` return thin wrappers around it. Their `OnPush` methods call `TransportAdapter.OnPush(ctx, repoID, pusherID)`. Both transports pass the authenticated user who pushed. The `ctx` argument is ignored. `OnPush` creates its own context with a 30 second timeout, so a client disconnect does not cancel the sync.
+
+The adapter also loads the pusher's protected branch rules. In `ResolveRepoAccess` (HTTP and SSH), a user with write access gets `PushRules` from `TransportAdapter.PushRules`, which calls `Store.PushRulesForUser`, and `HooksDir` from `SetHooksDir`. Like `PushLimit`, this runs on every request from a writer, fetches included. If the rules cannot be loaded, the request fails: HTTP answers 500, and SSH answers `ERROR: repository not found`. The push never runs without its rules.
 
 `OnPush` does, in order. Each step is best effort. A failure is logged as `post-push: repo <id>: ...` (with `PR <id>` for a PR step), and the next step still runs:
 
