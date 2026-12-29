@@ -389,3 +389,39 @@ func TestForkSyncCompareAndMergeStrategies(t *testing.T) {
 		t.Fatalf("expected ErrConflict from MergePR(rebase), got %v", err)
 	}
 }
+
+func TestBranchExists(t *testing.T) {
+	ctx := context.Background()
+	e := NewEngine(t.TempDir())
+	if err := e.InitWithReadme(ctx, 1, "main", "demo", "", "Alice", "alice@example.com"); err != nil {
+		t.Fatalf("InitWithReadme: %v", err)
+	}
+	commitFilesToRepo(t, e, 1, "release/1", map[string][]byte{"a.txt": []byte("a\n")}, "release")
+	if _, err := runGit(ctx, e.RepoPath(1), nil, nil, "tag", "v1", "main"); err != nil {
+		t.Fatalf("tag: %v", err)
+	}
+	if _, err := runGit(ctx, e.RepoPath(1), nil, nil, "tag", "release/1-tag", "main"); err != nil {
+		t.Fatalf("tag: %v", err)
+	}
+
+	cases := map[string]bool{
+		"main":      true,
+		"release/1": true,
+		"release":   false, // a prefix directory is not a branch
+		"Main":      false,
+		"mai":       false,
+		"v1":        false, // a tag is not a branch
+		"main/x":    false,
+	}
+	for name, want := range cases {
+		got, err := e.BranchExists(ctx, 1, name)
+		if err != nil || got != want {
+			t.Errorf("BranchExists(%q) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "-x", "--all"} {
+		if _, err := e.BranchExists(ctx, 1, bad); err == nil {
+			t.Errorf("BranchExists(%q) = nil error", bad)
+		}
+	}
+}

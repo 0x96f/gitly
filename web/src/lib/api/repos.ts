@@ -10,7 +10,7 @@ import type {
   UsersResponse,
   WatchResponse,
 } from "../types/api";
-import type { CollaboratorPermission } from "../types/repo";
+import type { BranchProtectionRules, CollaboratorPermission } from "../types/repo";
 import type { ApiRequestOptions } from "./client";
 import { apiFetch, encodeSeg, jsonRequest } from "./client";
 
@@ -91,7 +91,7 @@ export const repos = {
   createBranchProtection(
     owner: string,
     repo: string,
-    body: { pattern: string; require_pull_request: boolean },
+    body: { branch: string } & Partial<BranchProtectionRules>,
   ) {
     return apiFetch<BranchProtectionResponse>(
       `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branch-protections`,
@@ -102,7 +102,7 @@ export const repos = {
     owner: string,
     repo: string,
     id: number,
-    body: { pattern?: string; require_pull_request?: boolean },
+    body: Partial<BranchProtectionRules>,
   ) {
     return apiFetch<BranchProtectionResponse>(
       `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branch-protections/${id}`,
@@ -110,7 +110,7 @@ export const repos = {
     );
   },
   deleteBranchProtection(owner: string, repo: string, id: number) {
-    return apiFetch<void>(
+    return apiFetch<OKResponse>(
       `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/branch-protections/${id}`,
       jsonRequest("DELETE"),
     );

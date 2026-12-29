@@ -890,6 +890,7 @@ function RepoSettingsPage() {
         owner={owner}
         repo={repoName}
         initialRules={initialData.branchProtections}
+        branches={initialData.branches}
       />
 
       {/* 3. Labels Card */}

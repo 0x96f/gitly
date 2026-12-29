@@ -76,7 +76,7 @@ func IsHookInvocation(argv0 string) bool {
 // RunPreReceive is the pre-receive hook. It reads the pusher's rules from
 // EnvRules and the ref updates from stdin, checks each update, and returns
 // the exit code: 0 accepts the push, 1 rejects all of it. It fails closed:
-// unreadable rules, malformed input, or a failed ancestry check reject the
+// unreadable rules, malformed input, or a failed history check reject the
 // push. When EnvRules is unset no rules apply and the push is accepted.
 func RunPreReceive(ctx context.Context, stdin io.Reader, stderr io.Writer, getenv func(string) string) int {
 	raw := getenv(EnvRules)
@@ -98,7 +98,7 @@ func RunPreReceive(ctx context.Context, stdin io.Reader, stderr io.Writer, geten
 	// them all at once.
 	blocked := false
 	for _, u := range updates {
-		err := Check(ctx, rules, u, gitIsAncestor)
+		err := Check(ctx, rules, u, gitHistory{})
 		if err == nil {
 			continue
 		}
@@ -163,9 +163,23 @@ func isHexID(id string) bool {
 	return true
 }
 
+// gitHistory implements History with git in the hook's environment. Git
+// sets GIT_DIR and the quarantine object directories for hooks, so each
+// child inherits os.Environ() to see the pushed objects.
+type gitHistory struct{}
+
+// IsAncestor runs git merge-base --is-ancestor.
+func (gitHistory) IsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	return gitIsAncestor(ctx, ancestor, descendant)
+}
+
+// HasMergeCommits runs git rev-list --merges -n 1 over the new commits.
+func (gitHistory) HasMergeCommits(ctx context.Context, old, new string) (bool, error) {
+	return gitHasMergeCommits(ctx, old, new)
+}
+
 // gitIsAncestor runs git merge-base --is-ancestor in the hook's
-// environment. Git sets GIT_DIR and the quarantine object directories for
-// hooks, so the child inherits os.Environ() to see the pushed objects.
+// environment.
 func gitIsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
 	// Both values come from stdin. Checking that they are hex also keeps
 	// them from being read as git options.
@@ -183,4 +197,30 @@ func gitIsAncestor(ctx context.Context, ancestor, descendant string) (bool, erro
 		return false, nil
 	}
 	return false, fmt.Errorf("git merge-base --is-ancestor: %w", err)
+}
+
+// gitHasMergeCommits reports whether the commits that the update adds
+// include a merge commit. For an update that is old..new. For a creation
+// (old is the zero ID) it is new minus everything reachable from existing
+// refs: in pre-receive the refs have not moved yet, so --all is the state
+// before the push.
+func gitHasMergeCommits(ctx context.Context, old, new string) (bool, error) {
+	// Both values come from stdin. Checking that they are hex also keeps
+	// them from being read as git options or revision syntax.
+	if !isHexID(old) || !isHexID(new) {
+		return false, errors.New("invalid object id")
+	}
+	args := []string{"rev-list", "--merges", "-n", "1"}
+	if IsZeroID(old) {
+		args = append(args, new, "--not", "--all")
+	} else {
+		args = append(args, old+".."+new)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = os.Environ()
+	out, err := cmd.Output()
+	if err != nil {
+		return false, fmt.Errorf("git rev-list --merges: %w", err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
 }

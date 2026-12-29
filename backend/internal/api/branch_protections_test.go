@@ -3,6 +3,7 @@ package api_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -18,15 +19,38 @@ func bpRule(t *testing.T, data []byte) map[string]any {
 	return rule
 }
 
-func bpCreate(t *testing.T, c *apiClient, pattern string, requirePR bool) int64 {
+// bpCreate protects branch with the given options (nil for the defaults)
+// and returns the rule id.
+func bpCreate(t *testing.T, c *apiClient, branch string, opts map[string]any) int64 {
 	t.Helper()
-	resp, data := c.do(http.MethodPost, bpBase, map[string]any{"pattern": pattern, "require_pull_request": requirePR}, nil)
-	expectStatus(t, "create rule "+pattern, resp, data, http.StatusCreated, "")
+	body := map[string]any{"branch": branch}
+	for k, v := range opts {
+		body[k] = v
+	}
+	resp, data := c.do(http.MethodPost, bpBase, body, nil)
+	expectStatus(t, "create rule "+branch, resp, data, http.StatusCreated, "")
 	return int64(bpRule(t, data)["id"].(float64))
 }
 
+// bpOptions are the option fields of a rule in JSON.
+var bpOptions = []string{
+	"restrict_creations", "restrict_updates", "restrict_deletions",
+	"require_linear_history", "block_force_pushes", "require_pull_request",
+}
+
+// wantBPOptions checks that rule has exactly the options in on turned on.
+func wantBPOptions(t *testing.T, rule map[string]any, on ...string) {
+	t.Helper()
+	for _, k := range bpOptions {
+		want := slices.Contains(on, k)
+		if rule[k] != want {
+			t.Fatalf("%s = %v, want %v in %v", k, rule[k], want, rule)
+		}
+	}
+}
+
 func TestBranchProtectionCRUDAsOwner(t *testing.T) {
-	f := newApprovalFixture(t, false, 0)
+	f := newApprovalFixture(t, false, 1)
 	olivia := f.clients["olivia"]
 
 	resp, data := olivia.do(http.MethodGet, bpBase, nil, nil)
@@ -35,25 +59,63 @@ func TestBranchProtectionCRUDAsOwner(t *testing.T) {
 		t.Fatalf("empty list should be [], got %s", data)
 	}
 
-	id := bpCreate(t, olivia, "main", false)
+	// Options left out get the defaults.
+	resp, data = olivia.do(http.MethodPost, bpBase, map[string]any{"branch": "main"}, nil)
+	expectStatus(t, "create with defaults", resp, data, http.StatusCreated, "")
+	rule := bpRule(t, data)
+	wantBPOptions(t, rule, "restrict_deletions", "block_force_pushes", "require_pull_request")
+	wantKeys := append([]string{"id", "branch", "bypass_users", "created_at", "updated_at"}, bpOptions...)
+	if len(rule) != len(wantKeys) {
+		t.Fatalf("rule has keys %v, want %v", rule, wantKeys)
+	}
+	for _, k := range wantKeys {
+		if _, ok := rule[k]; !ok {
+			t.Fatalf("rule is missing %q: %v", k, rule)
+		}
+	}
+	if rule["branch"] != "main" {
+		t.Fatalf("branch = %v", rule["branch"])
+	}
+	id := int64(rule["id"].(float64))
 	idPath := fmt.Sprintf("%s/%d", bpBase, id)
+
+	// Sent options override the defaults, including false.
+	resp, data = olivia.do(http.MethodPost, bpBase, map[string]any{
+		"branch": "feat1", "restrict_creations": true, "restrict_updates": true,
+		"require_pull_request": false, "block_force_pushes": false,
+	}, nil)
+	expectStatus(t, "create with options", resp, data, http.StatusCreated, "")
+	wantBPOptions(t, bpRule(t, data), "restrict_creations", "restrict_updates", "restrict_deletions")
 
 	resp, data = olivia.do(http.MethodGet, bpBase, nil, nil)
 	expectStatus(t, "list", resp, data, http.StatusOK, "")
-	if !strings.Contains(string(data), `"bypass_users":[]`) || !strings.Contains(string(data), `"pattern":"main"`) {
+	if !strings.Contains(string(data), `"bypass_users":[]`) || !strings.Contains(string(data), `"branch":"main"`) {
 		t.Fatalf("list body: %s", data)
 	}
 
-	resp, data = olivia.do(http.MethodPatch, idPath, map[string]any{"require_pull_request": true}, nil)
-	expectStatus(t, "patch flag", resp, data, http.StatusOK, "")
-	if r := bpRule(t, data); r["require_pull_request"] != true || r["pattern"] != "main" {
-		t.Fatalf("patch result: %s", data)
+	// PATCH changes only the options sent. The branch cannot change; a
+	// branch or pattern field is ignored.
+	resp, data = olivia.do(http.MethodPatch, idPath, map[string]any{
+		"require_linear_history": true, "require_pull_request": false,
+		"branch": "feat1", "pattern": "release/*",
+	}, nil)
+	expectStatus(t, "patch options", resp, data, http.StatusOK, "")
+	rule = bpRule(t, data)
+	wantBPOptions(t, rule, "restrict_deletions", "block_force_pushes", "require_linear_history")
+	if rule["branch"] != "main" {
+		t.Fatalf("patch changed the branch: %s", data)
 	}
-	resp, data = olivia.do(http.MethodPatch, idPath, map[string]any{"pattern": "release/*"}, nil)
-	expectStatus(t, "patch pattern", resp, data, http.StatusOK, "")
-	if r := bpRule(t, data); r["pattern"] != "release/*" || r["require_pull_request"] != true {
-		t.Fatalf("patch result: %s", data)
+
+	// A rule with every option off is rejected and left as it was.
+	off := map[string]any{}
+	for _, k := range bpOptions {
+		off[k] = false
 	}
+	resp, data = olivia.do(http.MethodPatch, idPath, off, nil)
+	expectStatus(t, "patch all off", resp, data, http.StatusBadRequest, "select at least one rule")
+	resp, data = olivia.do(http.MethodPatch, idPath, map[string]any{}, nil)
+	expectStatus(t, "empty patch", resp, data, http.StatusOK, "")
+	wantBPOptions(t, bpRule(t, data), "restrict_deletions", "block_force_pushes", "require_linear_history")
 
 	resp, data = olivia.do(http.MethodDelete, idPath, nil, nil)
 	expectStatus(t, "delete", resp, data, http.StatusOK, "")
@@ -63,7 +125,7 @@ func TestBranchProtectionCRUDAsOwner(t *testing.T) {
 
 func TestBranchProtectionAccessControl(t *testing.T) {
 	f := newApprovalFixture(t, true, 0)
-	body := map[string]any{"pattern": "main"}
+	body := map[string]any{"branch": "main"}
 
 	for _, tc := range []struct {
 		user string
@@ -107,24 +169,45 @@ func TestBranchProtectionAccessControl(t *testing.T) {
 }
 
 func TestBranchProtectionHostileInput(t *testing.T) {
-	f := newApprovalFixture(t, false, 0)
+	f := newApprovalFixture(t, false, 1)
 	olivia := f.clients["olivia"]
 
-	for _, p := range []string{"refs/heads/x", "../x", "[", strings.Repeat("a", 256), " main", "main ", "", "a//b", `a\b`} {
-		resp, data := olivia.do(http.MethodPost, bpBase, map[string]any{"pattern": p}, nil)
+	for _, p := range []string{
+		"refs/heads/x", "../x", "[", strings.Repeat("a", 256), " main", "main ", "", "a//b", `a\b`,
+		"release/*", "*", "main?", "a..b", "x.lock", "-x", ".x", "a~1", "a^", "a:b", "a@{1}", "@", "main/", "main.",
+	} {
+		resp, data := olivia.do(http.MethodPost, bpBase, map[string]any{"branch": p}, nil)
 		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("pattern %q: got %d %s, want 400", p, resp.StatusCode, data)
+			t.Fatalf("branch %q: got %d %s, want 400", p, resp.StatusCode, data)
 		}
 	}
-
-	id := bpCreate(t, olivia, "main", false)
+	// The old pattern field is not a branch.
 	resp, data := olivia.do(http.MethodPost, bpBase, map[string]any{"pattern": "main"}, nil)
-	expectStatus(t, "duplicate", resp, data, http.StatusConflict, "")
-	id2 := bpCreate(t, olivia, "dev", false)
-	resp, data = olivia.do(http.MethodPatch, fmt.Sprintf("%s/%d", bpBase, id2), map[string]any{"pattern": "main"}, nil)
-	expectStatus(t, "patch to duplicate", resp, data, http.StatusConflict, "")
-	resp, data = olivia.do(http.MethodPatch, fmt.Sprintf("%s/%d", bpBase, id2), map[string]any{"pattern": "[bad"}, nil)
-	expectStatus(t, "patch to invalid", resp, data, http.StatusBadRequest, "")
+	expectStatus(t, "pattern field", resp, data, http.StatusBadRequest, "branch is required")
+	// A branch name that is not a string.
+	resp, data = olivia.do(http.MethodPost, bpBase, map[string]any{"branch": 1}, nil)
+	expectStatus(t, "numeric branch", resp, data, http.StatusBadRequest, "")
+	resp, data = olivia.do(http.MethodPost, bpBase, map[string]any{"branch": "main", "restrict_updates": "yes"}, nil)
+	expectStatus(t, "string option", resp, data, http.StatusBadRequest, "")
+
+	// Every option off.
+	off := map[string]any{"branch": "main"}
+	for _, k := range bpOptions {
+		off[k] = false
+	}
+	resp, data = olivia.do(http.MethodPost, bpBase, off, nil)
+	expectStatus(t, "all options off", resp, data, http.StatusBadRequest, "select at least one rule")
+
+	// Only existing branches can be protected. A valid name is checked
+	// before the branch lookup.
+	for _, b := range []string{"nope", "feat2", "Main", "refs"} {
+		resp, data = olivia.do(http.MethodPost, bpBase, map[string]any{"branch": b}, nil)
+		expectStatus(t, "missing branch "+b, resp, data, http.StatusUnprocessableEntity, "branch does not exist")
+	}
+
+	id := bpCreate(t, olivia, "main", nil)
+	resp, data = olivia.do(http.MethodPost, bpBase, map[string]any{"branch": "main", "restrict_updates": true}, nil)
+	expectStatus(t, "duplicate", resp, data, http.StatusConflict, "this branch is already protected")
 
 	// Non-numeric and non-positive ids.
 	for _, bad := range []string{"abc", "0", "-1", "1.5"} {
@@ -140,9 +223,9 @@ func TestBranchProtectionHostileInput(t *testing.T) {
 	}
 
 	// A rule id from another repo is not reachable through this repo.
-	resp, data = olivia.do(http.MethodPost, "/api/v1/repos", map[string]any{"name": "other"}, nil)
+	resp, data = olivia.do(http.MethodPost, "/api/v1/repos", map[string]any{"name": "other", "init_readme": true}, nil)
 	expectStatus(t, "create other", resp, data, http.StatusCreated, "")
-	resp, data = olivia.do(http.MethodPost, "/api/v1/repos/olivia/other/branch-protections", map[string]any{"pattern": "main"}, nil)
+	resp, data = olivia.do(http.MethodPost, "/api/v1/repos/olivia/other/branch-protections", map[string]any{"branch": "main", "require_pull_request": false}, nil)
 	expectStatus(t, "create in other", resp, data, http.StatusCreated, "")
 	otherID := int64(bpRule(t, data)["id"].(float64))
 	otherPath := fmt.Sprintf("%s/%d", bpBase, otherID)
@@ -156,7 +239,7 @@ func TestBranchProtectionHostileInput(t *testing.T) {
 	expectStatus(t, "cross-repo delete", resp, data, http.StatusNotFound, "")
 	resp, data = olivia.do(http.MethodGet, "/api/v1/repos/olivia/other/branch-protections", nil, nil)
 	expectStatus(t, "other list", resp, data, http.StatusOK, "")
-	if !strings.Contains(string(data), `"pattern":"main"`) || strings.Contains(string(data), `"require_pull_request":true`) {
+	if !strings.Contains(string(data), `"branch":"main"`) || strings.Contains(string(data), `"require_pull_request":true`) {
 		t.Fatalf("rule in other repo was changed: %s", data)
 	}
 	_ = id
@@ -165,7 +248,7 @@ func TestBranchProtectionHostileInput(t *testing.T) {
 func TestBranchProtectionBypassList(t *testing.T) {
 	f := newApprovalFixture(t, true, 0)
 	olivia := f.clients["olivia"]
-	id := bpCreate(t, olivia, "main", true)
+	id := bpCreate(t, olivia, "main", nil)
 	path := fmt.Sprintf("%s/%d/bypass", bpBase, id)
 
 	resp, data := olivia.do(http.MethodPost, path, map[string]any{"username": "rita"}, nil)

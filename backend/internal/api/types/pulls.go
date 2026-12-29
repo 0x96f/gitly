@@ -32,6 +32,19 @@ type PullDetailResponse struct {
 	InlineComments []store.PRInlineComment `json:"inline_comments"`
 	Commits        []git.CommitSummary     `json:"commits"`
 	MentionedUsers []string                `json:"mentioned_users"`
+	// BaseBranchRules is set only for viewers who can write to the base
+	// repo. It covers the protected branch rules on the base branch that
+	// the viewer does not bypass.
+	BaseBranchRules *BaseBranchRules `json:"base_branch_rules,omitempty"`
+}
+
+// BaseBranchRules are the protected branch options that limit how the
+// viewer may merge a pull request into its base branch.
+type BaseBranchRules struct {
+	// RestrictUpdates means the viewer cannot merge at all.
+	RestrictUpdates bool `json:"restrict_updates"`
+	// RequireLinearHistory means the viewer must use squash or rebase.
+	RequireLinearHistory bool `json:"require_linear_history"`
 }
 
 // PRDiffResponse is the diff, mergeability, and inline comments of a pull request.

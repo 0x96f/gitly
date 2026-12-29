@@ -42,9 +42,9 @@ Each folder under `web/src/components` has an `index.ts` barrel. Import from the
 
 | Component | What it does |
 | --- | --- |
-| `ProtectedBranchesCard` | Card on the repo settings page. Props: `owner`, `repo`, `initialRules` (`BranchProtection[]`). Lists the rules with a "require pull request" toggle (PATCH), a delete button (asks to confirm), and the bypass users of each rule, with a form to add one by username (needs write access) and a button to remove one. A form at the top adds a rule from a pattern (`main` or `release/*`) and the toggle. API errors, such as a duplicate pattern, show in the card. State is local. |
+| `ProtectedBranchesCard` | Card on the repo settings page. Props: `owner`, `repo`, `initialRules` (`BranchProtection[]`), `branches` (`BranchInfo[]`). Each rule shows its branch, a badge for each option that is on (for example "No force push", "PR required", "Linear history"), Edit and Delete buttons (delete asks to confirm), and its bypass users, with a form to add one by username (needs write access) and a button to remove one. The add and edit forms open in a modal. Adding picks a branch from a select of existing branches that have no rule yet (the button is disabled when there are none). Editing changes only the options. The modal has two checkbox groups: "Branch lifecycle" (restrict creations, restrict updates, restrict deletions, require linear history, block force pushes) and "Peer review" (require a pull request before merging). New rules start with deletions, force pushes, and pull request checked, as the API does. API errors, such as a duplicate branch, show in the card. State is local. |
 
-`getRepoSettingsDataFn` (`lib/repo-server.ts`) loads the rules with `api.repos.listBranchProtections`, and falls back to an empty list if that call fails. Rules, patterns and enforcement: [backend git.md](../backend/git.md#protected-branches).
+`getRepoSettingsDataFn` (`lib/repo-server.ts`) loads the rules with `api.repos.listBranchProtections` and the branches with `api.git.branches`. Each falls back to an empty list if its call fails. Rules, patterns and enforcement: [backend git.md](../backend/git.md#protected-branches).
 
 ## `components/profile`
 

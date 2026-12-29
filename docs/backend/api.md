@@ -161,7 +161,7 @@ The archive handler writes headers and the 200 status before it starts `git arch
 | --- | --- | --- | --- |
 | GET | `/repos/{o}/{r}/pulls` | public | Query `q`, `page`, `per_page`. `{pulls, counts: {open, merged, closed}, total}` |
 | POST | `/repos/{o}/{r}/pulls` | reader | Body `{title, body, base_branch, head_branch, head_repo?, label_ids, assignee_ids}`. `head_repo` is `owner/repo` (default: same repo). The viewer must be able to read the head repo. Same-repo PRs need different base and head branches. Both branches must exist. A non-empty `assignee_ids` needs write access (403 otherwise) and eligible assignees (400 otherwise). 201 `{"pull"}` |
-| GET | `/repos/{o}/{r}/pulls/{number}` | public | `{pull, comments, reviews, inline_comments, commits, mentioned_users}`. `pull.mergeable` is computed live for open PRs. `pull` also has `reviewers`, `approval_status`, and `approvals_bypassed_by` ([issues-and-pulls.md](issues-and-pulls.md#required-approvals)). |
+| GET | `/repos/{o}/{r}/pulls/{number}` | public | `{pull, comments, reviews, inline_comments, commits, mentioned_users}`. `pull.mergeable` is computed live for open PRs. `pull` also has `reviewers`, `approval_status`, and `approvals_bypassed_by` ([issues-and-pulls.md](issues-and-pulls.md#required-approvals)). Signed-in viewers with write access also get `base_branch_rules: {restrict_updates, require_linear_history}`, the protected branch options on the base branch that they do not bypass. It is omitted for everyone else. |
 | GET | `.../pulls/{number}/diff` | public | `{base_sha, head_sha, mergeable, conflict_files, patch, patch_truncated, files, inline_comments}`. See the diff size limit under Git browsing. |
 | PATCH | `.../pulls/{number}` | author or writer | Any of `title`, `body`, `state` (`open` or `closed`). A merged PR cannot change state (409). Returns `{pull, mentioned_users}`. |
 | POST | `.../pulls/{number}/comments` | reader | Body `{body}`. 201 `{comment, mentioned_users}` |
@@ -172,22 +172,24 @@ The archive handler writes headers and the 200 status before it starts `git arch
 | DELETE | `.../pulls/{number}/inline-comments/{commentId}` | comment author or writer | Replies are deleted by cascade. |
 
 `mentioned_users` lists the lowercase usernames of active users @mentioned in the returned text: the whole thread for the two GETs, or the one saved body for the others. Unknown and inactive names are left out. The web UI links only these names ([frontend markdown](../frontend/markdown.md)). Inline comments are shown as plain text, so their mentions are not listed. The rules are in [issues-and-pulls.md](issues-and-pulls.md#email-notifications).
-| POST | `.../pulls/{number}/merge` | write | Optional body `{strategy, commit_title, commit_message, delete_branch, bypass_approvals}`. With required approvals on, unmet approvals give 409. `bypass_approvals` is owner only when approvals are unmet (403 otherwise). When approvals are met, the flag is ignored for everyone. `strategy` is `merge` (default), `squash`, or `rebase`. `{"pull"}` |
+| POST | `.../pulls/{number}/merge` | write | Optional body `{strategy, commit_title, commit_message, delete_branch, bypass_approvals}`. With required approvals on, unmet approvals give 409. `bypass_approvals` is owner only when approvals are unmet (403 otherwise). When approvals are met, the flag is ignored for everyone. `strategy` is `merge` (default), `squash`, or `rebase`. `{"pull"}` Protected branch rules on the base branch can refuse it with 403 (see below). |
 | PUT | `.../pulls/{number}/labels` | author or writer | Body `{label_ids}`. |
 | PUT | `.../pulls/{number}/assignees` | write | Body `{user_ids}`. Same rules as issue assignees. `{"assignees"}`. Emails newly added assignees. |
 | PUT | `.../pulls/{number}/reviewers` | write | Body `{user_ids}`. Replaces the set and returns `{reviewers}`. 400 if a newly requested ID is not an active owner or write collaborator, or is the PR author. Existing reviewers are not checked again, so an ineligible one can always be kept or removed. 409 if the PR is not open. Emails newly added reviewers. |
 
-Merge errors: 409 `pull request is not open`, 409 `merge conflict`, 409 `ref changed concurrently, please retry`, 400 for an invalid strategy.
+Merge errors: 403 `branch "main" is protected: updating this branch is not allowed` (`restrict_updates`) or `... merge commits are not allowed; use squash or rebase` (`require_linear_history` with the `merge` strategy, which is also the default) ([git.md](git.md#protected-branches)), 500 if the rules cannot be loaded, 409 `pull request is not open`, 409 `merge conflict`, 409 `ref changed concurrently, please retry`, 400 for an invalid strategy.
 
 ## Protected branches
 
 All routes are owner only (`resolveRepo` with `requireOwner`). A private repo the viewer cannot read gives 404, an anonymous caller gets 401, a reader who is not the owner gets 403, and a PAT without `repo:write` gets 403. How rules work: [git.md](git.md#protected-branches).
 
+A rule is `{id, branch, restrict_creations, restrict_updates, restrict_deletions, require_linear_history, block_force_pushes, require_pull_request, bypass_users, created_at, updated_at}`. `branch` is an exact branch name. `bypass_users` is a list of public users, never null.
+
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/repos/{o}/{r}/branch-protections` | `{"branch_protections": [...]}`. Each rule is `{id, pattern, require_pull_request, bypass_users, created_at, updated_at}`. `bypass_users` is a list of public users, never null. |
-| POST | `/repos/{o}/{r}/branch-protections` | Body `{pattern, require_pull_request}`. 201 `{"branch_protection"}`. 400 for a bad pattern. 409 if the repo already has a rule with that pattern. |
-| PATCH | `/repos/{o}/{r}/branch-protections/{id}` | Any of `pattern`, `require_pull_request`. `{"branch_protection"}`. Same 400 and 409 as create. |
+| GET | `/repos/{o}/{r}/branch-protections` | `{"branch_protections": [...]}` |
+| POST | `/repos/{o}/{r}/branch-protections` | Body `{branch, ...options}`. Options left out default to `restrict_deletions`, `block_force_pushes`, and `require_pull_request` on, and the rest off. 201 `{"branch_protection"}`. 400 for a bad branch name, or `select at least one rule` when every option is off. 409 `this branch is already protected`. 422 `branch does not exist`. |
+| PATCH | `/repos/{o}/{r}/branch-protections/{id}` | Any of the six options. A `branch` field is ignored, because a rule cannot change its branch. `{"branch_protection"}`. 400 `select at least one rule` if the result has every option off. |
 | DELETE | `/repos/{o}/{r}/branch-protections/{id}` | `{"ok": true}` |
 | POST | `/repos/{o}/{r}/branch-protections/{id}/bypass` | Body `{username}`. Adds the user to the rule's bypass list and returns `{"branch_protection"}`. The user must be active and have write access now, else 422 `user must have write access to this repository`. 404 for an unknown user. |
 | DELETE | `/repos/{o}/{r}/branch-protections/{id}/bypass/{username}` | Returns `{"branch_protection"}`. 404 for an unknown user or a user who is not on the list. |

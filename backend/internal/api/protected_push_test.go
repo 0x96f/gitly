@@ -58,14 +58,26 @@ func newProtectedPushEnv(t *testing.T, noHooks bool) *protectedPushEnv {
 	return p
 }
 
-// rule adds a protected branch rule to app and returns its ID.
-func (p *protectedPushEnv) rule(t *testing.T, pattern string, requirePR bool) int64 {
+// rule adds a protected branch rule to app and returns its ID. It goes
+// through the store, so the branch does not have to exist yet.
+func (p *protectedPushEnv) rule(t *testing.T, r protect.Rule) int64 {
 	t.Helper()
-	r, err := p.env.store.CreateBranchProtection(context.Background(), p.appID, pattern, requirePR)
+	bp, err := p.env.store.CreateBranchProtection(context.Background(), p.appID, r)
 	if err != nil {
-		t.Fatalf("CreateBranchProtection(%q): %v", pattern, err)
+		t.Fatalf("CreateBranchProtection(%+v): %v", r, err)
 	}
-	return r.ID
+	return bp.ID
+}
+
+// mergeCommit makes a merge commit on top of the local main: it commits
+// name on a side branch and on main, then merges side with --no-ff.
+func (p *protectedPushEnv) mergeCommit(t *testing.T, name string) {
+	t.Helper()
+	runGitCmd(t, p.dir, "checkout", "-q", "-b", "side-"+name)
+	commitFile(t, p.dir, name+"-side.txt", 0)
+	runGitCmd(t, p.dir, "checkout", "-q", "main")
+	commitFile(t, p.dir, name+"-main.txt", 0)
+	runGitCmd(t, p.dir, "merge", "-q", "--no-ff", "-m", "Merge "+name, "side-"+name)
 }
 
 func (p *protectedPushEnv) bypass(t *testing.T, ruleID, userID int64) {
@@ -130,10 +142,10 @@ func wantUnchanged(t *testing.T, p *protectedPushEnv, ref, before string) {
 }
 
 // TestProtectedBranchPushHTTP runs real pushes over Smart HTTP against a
-// protected main branch.
+// main branch with block_force_pushes and restrict_deletions.
 func TestProtectedBranchPushHTTP(t *testing.T) {
 	p := newProtectedPushEnv(t, false)
-	p.rule(t, "main", false)
+	p.rule(t, protect.Rule{Branch: "main", BlockForcePushes: true, RestrictDeletions: true})
 	const declined = "pre-receive hook declined"
 
 	t.Run("owner force push is rejected", func(t *testing.T) {
@@ -141,7 +153,7 @@ func TestProtectedBranchPushHTTP(t *testing.T) {
 		p.amend(t, "rewritten")
 		out, err := p.push(t, "boss", "--force", "main")
 		wantRejected(t, out, err,
-			`gitly: branch "main" is protected by rule "main": force pushes are not allowed`, declined)
+			`gitly: branch "main" is protected: force pushes are not allowed`, declined)
 		wantUnchanged(t, p, "refs/heads/main", before)
 		runGitCmd(t, p.dir, "reset", "-q", "--hard", before)
 	})
@@ -159,14 +171,14 @@ func TestProtectedBranchPushHTTP(t *testing.T) {
 	t.Run("delete is rejected", func(t *testing.T) {
 		// Git itself refuses to delete the default branch, so use another
 		// protected branch. Creating it is allowed.
-		p.rule(t, "stable", false)
+		p.rule(t, protect.Rule{Branch: "stable", RestrictDeletions: true})
 		if out, err := p.push(t, "boss", "main:refs/heads/stable"); err != nil {
 			t.Fatalf("create stable: %v\n%s", err, out)
 		}
 		before := p.ref(t, "refs/heads/stable")
 		out, err := p.push(t, "boss", ":stable")
 		wantRejected(t, out, err,
-			`gitly: branch "stable" is protected by rule "stable": deleting a protected branch is not allowed`, declined)
+			`gitly: branch "stable" is protected: deleting this branch is not allowed`, declined)
 		wantUnchanged(t, p, "refs/heads/stable", before)
 	})
 
@@ -198,9 +210,23 @@ func TestProtectedBranchPushHTTP(t *testing.T) {
 		}
 	})
 
+	t.Run("similar names are not protected", func(t *testing.T) {
+		// Rules match the exact branch name only.
+		// Case variants are left out: on a case-insensitive file system
+		// they would share a loose ref file with main.
+		for _, b := range []string{"main2", "xmain", "stable2"} {
+			if out, err := p.push(t, "boss", "main:refs/heads/"+b); err != nil {
+				t.Fatalf("create %s: %v\n%s", b, err, out)
+			}
+			if out, err := p.push(t, "boss", ":"+b); err != nil {
+				t.Fatalf("delete %s: %v\n%s", b, err, out)
+			}
+		}
+	})
+
 	t.Run("tags are never protected", func(t *testing.T) {
-		// This rule matches the tag's name, but rules only cover branches.
-		p.rule(t, "v*", false)
+		// This rule has the tag's name, but rules only cover branches.
+		p.rule(t, protect.Rule{Branch: "v1", RestrictCreations: true, RestrictUpdates: true, RestrictDeletions: true})
 		runGitCmd(t, p.dir, "tag", "v1", "HEAD")
 		if out, err := p.push(t, "boss", "refs/tags/v1"); err != nil {
 			t.Fatalf("push tag: %v\n%s", err, out)
@@ -222,7 +248,7 @@ func TestProtectedBranchPushHTTP(t *testing.T) {
 // update of an existing branch, but a new branch may still be created.
 func TestProtectedBranchRequirePullRequestHTTP(t *testing.T) {
 	p := newProtectedPushEnv(t, false)
-	p.rule(t, "release/*", true)
+	p.rule(t, protect.Rule{Branch: "release/1", RequirePullRequest: true, RestrictDeletions: true})
 
 	if out, err := p.push(t, "boss", "main:refs/heads/release/1"); err != nil {
 		t.Fatalf("creating release/1 failed: %v\n%s", err, out)
@@ -235,12 +261,12 @@ func TestProtectedBranchRequirePullRequestHTTP(t *testing.T) {
 	commitFile(t, p.dir, "fix.txt", 0)
 	out, err := p.push(t, "boss", "HEAD:refs/heads/release/1")
 	wantRejected(t, out, err,
-		`gitly: branch "release/1" is protected by rule "release/*": changes must be made through a pull request`,
+		`gitly: branch "release/1" is protected: changes must be made through a pull request`,
 		"pre-receive hook declined")
 	wantUnchanged(t, p, "refs/heads/release/1", before)
 
 	out, err = p.push(t, "boss", ":release/1")
-	wantRejected(t, out, err, "deleting a protected branch is not allowed")
+	wantRejected(t, out, err, "deleting this branch is not allowed")
 	wantUnchanged(t, p, "refs/heads/release/1", before)
 
 	// main is not covered by the rule.
@@ -249,11 +275,127 @@ func TestProtectedBranchRequirePullRequestHTTP(t *testing.T) {
 	}
 }
 
+// TestProtectedBranchRestrictCreationsHTTP: once a bypass user deletes a
+// branch with restrict_creations, only bypass users may create it again.
+func TestProtectedBranchRestrictCreationsHTTP(t *testing.T) {
+	p := newProtectedPushEnv(t, false)
+	if out, err := p.push(t, "boss", "main:refs/heads/stable"); err != nil {
+		t.Fatalf("create stable: %v\n%s", err, out)
+	}
+	ruleID := p.rule(t, protect.Rule{Branch: "stable", RestrictCreations: true, RestrictDeletions: true})
+	p.bypass(t, ruleID, p.aliceID)
+
+	// boss is not on the bypass list and cannot delete it.
+	out, err := p.push(t, "boss", ":stable")
+	wantRejected(t, out, err, `gitly: branch "stable" is protected: deleting this branch is not allowed`)
+
+	if out, err := p.push(t, "alice", ":stable"); err != nil {
+		t.Fatalf("bypass user delete failed: %v\n%s", err, out)
+	}
+	wantUnchanged(t, p, "refs/heads/stable", "")
+
+	out, err = p.push(t, "boss", "main:refs/heads/stable")
+	wantRejected(t, out, err,
+		`gitly: branch "stable" is protected: creating this branch is not allowed`, "pre-receive hook declined")
+	wantUnchanged(t, p, "refs/heads/stable", "")
+
+	if out, err := p.push(t, "alice", "main:refs/heads/stable"); err != nil {
+		t.Fatalf("bypass user create failed: %v\n%s", err, out)
+	}
+	if got, want := p.ref(t, "refs/heads/stable"), p.head(t, "main"); got != want {
+		t.Fatalf("stable = %s, want %s", got, want)
+	}
+
+	// Updates are not restricted by this rule.
+	commitFile(t, p.dir, "update.txt", 0)
+	if out, err := p.push(t, "boss", "HEAD:refs/heads/stable"); err != nil {
+		t.Fatalf("update stable: %v\n%s", err, out)
+	}
+}
+
+// TestProtectedBranchRestrictUpdatesHTTP: restrict_updates rejects every
+// update, even a fast-forward, for users not on the bypass list.
+func TestProtectedBranchRestrictUpdatesHTTP(t *testing.T) {
+	p := newProtectedPushEnv(t, false)
+	ruleID := p.rule(t, protect.Rule{Branch: "main", RestrictUpdates: true})
+	p.bypass(t, ruleID, p.aliceID)
+
+	before := p.ref(t, "refs/heads/main")
+	commitFile(t, p.dir, "ff.txt", 0)
+	out, err := p.push(t, "boss", "main")
+	wantRejected(t, out, err,
+		`gitly: branch "main" is protected: updating this branch is not allowed`, "pre-receive hook declined")
+	wantUnchanged(t, p, "refs/heads/main", before)
+
+	if out, err := p.push(t, "alice", "main"); err != nil {
+		t.Fatalf("bypass user update failed: %v\n%s", err, out)
+	}
+	if got, want := p.ref(t, "refs/heads/main"), p.head(t, "HEAD"); got != want {
+		t.Fatalf("main = %s, want %s", got, want)
+	}
+
+	// Creation and deletion are not restricted by an updates-only rule.
+	p.rule(t, protect.Rule{Branch: "frozen", RestrictUpdates: true})
+	if out, err := p.push(t, "boss", "main:refs/heads/frozen"); err != nil {
+		t.Fatalf("create frozen: %v\n%s", err, out)
+	}
+	if out, err := p.push(t, "boss", ":frozen"); err != nil {
+		t.Fatalf("delete frozen: %v\n%s", err, out)
+	}
+}
+
+// TestProtectedBranchLinearHistoryHTTP: require_linear_history rejects a
+// pushed merge commit, on update and on creation, and accepts linear
+// history.
+func TestProtectedBranchLinearHistoryHTTP(t *testing.T) {
+	p := newProtectedPushEnv(t, false)
+	p.rule(t, protect.Rule{Branch: "main", RequireLinearHistory: true})
+	p.rule(t, protect.Rule{Branch: "next", RequireLinearHistory: true})
+	const reason = "merge commits are not allowed; the history must be linear"
+
+	before := p.ref(t, "refs/heads/main")
+	p.mergeCommit(t, "m1")
+	out, err := p.push(t, "boss", "main")
+	wantRejected(t, out, err, `gitly: branch "main" is protected: `+reason, "pre-receive hook declined")
+	wantUnchanged(t, p, "refs/heads/main", before)
+
+	// Creating a protected branch from the merge is rejected too.
+	out, err = p.push(t, "boss", "main:refs/heads/next")
+	wantRejected(t, out, err, `gitly: branch "next" is protected: `+reason)
+	wantUnchanged(t, p, "refs/heads/next", "")
+
+	// A linear fast-forward is accepted.
+	runGitCmd(t, p.dir, "reset", "-q", "--hard", before)
+	commitFile(t, p.dir, "linear.txt", 0)
+	if out, err := p.push(t, "boss", "main"); err != nil {
+		t.Fatalf("linear push failed: %v\n%s", err, out)
+	}
+	if out, err := p.push(t, "boss", "main:refs/heads/next"); err != nil {
+		t.Fatalf("linear create failed: %v\n%s", err, out)
+	}
+
+	// Without block_force_pushes, a force push with no merge commit is
+	// accepted.
+	p.amend(t, "rewritten")
+	if out, err := p.push(t, "boss", "--force", "main"); err != nil {
+		t.Fatalf("linear force push failed: %v\n%s", err, out)
+	}
+	if got, want := p.ref(t, "refs/heads/main"), p.head(t, "HEAD"); got != want {
+		t.Fatalf("main = %s, want %s", got, want)
+	}
+
+	// The same merge pushed to an unprotected branch is fine.
+	p.mergeCommit(t, "m2")
+	if out, err := p.push(t, "boss", "main:refs/heads/feature"); err != nil {
+		t.Fatalf("merge to unprotected branch failed: %v\n%s", err, out)
+	}
+}
+
 // TestProtectedBranchBypassHTTP: a user on a rule's bypass list may force
 // push. The repo owner is not exempt unless listed.
 func TestProtectedBranchBypassHTTP(t *testing.T) {
 	p := newProtectedPushEnv(t, false)
-	ruleID := p.rule(t, "main", false)
+	ruleID := p.rule(t, protect.Rule{Branch: "main", BlockForcePushes: true})
 	p.bypass(t, ruleID, p.aliceID)
 
 	p.amend(t, "rewritten by alice")
@@ -282,7 +424,7 @@ func TestProtectedPushWithoutHooksDirFailsClosed(t *testing.T) {
 		t.Fatalf("push with no rules failed: %v\n%s", err, out)
 	}
 
-	p.rule(t, "main", false)
+	p.rule(t, protect.Rule{Branch: "main", RestrictDeletions: true})
 	out, err := p.push(t, "boss", "main:refs/heads/feature")
 	wantRejected(t, out, err, "500")
 	wantUnchanged(t, p, "refs/heads/feature", "")
@@ -294,9 +436,11 @@ func TestProtectedPushWithoutHooksDirFailsClosed(t *testing.T) {
 func TestResolveRepoAccessPushRules(t *testing.T) {
 	p := newProtectedPushEnv(t, false)
 	ctx := context.Background()
-	mainRule := p.rule(t, "main", false)
-	p.rule(t, "release/*", true)
-	p.bypass(t, mainRule, p.aliceID)
+	mainRule := protect.Rule{Branch: "main", BlockForcePushes: true, RestrictDeletions: true}
+	mainID := p.rule(t, mainRule)
+	release := protect.Rule{Branch: "release/1", RequirePullRequest: true, RequireLinearHistory: true, RestrictCreations: true}
+	p.rule(t, release)
+	p.bypass(t, mainID, p.aliceID)
 	readerID := createUserViaAdmin(t, p.boss, "reader", "reader@example.com", "ReaderPass123!", "user")
 	resp, data := p.boss.do(http.MethodPost, "/api/v1/repos/boss/app/collaborators",
 		map[string]string{"username": "reader", "permission": "read"}, nil)
@@ -323,8 +467,7 @@ func TestResolveRepoAccessPushRules(t *testing.T) {
 			t.Fatalf("SSH user %d: rules %v dir %q; want %v %q", userID, sa.PushRules, sa.HooksDir, wantRules, wantDir)
 		}
 	}
-	release := protect.Rule{Pattern: "release/*", RequirePullRequest: true}
-	check(p.bossID, []protect.Rule{{Pattern: "main"}, release}, p.hooksDir)
+	check(p.bossID, []protect.Rule{mainRule, release}, p.hooksDir)
 	check(p.aliceID, []protect.Rule{release}, p.hooksDir)
 	check(readerID, nil, "")
 

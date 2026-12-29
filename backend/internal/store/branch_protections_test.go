@@ -11,6 +11,11 @@ import (
 	"gitly/internal/store"
 )
 
+// del returns a rule for branch with only restrict_deletions on.
+func del(branch string) protect.Rule {
+	return protect.Rule{Branch: branch, RestrictDeletions: true}
+}
+
 func TestBranchProtectionsCRUD(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
@@ -25,69 +30,92 @@ func TestBranchProtectionsCRUD(t *testing.T) {
 		t.Fatalf("empty list = %#v, %v", list, err)
 	}
 
-	main, err := st.CreateBranchProtection(ctx, repo.ID, "main", false)
+	main, err := st.CreateBranchProtection(ctx, repo.ID, del("main"))
 	if err != nil {
 		t.Fatalf("create main: %v", err)
 	}
-	if main.Pattern != "main" || main.RequirePullRequest || main.RepoID != repo.ID || main.BypassUsers == nil || main.CreatedAt == "" || main.UpdatedAt == "" {
+	if main.Rule != del("main") || main.RepoID != repo.ID || main.BypassUsers == nil || main.CreatedAt == "" || main.UpdatedAt == "" {
 		t.Fatalf("unexpected rule: %+v", main)
 	}
-	rel, err := st.CreateBranchProtection(ctx, repo.ID, "release/*", true)
+	allOn := protect.Rule{
+		Branch: "release/1", RestrictCreations: true, RestrictUpdates: true, RestrictDeletions: true,
+		RequireLinearHistory: true, BlockForcePushes: true, RequirePullRequest: true,
+	}
+	rel, err := st.CreateBranchProtection(ctx, repo.ID, allOn)
 	if err != nil {
 		t.Fatalf("create release: %v", err)
 	}
-	if !rel.RequirePullRequest {
-		t.Fatalf("require PR not stored: %+v", rel)
+	if rel.Rule != allOn {
+		t.Fatalf("options not stored: %+v", rel.Rule)
 	}
 
-	// Duplicate pattern in the same repo conflicts with a clean message.
-	_, err = st.CreateBranchProtection(ctx, repo.ID, "main", true)
-	if !errors.Is(err, store.ErrConflict) || !strings.HasSuffix(err.Error(), ": a rule for this pattern already exists") {
+	// Duplicate branch in the same repo conflicts with a clean message.
+	_, err = st.CreateBranchProtection(ctx, repo.ID, protect.Rule{Branch: "main", RequirePullRequest: true})
+	if !errors.Is(err, store.ErrConflict) || !strings.HasSuffix(err.Error(), ": this branch is already protected") {
 		t.Fatalf("duplicate: %v", err)
 	}
 
-	// Invalid patterns are ErrInvalidInput with the validation message.
-	for _, p := range []string{"", "refs/heads/main", "../x", "a//b", "[", "ma in", "-x"} {
-		_, err := st.CreateBranchProtection(ctx, repo.ID, p, false)
-		if !errors.Is(err, store.ErrInvalidInput) || !strings.Contains(err.Error(), "pattern") {
+	// Invalid names are ErrInvalidInput with the validation message.
+	for _, p := range []string{"", "refs/heads/main", "../x", "a//b", "[", "release/*", "a..b", "x.lock", "ma in", "-x"} {
+		_, err := st.CreateBranchProtection(ctx, repo.ID, del(p))
+		if !errors.Is(err, store.ErrInvalidInput) || !strings.Contains(err.Error(), "branch") {
 			t.Fatalf("create %q: %v", p, err)
 		}
 	}
+	// A rule with no option on is rejected.
+	_, err = st.CreateBranchProtection(ctx, repo.ID, protect.Rule{Branch: "dev"})
+	if !errors.Is(err, store.ErrInvalidInput) || !strings.HasSuffix(err.Error(), ": select at least one rule") {
+		t.Fatalf("no option: %v", err)
+	}
 
 	// Missing repo.
-	if _, err := st.CreateBranchProtection(ctx, repo.ID+100, "main", false); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.CreateBranchProtection(ctx, repo.ID+100, del("main")); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing repo: %v", err)
 	}
 
 	list, err = st.ListBranchProtections(ctx, repo.ID)
-	if err != nil || len(list) != 2 || list[0].Pattern != "main" || list[1].Pattern != "release/*" {
+	if err != nil || len(list) != 2 || list[0].Branch != "main" || list[1].Branch != "release/1" {
 		t.Fatalf("list = %+v, %v", list, err)
 	}
 
 	got, err := st.GetBranchProtection(ctx, repo.ID, rel.ID)
-	if err != nil || got.Pattern != "release/*" {
+	if err != nil || got.Rule != allOn {
 		t.Fatalf("get = %+v, %v", got, err)
 	}
 
-	// Update: nil fields stay the same.
-	upd, err := st.UpdateBranchProtection(ctx, repo.ID, main.ID, nil, boolPtr(true))
-	if err != nil || upd.Pattern != "main" || !upd.RequirePullRequest {
+	// Update: nil options stay the same.
+	upd, err := st.UpdateBranchProtection(ctx, repo.ID, main.ID, store.BranchProtectionOptions{RequirePullRequest: boolPtr(true)})
+	want := protect.Rule{Branch: "main", RestrictDeletions: true, RequirePullRequest: true}
+	if err != nil || upd.Rule != want {
 		t.Fatalf("update require PR = %+v, %v", upd, err)
 	}
-	upd, err = st.UpdateBranchProtection(ctx, repo.ID, main.ID, strPtr("trunk"), nil)
-	if err != nil || upd.Pattern != "trunk" || !upd.RequirePullRequest {
-		t.Fatalf("update pattern = %+v, %v", upd, err)
+	upd, err = st.UpdateBranchProtection(ctx, repo.ID, main.ID, store.BranchProtectionOptions{
+		RestrictDeletions:    boolPtr(false),
+		RestrictCreations:    boolPtr(true),
+		RestrictUpdates:      boolPtr(true),
+		RequireLinearHistory: boolPtr(true),
+		BlockForcePushes:     boolPtr(true),
+	})
+	want = protect.Rule{Branch: "main", RestrictCreations: true, RestrictUpdates: true, RequireLinearHistory: true, BlockForcePushes: true, RequirePullRequest: true}
+	if err != nil || upd.Rule != want {
+		t.Fatalf("update all = %+v, %v", upd, err)
 	}
 	if upd.UpdatedAt == "" || upd.CreatedAt != main.CreatedAt {
 		t.Fatalf("timestamps: %+v", upd)
 	}
-	if _, err := st.UpdateBranchProtection(ctx, repo.ID, main.ID, strPtr("release/*"), nil); !errors.Is(err, store.ErrConflict) {
-		t.Fatalf("update to duplicate: %v", err)
+	// Turning every option off is rejected and changes nothing.
+	off := boolPtr(false)
+	_, err = st.UpdateBranchProtection(ctx, repo.ID, main.ID, store.BranchProtectionOptions{
+		RestrictCreations: off, RestrictUpdates: off, RestrictDeletions: off,
+		RequireLinearHistory: off, BlockForcePushes: off, RequirePullRequest: off,
+	})
+	if !errors.Is(err, store.ErrInvalidInput) || !strings.HasSuffix(err.Error(), ": select at least one rule") {
+		t.Fatalf("update all off: %v", err)
 	}
-	if _, err := st.UpdateBranchProtection(ctx, repo.ID, main.ID, strPtr("refs/heads/x"), nil); !errors.Is(err, store.ErrInvalidInput) {
-		t.Fatalf("update invalid: %v", err)
+	if got, err := st.GetBranchProtection(ctx, repo.ID, main.ID); err != nil || got.Rule != want {
+		t.Fatalf("after rejected update = %+v, %v", got, err)
 	}
-	if _, err := st.UpdateBranchProtection(ctx, repo.ID, main.ID+100, nil, boolPtr(false)); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.UpdateBranchProtection(ctx, repo.ID, main.ID+100, store.BranchProtectionOptions{RestrictDeletions: boolPtr(true)}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("update missing: %v", err)
 	}
 
@@ -100,9 +128,27 @@ func TestBranchProtectionsCRUD(t *testing.T) {
 	if _, err := st.GetBranchProtection(ctx, repo.ID, main.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("get deleted: %v", err)
 	}
-	// The pattern is free again after delete.
-	if _, err := st.CreateBranchProtection(ctx, repo.ID, "trunk", false); err != nil {
+	// The branch is free again after delete.
+	if _, err := st.CreateBranchProtection(ctx, repo.ID, del("main")); err != nil {
 		t.Fatalf("recreate: %v", err)
+	}
+}
+
+func TestBranchProtectionsSchemaRejectsBadOptions(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	alice := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+	repo, err := st.CreateRepo(ctx, alice.ID, "app", "", "", false, "main", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The CHECK constraints keep options to 0 or 1 even if a write skips
+	// the store.
+	_, err = st.DB().Exec(`
+		INSERT INTO protected_branches (repo_id, branch, restrict_deletions, created_at, updated_at)
+		VALUES (?, 'main', 2, 'now', 'now')`, repo.ID)
+	if err == nil {
+		t.Fatal("insert with option 2 succeeded")
 	}
 }
 
@@ -119,7 +165,7 @@ func TestBranchProtectionsOtherRepoIsNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rule, err := st.CreateBranchProtection(ctx, repoA.ID, "main", false)
+	rule, err := st.CreateBranchProtection(ctx, repoA.ID, del("main"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,15 +173,15 @@ func TestBranchProtectionsOtherRepoIsNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The same pattern in another repo is not a conflict.
-	if _, err := st.CreateBranchProtection(ctx, repoB.ID, "main", false); err != nil {
-		t.Fatalf("same pattern other repo: %v", err)
+	// The same branch in another repo is not a conflict.
+	if _, err := st.CreateBranchProtection(ctx, repoB.ID, del("main")); err != nil {
+		t.Fatalf("same branch other repo: %v", err)
 	}
 
 	if _, err := st.GetBranchProtection(ctx, repoB.ID, rule.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("get: %v", err)
 	}
-	if _, err := st.UpdateBranchProtection(ctx, repoB.ID, rule.ID, strPtr("x"), boolPtr(true)); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.UpdateBranchProtection(ctx, repoB.ID, rule.ID, store.BranchProtectionOptions{RequirePullRequest: boolPtr(true)}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("update: %v", err)
 	}
 	if err := st.DeleteBranchProtection(ctx, repoB.ID, rule.ID); !errors.Is(err, store.ErrNotFound) {
@@ -150,7 +196,7 @@ func TestBranchProtectionsOtherRepoIsNotFound(t *testing.T) {
 
 	// Nothing changed in repo A.
 	got, err := st.GetBranchProtection(ctx, repoA.ID, rule.ID)
-	if err != nil || got.Pattern != "main" || got.RequirePullRequest || len(got.BypassUsers) != 1 || got.BypassUsers[0].ID != alice.ID {
+	if err != nil || got.Rule != del("main") || len(got.BypassUsers) != 1 || got.BypassUsers[0].ID != alice.ID {
 		t.Fatalf("rule changed: %+v, %v", got, err)
 	}
 }
@@ -165,11 +211,13 @@ func TestBranchProtectionBypass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	main, err := st.CreateBranchProtection(ctx, repo.ID, "main", true)
+	mainRule := protect.Rule{Branch: "main", RequirePullRequest: true, RequireLinearHistory: true}
+	main, err := st.CreateBranchProtection(ctx, repo.ID, mainRule)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, err := st.CreateBranchProtection(ctx, repo.ID, "release/*", false)
+	relRule := protect.Rule{Branch: "release/1", RestrictCreations: true, RestrictUpdates: true, BlockForcePushes: true}
+	rel, err := st.CreateBranchProtection(ctx, repo.ID, relRule)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,8 +266,8 @@ func TestBranchProtectionBypass(t *testing.T) {
 			t.Fatalf("push rules for %d = %+v, want %+v", userID, rules, want)
 		}
 	}
-	both := []protect.Rule{{Pattern: "main", RequirePullRequest: true}, {Pattern: "release/*"}}
-	onlyRelease := []protect.Rule{{Pattern: "release/*"}}
+	both := []protect.Rule{mainRule, relRule}
+	onlyRelease := []protect.Rule{relRule}
 	// The owner is not exempt automatically.
 	wantRules(owner.ID, both)
 	wantRules(amy.ID, onlyRelease)
@@ -229,7 +277,7 @@ func TestBranchProtectionBypass(t *testing.T) {
 	if _, err := st.AddBranchProtectionBypass(ctx, repo.ID, rel.ID, owner.ID); err != nil {
 		t.Fatal(err)
 	}
-	wantRules(owner.ID, []protect.Rule{{Pattern: "main", RequirePullRequest: true}})
+	wantRules(owner.ID, []protect.Rule{mainRule})
 	wantRules(amy.ID, onlyRelease)
 
 	got, err = st.RemoveBranchProtectionBypass(ctx, repo.ID, main.ID, amy.ID)
@@ -265,7 +313,7 @@ func TestBranchProtectionsCascadeOnRepoDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rule, err := st.CreateBranchProtection(ctx, repo.ID, "main", false)
+	rule, err := st.CreateBranchProtection(ctx, repo.ID, del("main"))
 	if err != nil {
 		t.Fatal(err)
 	}

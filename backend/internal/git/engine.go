@@ -758,6 +758,27 @@ func (e *Engine) IsEmpty(ctx context.Context, repoID int64) (bool, error) {
 	return len(bytes.TrimSpace(out)) == 0, nil
 }
 
+// BranchExists reports whether the repository has a branch with exactly
+// this short name. It lists refs instead of resolving one, so the match is
+// exact even on a case-insensitive file system and a tag with the same name
+// does not count. The caller validates name first.
+func (e *Engine) BranchExists(ctx context.Context, repoID int64, name string) (bool, error) {
+	if name == "" || strings.HasPrefix(name, "-") {
+		return false, ErrInvalidRef
+	}
+	want := "refs/heads/" + name
+	out, err := e.gitRepo(ctx, repoID, "for-each-ref", "--format=%(refname)", want)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if line == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ResolveRef resolves ref (branch, tag, SHA, or HEAD when empty) to a full 40-character commit SHA.
 func (e *Engine) ResolveRef(ctx context.Context, repoID int64, ref string) (string, error) {
 	target := "HEAD"

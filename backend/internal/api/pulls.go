@@ -223,14 +223,39 @@ func (s *Server) handleGetPull(w http.ResponseWriter, r *http.Request) {
 	for _, rv := range reviews {
 		bodies = append(bodies, rv.Body)
 	}
-	writeJSON(w, http.StatusOK, types.PullDetailResponse{
+	resp := types.PullDetailResponse{
 		Pull:           pr,
 		Comments:       comments,
 		Reviews:        reviews,
 		InlineComments: inlineComments,
 		Commits:        commits,
 		MentionedUsers: s.mentionedUsers(r.Context(), bodies...),
-	})
+	}
+	// Writers see which base branch rules limit their merge, so the UI can
+	// offer only the allowed strategies. Readers cannot merge.
+	if user := currentUser(r); user != nil && repo.ViewerCanWrite {
+		rules, err := s.store.PushRulesForUser(r.Context(), repo.ID, user.ID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		resp.BaseBranchRules = baseBranchRules(rules, pr.BaseBranch)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// baseBranchRules sums up the rules for branch that limit a pull request
+// merge. rules are the viewer's rules, so bypassed rules are left out.
+func baseBranchRules(rules []protect.Rule, branch string) *types.BaseBranchRules {
+	out := &types.BaseBranchRules{}
+	for _, r := range rules {
+		if r.Branch != branch {
+			continue
+		}
+		out.RestrictUpdates = out.RestrictUpdates || r.RestrictUpdates
+		out.RequireLinearHistory = out.RequireLinearHistory || r.RequireLinearHistory
+	}
+	return out
 }
 
 func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
@@ -815,6 +840,23 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Protected branch gate for the base branch. It runs before any Git
+	// work. Rules the merger bypasses are not loaded.
+	rules, err := s.store.PushRulesForUser(ctx, repo.ID, user.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if err := protect.CheckMerge(rules, pr.BaseBranch, strategy); err != nil {
+		var v *protect.Violation
+		if errors.As(err, &v) {
+			writeError(w, http.StatusForbidden, v.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
 	// Refuse before any sync or fetch when the author can no longer read the
 	// head repo, so merging cannot copy commits the author may not share.
 	if !s.transport.prHeadAccessible(ctx, pr) {
@@ -1048,13 +1090,23 @@ func (s *Server) headBranchDeletable(ctx context.Context, headRepoID int64, head
 	}
 	const oldID = "1111111111111111111111111111111111111111"
 	zero := strings.Repeat("0", len(oldID))
-	noAncestry := func(context.Context, string, string) (bool, error) {
-		return false, errors.New("ancestry is not checked for a deletion")
-	}
-	err = protect.Check(ctx, rules, protect.RefUpdate{Ref: "refs/heads/" + headBranch, Old: oldID, New: zero}, noAncestry)
+	err = protect.Check(ctx, rules, protect.RefUpdate{Ref: "refs/heads/" + headBranch, Old: oldID, New: zero}, noHistory{})
 	if err != nil {
 		log.Printf("merge: keeping head branch %q of repo %d: %v", headBranch, headRepoID, err)
 		return false
 	}
 	return true
+}
+
+// noHistory is a protect.History for checks that never need commit
+// history, such as a deletion. Every call fails, so a check that did need
+// history would fail closed.
+type noHistory struct{}
+
+func (noHistory) IsAncestor(context.Context, string, string) (bool, error) {
+	return false, errors.New("history is not available for this check")
+}
+
+func (noHistory) HasMergeCommits(context.Context, string, string) (bool, error) {
+	return false, errors.New("history is not available for this check")
 }

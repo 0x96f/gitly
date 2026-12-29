@@ -35,21 +35,37 @@ func runGit(t *testing.T, gitDir, stdin string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// bareRepoCommits creates a bare repo with commits base -> child, plus an
-// unrelated commit, and points GIT_DIR at it for the test, the way git does
-// when it runs a hook.
-func bareRepoCommits(t *testing.T) (base, child, unrelated string) {
+// repoCommits are the commits bareRepoCommits creates.
+type repoCommits struct {
+	base, child, unrelated string
+	// merge has parents child and unrelated. afterMerge is a plain commit
+	// on top of merge.
+	merge, afterMerge string
+	// linear is a plain commit on top of child.
+	linear string
+}
+
+// bareRepoCommits creates a bare repo with commits base -> child -> linear,
+// an unrelated commit, and a merge of child and unrelated, and points
+// GIT_DIR at it for the test, the way git does when it runs a hook. Only
+// refs/heads/existing exists; it points at base.
+func bareRepoCommits(t *testing.T) repoCommits {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "repo.git")
 	runGit(t, dir, "", "init", "--bare", "-q", dir)
 	tree := runGit(t, dir, "", "hash-object", "-t", "tree", "-w", "--stdin")
-	base = runGit(t, dir, "", "commit-tree", tree, "-m", "base")
-	child = runGit(t, dir, "", "commit-tree", tree, "-p", base, "-m", "child")
-	unrelated = runGit(t, dir, "", "commit-tree", tree, "-m", "unrelated")
+	var c repoCommits
+	c.base = runGit(t, dir, "", "commit-tree", tree, "-m", "base")
+	c.child = runGit(t, dir, "", "commit-tree", tree, "-p", c.base, "-m", "child")
+	c.linear = runGit(t, dir, "", "commit-tree", tree, "-p", c.child, "-m", "linear")
+	c.unrelated = runGit(t, dir, "", "commit-tree", tree, "-m", "unrelated")
+	c.merge = runGit(t, dir, "", "commit-tree", tree, "-p", c.child, "-p", c.unrelated, "-m", "merge")
+	c.afterMerge = runGit(t, dir, "", "commit-tree", tree, "-p", c.merge, "-m", "after merge")
+	runGit(t, dir, "", "update-ref", "refs/heads/existing", c.base)
 	t.Setenv("GIT_DIR", dir)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	return base, child, unrelated
+	return c
 }
 
 func envWith(rules string) func(string) string {
@@ -69,37 +85,82 @@ func runHook(t *testing.T, rules, stdin string) (int, string) {
 }
 
 func TestRunPreReceiveRealRepo(t *testing.T) {
-	base, child, unrelated := bareRepoCommits(t)
-	rules, err := EncodeRules([]Rule{{Pattern: "main"}, {Pattern: "release/*", RequirePullRequest: true}})
+	c := bareRepoCommits(t)
+	rules, err := EncodeRules([]Rule{
+		{Branch: "main", RestrictDeletions: true, BlockForcePushes: true},
+		{Branch: "release/1", RequirePullRequest: true},
+		{Branch: "linear", RequireLinearHistory: true},
+		{Branch: "locked", RestrictCreations: true, RestrictUpdates: true},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Run("fast-forward accepted", func(t *testing.T) {
-		code, out := runHook(t, rules, base+" "+child+" refs/heads/main\n")
+		code, out := runHook(t, rules, c.base+" "+c.child+" refs/heads/main\n")
 		if code != 0 || out != "" {
 			t.Fatalf("code=%d stderr=%q", code, out)
 		}
 	})
 
 	t.Run("force push rejected", func(t *testing.T) {
-		code, out := runHook(t, rules, child+" "+unrelated+" refs/heads/main\n")
-		if code != 1 || !strings.Contains(out, "gitly: branch \"main\" is protected by rule \"main\": force pushes are not allowed") {
+		code, out := runHook(t, rules, c.child+" "+c.unrelated+" refs/heads/main\n")
+		if code != 1 || !strings.Contains(out, `gitly: branch "main" is protected: force pushes are not allowed`) {
 			t.Fatalf("code=%d stderr=%q", code, out)
 		}
 	})
 
 	t.Run("rewind rejected", func(t *testing.T) {
-		code, _ := runHook(t, rules, child+" "+base+" refs/heads/main\n")
+		code, _ := runHook(t, rules, c.child+" "+c.base+" refs/heads/main\n")
 		if code != 1 {
 			t.Fatalf("code=%d, want 1", code)
 		}
 	})
 
+	t.Run("linear history", func(t *testing.T) {
+		ok := []string{
+			c.base + " " + c.linear + " refs/heads/linear\n",
+			// Merges already on the branch are not new.
+			c.merge + " " + c.afterMerge + " refs/heads/linear\n",
+			// A creation from a commit an existing ref already has.
+			zero1 + " " + c.base + " refs/heads/linear\n",
+			zero1 + " " + c.linear + " refs/heads/linear\n",
+		}
+		for _, in := range ok {
+			if code, out := runHook(t, rules, in); code != 0 || out != "" {
+				t.Fatalf("%q: code=%d stderr=%q", in, code, out)
+			}
+		}
+		bad := []string{
+			c.base + " " + c.merge + " refs/heads/linear\n",
+			c.child + " " + c.afterMerge + " refs/heads/linear\n",
+			zero1 + " " + c.afterMerge + " refs/heads/linear\n",
+		}
+		for _, in := range bad {
+			code, out := runHook(t, rules, in)
+			if code != 1 || !strings.Contains(out, reasonLinear) {
+				t.Fatalf("%q: code=%d stderr=%q", in, code, out)
+			}
+		}
+	})
+
+	t.Run("restricted creation and update", func(t *testing.T) {
+		for _, in := range []string{zero1 + " " + c.base + " refs/heads/locked\n", c.base + " " + c.child + " refs/heads/locked\n"} {
+			if code, _ := runHook(t, rules, in); code != 1 {
+				t.Fatalf("%q: code=%d, want 1", in, code)
+			}
+		}
+		// Deletion is not restricted for this rule.
+		if code, out := runHook(t, rules, c.base+" "+zero1+" refs/heads/locked\n"); code != 0 {
+			t.Fatalf("delete: code=%d stderr=%q", code, out)
+		}
+	})
+
 	t.Run("unprotected and tag refs accepted", func(t *testing.T) {
-		in := child + " " + unrelated + " refs/heads/feature\n" +
-			child + " " + zero1 + " refs/tags/v1\n" +
-			zero1 + " " + base + " refs/heads/release/2\n"
+		in := c.child + " " + c.unrelated + " refs/heads/feature\n" +
+			c.child + " " + zero1 + " refs/tags/v1\n" +
+			zero1 + " " + c.base + " refs/heads/release/2\n" +
+			zero1 + " " + c.base + " refs/heads/release/1\n"
 		code, out := runHook(t, rules, in)
 		if code != 0 || out != "" {
 			t.Fatalf("code=%d stderr=%q", code, out)
@@ -107,28 +168,34 @@ func TestRunPreReceiveRealRepo(t *testing.T) {
 	})
 
 	t.Run("all violations reported", func(t *testing.T) {
-		in := base + " " + child + " refs/heads/main\n" +
-			base + " " + zero1 + " refs/heads/main\n" +
-			base + " " + child + " refs/heads/release/1\n"
+		in := c.child + " " + c.unrelated + " refs/heads/main\n" +
+			c.base + " " + zero1 + " refs/heads/main\n" +
+			c.base + " " + c.child + " refs/heads/release/1\n"
 		code, out := runHook(t, rules, in)
 		if code != 1 {
 			t.Fatalf("code=%d, want 1", code)
 		}
-		for _, want := range []string{reasonDelete, reasonPullRequest} {
+		for _, want := range []string{reasonForcePush, reasonDelete, reasonPullRequest} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("stderr %q missing %q", out, want)
 			}
 		}
-		if n := strings.Count(out, "gitly: "); n != 2 {
-			t.Fatalf("stderr has %d lines, want 2: %q", n, out)
+		if n := strings.Count(out, "gitly: "); n != 3 {
+			t.Fatalf("stderr has %d lines, want 3: %q", n, out)
 		}
 	})
 
 	t.Run("missing object fails closed", func(t *testing.T) {
 		missing := strings.Repeat("ab", 20)
-		code, out := runHook(t, rules, base+" "+missing+" refs/heads/main\n")
-		if code != 1 || !strings.Contains(out, msgCheckFailed) {
-			t.Fatalf("code=%d stderr=%q", code, out)
+		for _, in := range []string{
+			c.base + " " + missing + " refs/heads/main\n",
+			c.base + " " + missing + " refs/heads/linear\n",
+			zero1 + " " + missing + " refs/heads/linear\n",
+		} {
+			code, out := runHook(t, rules, in)
+			if code != 1 || !strings.Contains(out, msgCheckFailed) {
+				t.Fatalf("%q: code=%d stderr=%q", in, code, out)
+			}
 		}
 	})
 }
@@ -139,7 +206,14 @@ func TestRunPreReceiveEnv(t *testing.T) {
 	if code, out := runHook(t, "", line); code != 0 || out != "" {
 		t.Fatalf("unset env: code=%d stderr=%q", code, out)
 	}
-	for _, bad := range []string{"not json", "null", `[{"pattern":"refs/heads/main"}]`, `[{"pattern":"main"}]x`} {
+	for _, bad := range []string{
+		"not json",
+		"null",
+		`[{"branch":"refs/heads/main","restrict_deletions":true}]`,
+		`[{"branch":"main","restrict_deletions":true}]x`,
+		`[{"branch":"main"}]`,
+		`[{"branch":"ma*","restrict_deletions":true}]`,
+	} {
 		code, out := runHook(t, bad, line)
 		if code != 1 || strings.TrimSpace(out) != msgRulesUnreadable {
 			t.Fatalf("env %q: code=%d stderr=%q", bad, code, out)
@@ -152,7 +226,7 @@ func TestRunPreReceiveEnv(t *testing.T) {
 }
 
 func TestRunPreReceiveMalformedStdin(t *testing.T) {
-	rules := `[{"pattern":"main"}]`
+	rules := `[{"branch":"main","restrict_deletions":true}]`
 	bad := map[string]string{
 		"two fields":       sha1A + " refs/heads/main\n",
 		"four fields":      sha1A + " " + sha1B + " refs/heads/main extra\n",
@@ -183,10 +257,20 @@ func TestRunPreReceiveMalformedStdin(t *testing.T) {
 	}
 }
 
-func TestGitIsAncestorRejectsNonHex(t *testing.T) {
-	for _, id := range []string{"", "--help", "HEAD", strings.Repeat("A", 40)} {
-		if _, err := gitIsAncestor(context.Background(), id, sha1B); err == nil {
-			t.Errorf("gitIsAncestor(%q) = nil error", id)
+func TestGitHistoryRejectsNonHex(t *testing.T) {
+	ctx := context.Background()
+	for _, id := range []string{"", "--help", "HEAD", "--all", strings.Repeat("A", 40), sha1A + ".." + sha1B} {
+		if _, err := gitIsAncestor(ctx, id, sha1B); err == nil {
+			t.Errorf("gitIsAncestor(%q, _) = nil error", id)
+		}
+		if _, err := gitIsAncestor(ctx, sha1A, id); err == nil {
+			t.Errorf("gitIsAncestor(_, %q) = nil error", id)
+		}
+		if _, err := gitHasMergeCommits(ctx, id, sha1B); err == nil {
+			t.Errorf("gitHasMergeCommits(%q, _) = nil error", id)
+		}
+		if _, err := gitHasMergeCommits(ctx, sha1A, id); err == nil {
+			t.Errorf("gitHasMergeCommits(_, %q) = nil error", id)
 		}
 	}
 }

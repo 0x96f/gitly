@@ -40,7 +40,7 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 | --- | --- | --- |
 | Lifecycle | `InitBare`, `InitWithReadme`, `CloneBare`, `TrashRepo`, `RestoreRepo`, `PurgeTrash`, `SweepTrash`, `IsEmpty` | `InitWithReadme` makes a temp working dir, commits `README.md`, pushes it into the bare repo, then sets `HEAD`. `CloneBare` uses `git clone --bare --no-hardlinks`, so a fork is fully independent. Deleting a repo uses the trash functions, see [Repository delete and trash](#repository-delete-and-trash). |
 | Size | `RepoSize` | Sums the size fields of `git count-objects -v`, see [Repository size limits](#repository-size-limits). |
-| Refs | `ResolveRef`, `DefaultBranch`, `SetDefaultBranch` | The default branch is the symbolic `HEAD` target. A repo update sets it inside the database transaction ([database.md](database.md#store-methods-that-also-change-git)). |
+| Refs | `ResolveRef`, `BranchExists`, `DefaultBranch`, `SetDefaultBranch` | The default branch is the symbolic `HEAD` target. A repo update sets it inside the database transaction ([database.md](database.md#store-methods-that-also-change-git)). |
 | Browse | `ListBranches`, `ListTags`, `CountCommits`, `ListTree`, `ReadBlob`, `ReadRawBlob`, `FindReadme`, `ListCommits`, `GetCommitDiff` | `ListTree` fills `last_commit` for each entry from one `git log` pass over up to 250 commits, then falls back to per-path lookups. `FindReadme` tries `readme.md`, `readme.markdown`, `readme.txt`, `readme` (case-insensitive), up to 512 KiB. `ReadBlob` treats a file as binary if the first 8000 bytes contain a NUL. |
 | Archive | `WriteArchive` | `git archive --format=tar.gz|zip --prefix=<repo>-<ref>/`. Streams to the writer. |
 | Languages | `ComputeLanguages` | Sums blob sizes from `ls-tree -r -l` by file extension or file name (`extLanguages`, `filenameLanguages` in `languages.go`). Results are cached in memory by `(repoID, commit SHA)`. The cache is cleared when it reaches 1024 entries, and per repo on `TrashRepo` (and `DeleteRepo`). |
@@ -144,46 +144,72 @@ The commit author and committer are the merging user (display name or username, 
 
 ## Protected branches
 
-Package `backend/internal/protect`. The repo owner sets rules for branches. A rule is a pattern and a flag. The rules are stored in `protected_branches` and `protected_branch_bypass` ([schema](database.md#schema-overview)), and managed through [the API](api.md#protected-branches). Git enforces them in a `pre-receive` hook.
+Package `backend/internal/protect`. The repo owner protects existing branches. A rule names one branch and turns on options. The rules are stored in `protected_branches` and `protected_branch_bypass` ([schema](database.md#schema-overview)), and managed through [the API](api.md#protected-branches). Git enforces them for pushes in a `pre-receive` hook. The merge endpoint checks them for pull request merges.
 
 ### Rules
 
-- A pattern is a branch name without `refs/heads/`, either exact (`main`) or a glob (`release/*`). Matching uses `path.Match`, so `*` and `?` do not cross `/`. Matching is case-sensitive. `ValidatePattern` rejects an empty pattern, one over 255 bytes, spaces and control characters, a `refs/` prefix, a leading `/` or `-`, a trailing `/`, `..`, `//`, `\`, and a bad glob.
-- Every protected branch rejects force pushes (an update that is not a fast-forward) and deletion.
-- With `require_pull_request`, a rule also rejects any update to an existing branch, so changes must come through a merged pull request.
-- Creating a branch that matches a rule is always allowed.
+- A rule matches one branch by exact, case-sensitive name, such as `main`. There are no patterns and no globs. A repo has at most one rule per branch. The branch must exist when the rule is made (`Engine.BranchExists`, which lists refs, so a tag with the same name does not count). `protect.ValidateBranch` rejects an empty name, one over 255 bytes, spaces, control characters, any of `* ? [ ] \ ~ ^ :`, `@`, a `refs/` prefix, a leading `/` or `-`, a trailing `/` or `.`, `..`, `//`, `@{`, and path parts that start with `.` or end in `.lock`.
+- A rule has six options. At least one must be on.
+
+| Option | What it blocks |
+| --- | --- |
+| `restrict_creations` | Creating the branch by push. |
+| `restrict_updates` | Every update of the branch by push, and every pull request merge into it. |
+| `restrict_deletions` | Deleting the branch. |
+| `require_linear_history` | A push that adds a merge commit, and the `merge` strategy for pull requests. Squash and rebase merges are allowed. |
+| `block_force_pushes` | An update that is not a fast-forward. |
+| `require_pull_request` | Direct push updates of an existing branch. Pull request merges are allowed. |
+
 - Only `refs/heads/*` is checked. Tags are never protected.
-- When several rules match a branch, each one is checked. The first violation blocks the update.
-- A rule has a bypass list of users. A listed user does not get that rule, and still gets the others. The repo owner is not exempt unless on the list.
+- A rule has a bypass list of users. A listed user skips that rule. The repo owner is not exempt unless on the list.
+- `Check` looks at the update type. A deletion consults `restrict_deletions` only. A creation consults `restrict_creations`, then `require_linear_history`. An update consults `restrict_updates`, `require_pull_request`, `block_force_pushes`, then `require_linear_history`. The first violation blocks the update.
 
 ### The hook
 
 - At `serve` start, `cmdServe` calls `protect.InstallHook` on `<GITLY_DATA_DIR>/git-hooks` (made absolute). It creates `pre-receive` there as a symlink to the running binary, swapped in with a rename so a running push never sees a missing hook. If this fails, startup fails. `SetHooksDir` then gives the path to the transport adapter.
-- When rules apply to a pusher, both transports start `git receive-pack` with `-c core.hooksPath=<dir>` and put the rules in the environment as JSON in `GITLYHOOK_RULES`. The name has no `GITLY_` prefix on purpose. It is set per push and is not a deploy setting, so the [env coverage test](../../AGENTS.md#cross-app-rules) must ignore it. With no rules, no hook runs.
+- When rules apply to a pusher, both transports start `git receive-pack` with `-c core.hooksPath=<dir>` and put the rules in the environment as JSON in `GITLYHOOK_RULES`. Rules the pusher bypasses are left out. The name has no `GITLY_` prefix on purpose. It is set per push and is not a deploy setting, so the [env coverage test](../../AGENTS.md#cross-app-rules) must ignore it. With no rules, no hook runs.
 - `main` checks `protect.IsHookInvocation(os.Args[0])` before anything else. When the binary is started as `pre-receive`, it runs `protect.RunPreReceive` and exits. It reads no config and no database.
-- The hook reads `<old> <new> <ref>` lines from stdin and runs `Check` on each. An all-zero new ID is a deletion, and an all-zero old ID is a create. For any other update it asks `git merge-base --is-ancestor <old> <new>` in the hook's own environment, so it sees the pushed objects in git's quarantine. Not an ancestor means a force push. The ancestry check runs at most once per ref.
+- The hook reads `<old> <new> <ref>` lines from stdin and runs `Check` on each. An all-zero new ID is a deletion, and an all-zero old ID is a create. It asks git only what a rule needs, once per ref, in git's own environment so it sees the pushed objects in the quarantine:
+  - Force push: `git merge-base --is-ancestor <old> <new>`. Not an ancestor means a force push.
+  - Merge commits: `git rev-list --merges -n 1`. For an update it looks at `old..new`. For a create it looks at `new --not --all`, because the refs have not moved yet.
 - The hook reports every blocked ref, then exits 1, so one blocked ref rejects the whole push. The client sees:
 
 ```text
-remote: gitly: branch "main" is protected by rule "main": force pushes are not allowed
+remote: gitly: branch "main" is protected: force pushes are not allowed
  ! [remote rejected] main -> main (pre-receive hook declined)
 ```
 
-The other reasons are `deleting a protected branch is not allowed` and `changes must be made through a pull request`.
+The reasons are:
+
+- `creating this branch is not allowed`
+- `updating this branch is not allowed`
+- `deleting this branch is not allowed`
+- `changes must be made through a pull request`
+- `force pushes are not allowed`
+- `merge commits are not allowed; the history must be linear`
 
 ### Fails closed
 
 The push is rejected when:
 
-- The rules in `GITLYHOOK_RULES` cannot be decoded (not one JSON array, unknown fields, trailing data, or a bad pattern): `gitly: protected branch rules are unreadable; push rejected`.
-- The stdin is malformed (a line that is not three fields with hex IDs, a line over 4096 bytes, or more than 100000 lines), or the ancestry check fails: `gitly: could not check protected branch rules: push rejected`.
-- The server cannot load the rules, or has no absolute hooks directory. See the HTTP and SSH sections below for the status each transport returns.
+- The rules in `GITLYHOOK_RULES` cannot be decoded (not one JSON array, unknown fields, trailing data, a bad branch name, or a rule with no option on): `gitly: protected branch rules are unreadable; push rejected`.
+- The stdin is malformed (a line that is not three fields with hex IDs, a line over 4096 bytes, or more than 100000 lines), or a git check fails: `gitly: could not check protected branch rules: push rejected`.
+- The server cannot load the rules, or has no absolute hooks directory. The [HTTP](#smart-http-backendinternalgithttphandlergo) and [SSH](#ssh-backendinternalgitsshservergo) sections give the status each transport returns.
 
 An unset `GITLYHOOK_RULES` means no rules apply and the hook accepts the push. The server sets the variable on every push that has rules, and builds the git child's environment from scratch, so a client cannot clear or change it. Over SSH, `env` requests cannot set it either.
 
 ### Merging
 
-A merge into a protected base branch is allowed, because a pull request is the permitted path. The "delete head branch" step is skipped when the head branch is protected for the merger in the head repo, or when the rules cannot be loaded. The merge still succeeds ([issues-and-pulls.md](issues-and-pulls.md#pull-requests)). The merge moves the base branch with `git update-ref`, not through `receive-pack`, so the hook does not run for it.
+A pull request merge does not go through `receive-pack`, so the hook does not see it. `handleMergePull` checks the rules itself with `protect.CheckMerge`, after the approvals check and the strategy check, and before any Git work. An empty strategy counts as `merge`.
+
+- `restrict_updates` blocks the merge: 403 `branch "main" is protected: updating this branch is not allowed`.
+- `require_linear_history` blocks the `merge` strategy: 403 `branch "main" is protected: merge commits are not allowed; use squash or rebase`.
+- `require_pull_request` and `block_force_pushes` do not block a merge. The merge is the pull request path, and it never rewrites the base branch.
+- Rules the merger bypasses do not apply. If the rules cannot be loaded, the merge fails with 500.
+
+`GET /pulls/{number}` returns `base_branch_rules` for signed-in viewers with write access, so the web UI can show this before the merge ([api.md](api.md#pull-requests)).
+
+The "delete head branch" step is skipped when the head branch is protected against deletion for the merger in the head repo, or when the rules cannot be loaded. The merge still succeeds ([issues-and-pulls.md](issues-and-pulls.md#pull-requests)).
 
 ---
 

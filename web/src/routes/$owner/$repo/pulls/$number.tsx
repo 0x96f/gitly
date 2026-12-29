@@ -938,6 +938,7 @@ function PullDetailPage() {
                 conflictFiles={conflictFiles}
                 canWrite={repoData.viewer_can_write}
                 viewerIsOwner={repoData.viewer_is_owner}
+                baseBranchRules={loaderData.detail?.base_branch_rules}
                 onMerged={(updated) => setPull(updated)}
               />
 

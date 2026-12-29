@@ -43,9 +43,24 @@ export interface Collaborator {
 
 export type CollaboratorPermission = "read" | "write";
 
+/** The six rule flags of a branch protection. */
+export interface BranchProtectionRules {
+  restrict_creations: boolean;
+  restrict_updates: boolean;
+  restrict_deletions: boolean;
+  require_linear_history: boolean;
+  block_force_pushes: boolean;
+  require_pull_request: boolean;
+}
+
 export interface BranchProtection {
   id: number;
-  pattern: string;
+  branch: string;
+  restrict_creations: boolean;
+  restrict_updates: boolean;
+  restrict_deletions: boolean;
+  require_linear_history: boolean;
+  block_force_pushes: boolean;
   require_pull_request: boolean;
   bypass_users: User[];
   created_at: string;

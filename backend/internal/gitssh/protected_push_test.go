@@ -89,7 +89,7 @@ func installTestHook(t *testing.T) string {
 // TestProtectedBranchPushSSH pushes over SSH with real git to a repo whose
 // main branch is protected.
 func TestProtectedBranchPushSSH(t *testing.T) {
-	e := newSSHPushEnv(t, []protect.Rule{{Pattern: "main"}, {Pattern: "stable"}}, installTestHook(t))
+	e := newSSHPushEnv(t, []protect.Rule{{Branch: "main", RestrictDeletions: true, BlockForcePushes: true}, {Branch: "stable", RestrictDeletions: true, BlockForcePushes: true}}, installTestHook(t))
 
 	before := e.remoteRef(t, "refs/heads/main")
 	e.amend(t)
@@ -98,7 +98,7 @@ func TestProtectedBranchPushSSH(t *testing.T) {
 		t.Fatalf("force push to protected main succeeded:\n%s", out)
 	}
 	for _, want := range []string{
-		`gitly: branch "main" is protected by rule "main": force pushes are not allowed`,
+		`gitly: branch "main" is protected: force pushes are not allowed`,
 		"pre-receive hook declined",
 	} {
 		if !strings.Contains(out, want) {
@@ -116,7 +116,7 @@ func TestProtectedBranchPushSSH(t *testing.T) {
 	}
 	stable := e.remoteRef(t, "refs/heads/stable")
 	out, err = e.git(t, "push", "origin", ":stable")
-	if err == nil || !strings.Contains(out, `gitly: branch "stable" is protected by rule "stable": deleting a protected branch is not allowed`) {
+	if err == nil || !strings.Contains(out, `gitly: branch "stable" is protected: deleting this branch is not allowed`) {
 		t.Fatalf("delete of protected stable was not rejected (err %v):\n%s", err, out)
 	}
 	if got := e.remoteRef(t, "refs/heads/stable"); got != stable || got == "" {
@@ -149,7 +149,7 @@ func TestProtectedBranchPushSSH(t *testing.T) {
 func TestSSHProtectedPushWithoutHooksDirFailsClosed(t *testing.T) {
 	for _, hooksDir := range []string{"", "relative/hooks"} {
 		t.Run("hooks dir "+hooksDir, func(t *testing.T) {
-			e := newSSHPushEnv(t, []protect.Rule{{Pattern: "main"}}, hooksDir)
+			e := newSSHPushEnv(t, []protect.Rule{{Branch: "main", RestrictDeletions: true, BlockForcePushes: true}}, hooksDir)
 			before := e.remoteRef(t, "refs/heads/main")
 			e.amend(t)
 			out, err := e.git(t, "push", "--force", "origin", "main", "main:refs/heads/other")
@@ -176,7 +176,7 @@ func TestSSHProtectedPushWithoutHooksDirFailsClosed(t *testing.T) {
 // GIT_DIR with an SSH env request. The server refuses the request, and a
 // push from a client that sends them is still checked against its rules.
 func TestSSHEnvCannotOverrideRules(t *testing.T) {
-	e := newSSHPushEnv(t, []protect.Rule{{Pattern: "main"}}, installTestHook(t))
+	e := newSSHPushEnv(t, []protect.Rule{{Branch: "main", RestrictDeletions: true, BlockForcePushes: true}}, installTestHook(t))
 
 	_, signer, fp := generateTestClientKey(t)
 	e.backend.addKey(fp, 1)
@@ -238,7 +238,7 @@ func TestSSHGitEnvIgnoresServerEnv(t *testing.T) {
 		t.Fatalf("no rules: args %v, env %v, err %v; want no change", args, out, err)
 	}
 
-	rules := []protect.Rule{{Pattern: "release/*"}}
+	rules := []protect.Rule{{Branch: "release/1", RequireLinearHistory: true, RestrictCreations: true}}
 	args, out, err = preReceiveHook(rules, "/hooks", env)
 	if err != nil {
 		t.Fatalf("preReceiveHook: %v", err)
@@ -255,5 +255,48 @@ func TestSSHGitEnvIgnoresServerEnv(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("%s entries = %q, want exactly [%q]", protect.EnvRules, got, want)
+	}
+}
+
+// TestLinearHistoryPushSSH: the hook finds a pushed merge commit over SSH
+// too, where the pushed objects are still in quarantine.
+func TestLinearHistoryPushSSH(t *testing.T) {
+	e := newSSHPushEnv(t, []protect.Rule{{Branch: "main", RequireLinearHistory: true}}, installTestHook(t))
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := e.git(t, args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	commit := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(e.work, name), []byte(name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run("add", name)
+		run("commit", "-q", "-m", name)
+	}
+
+	before := e.remoteRef(t, "refs/heads/main")
+	run("checkout", "-q", "-b", "side")
+	commit("side.txt")
+	run("checkout", "-q", "main")
+	commit("main.txt")
+	run("merge", "-q", "--no-ff", "-m", "merge side", "side")
+	out, err := e.git(t, "push", "origin", "main")
+	if err == nil || !strings.Contains(out, `gitly: branch "main" is protected: merge commits are not allowed; the history must be linear`) {
+		t.Fatalf("merge commit push was not rejected (err %v):\n%s", err, out)
+	}
+	if got := e.remoteRef(t, "refs/heads/main"); got != before {
+		t.Fatalf("main moved from %s to %s after a rejected push", before, got)
+	}
+
+	// A linear fast-forward is accepted.
+	run("reset", "-q", "--hard", "HEAD~1")
+	if out, err := e.git(t, "push", "origin", "main"); err != nil {
+		t.Fatalf("linear push failed: %v\n%s", err, out)
+	}
+	if got := e.remoteRef(t, "refs/heads/main"); got == before {
+		t.Fatal("main did not move after a linear push")
 	}
 }

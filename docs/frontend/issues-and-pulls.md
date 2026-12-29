@@ -48,4 +48,6 @@ The page computes `mergeable = diff?.mergeable ?? pull.mergeable` and takes `con
 
 The merge form shows only when `canWrite` (`repo.viewer_can_write`) is true. Strategies are `merge`, `squash` and `rebase`. The default commit title is `<title> (#<number>)`, and an optional message can be added. "Delete branch" is offered only when the head branch is in the same repo. The call is `api.pulls.merge`. On success the updated PR goes to `onMerged`. Errors show inline.
 
+The page passes `pull.base_branch_rules` to the box as `baseBranchRules` (the backend sends it only to signed-in writers, and leaves out rules the viewer bypasses). With `require_linear_history`, the `merge` strategy is disabled, the box falls back to `squash`, and a note says to use squash or rebase. With `restrict_updates`, the merge buttons are disabled and a note says only users with bypass permission can update the branch. The backend enforces both with 403 ([backend git.md](../backend/git.md#merging)).
+
 When approvals are unmet, the repo owner sees a "Merge without required approvals" button. It asks for confirmation, then sends `bypass_approvals: true`. Merged PRs show who bypassed approvals when `approvals_bypassed_by` is set.

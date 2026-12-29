@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"gitly/internal/api/types"
+	"gitly/internal/protect"
+	"gitly/internal/store"
 )
 
 // Branch protection endpoints. All of them are owner-only: resolveRepo gives
@@ -24,27 +26,80 @@ func (s *Server) handleListBranchProtections(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, types.BranchProtectionsResponse{BranchProtections: rules})
 }
 
+// branchProtectionOptionsRequest is the options part of a create or update
+// body. Nil fields were not sent.
+type branchProtectionOptionsRequest struct {
+	RestrictCreations    *bool `json:"restrict_creations"`
+	RestrictUpdates      *bool `json:"restrict_updates"`
+	RestrictDeletions    *bool `json:"restrict_deletions"`
+	RequireLinearHistory *bool `json:"require_linear_history"`
+	BlockForcePushes     *bool `json:"block_force_pushes"`
+	RequirePullRequest   *bool `json:"require_pull_request"`
+}
+
+func (o branchProtectionOptionsRequest) storeOptions() store.BranchProtectionOptions {
+	return store.BranchProtectionOptions{
+		RestrictCreations:    o.RestrictCreations,
+		RestrictUpdates:      o.RestrictUpdates,
+		RestrictDeletions:    o.RestrictDeletions,
+		RequireLinearHistory: o.RequireLinearHistory,
+		BlockForcePushes:     o.BlockForcePushes,
+		RequirePullRequest:   o.RequirePullRequest,
+	}
+}
+
+// handleCreateBranchProtection protects one existing branch. Options the
+// body leaves out get the defaults: restrict_deletions, block_force_pushes,
+// and require_pull_request on, the rest off.
 func (s *Server) handleCreateBranchProtection(w http.ResponseWriter, r *http.Request) {
 	repo, ok := s.resolveRepo(w, r, false, true)
 	if !ok {
 		return
 	}
 	var req struct {
-		Pattern            string `json:"pattern"`
-		RequirePullRequest bool   `json:"require_pull_request"`
+		Branch string `json:"branch"`
+		branchProtectionOptionsRequest
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	// The pattern is not trimmed: the store rejects surrounding whitespace.
-	rule, err := s.store.CreateBranchProtection(r.Context(), repo.ID, req.Pattern, req.RequirePullRequest)
+	defaults := protect.Rule{
+		Branch:             req.Branch,
+		RestrictDeletions:  true,
+		BlockForcePushes:   true,
+		RequirePullRequest: true,
+	}
+	rule := req.storeOptions().Apply(defaults)
+	// The name is not trimmed: surrounding whitespace is invalid.
+	if err := protect.ValidateBranch(rule.Branch); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !rule.Any() {
+		writeError(w, http.StatusBadRequest, "select at least one rule")
+		return
+	}
+	ctx := r.Context()
+	exists, err := s.git.BranchExists(ctx, repo.ID, rule.Branch)
+	if err != nil {
+		writeGitError(w, err)
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusUnprocessableEntity, "branch does not exist")
+		return
+	}
+	created, err := s.store.CreateBranchProtection(ctx, repo.ID, rule)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, types.BranchProtectionResponse{BranchProtection: rule})
+	writeJSON(w, http.StatusCreated, types.BranchProtectionResponse{BranchProtection: created})
 }
 
+// handleUpdateBranchProtection changes the options that the body sends.
+// The branch of a rule cannot change; decodeJSON ignores unknown fields, so
+// a branch field in the body is ignored.
 func (s *Server) handleUpdateBranchProtection(w http.ResponseWriter, r *http.Request) {
 	repo, ok := s.resolveRepo(w, r, false, true)
 	if !ok {
@@ -55,14 +110,11 @@ func (s *Server) handleUpdateBranchProtection(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	var req struct {
-		Pattern            *string `json:"pattern"`
-		RequirePullRequest *bool   `json:"require_pull_request"`
-	}
+	var req branchProtectionOptionsRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	rule, err := s.store.UpdateBranchProtection(r.Context(), repo.ID, id, req.Pattern, req.RequirePullRequest)
+	rule, err := s.store.UpdateBranchProtection(r.Context(), repo.ID, id, req.storeOptions())
 	if err != nil {
 		writeStoreError(w, err)
 		return

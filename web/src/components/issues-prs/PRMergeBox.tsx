@@ -18,6 +18,7 @@ import {
 } from "~/components/ui";
 import { api } from "~/lib/api";
 import { ApiError } from "~/lib/api/client";
+import type { BaseBranchRules } from "~/lib/types/api";
 import type { MergeStrategy, PullRequest } from "~/lib/types/pull";
 import { AppLink } from "./AppLink";
 
@@ -29,6 +30,7 @@ export interface PRMergeBoxProps {
   conflictFiles: string[];
   canWrite: boolean;
   viewerIsOwner?: boolean;
+  baseBranchRules?: BaseBranchRules;
   onMerged: (updated: PullRequest) => void;
 }
 
@@ -63,9 +65,15 @@ export function PRMergeBox({
   conflictFiles,
   canWrite,
   viewerIsOwner = false,
+  baseBranchRules,
   onMerged,
 }: PRMergeBoxProps) {
-  const [strategy, setStrategy] = useState<MergeStrategy>("merge");
+  const linearOnly = Boolean(baseBranchRules?.require_linear_history);
+  const updatesRestricted = Boolean(baseBranchRules?.restrict_updates);
+  const [chosenStrategy, setStrategy] = useState<MergeStrategy>("merge");
+  // Linear history forbids merge commits, so fall back to squash.
+  const strategy: MergeStrategy =
+    linearOnly && chosenStrategy === "merge" ? "squash" : chosenStrategy;
   const [commitTitle, setCommitTitle] = useState(
     `${pull.title} (#${pull.number})`,
   );
@@ -186,7 +194,7 @@ export function PRMergeBox({
   const canBypass = approvalsBlocking && viewerIsOwner;
 
   const handleMerge = async (bypass = false) => {
-    if (!canWrite || !mergeable || merging) return;
+    if (!canWrite || !mergeable || merging || updatesRestricted) return;
     if (approvalsBlocking && !bypass) return;
     setMerging(true);
     setError(null);
@@ -328,10 +336,12 @@ export function PRMergeBox({
                   <button
                     key={item.value}
                     type="button"
-                    disabled={merging}
+                    disabled={
+                      merging || (linearOnly && item.value === "merge")
+                    }
                     onClick={() => setStrategy(item.value)}
                     className={[
-                      "rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                      "rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50",
                       active
                         ? "border-foreground-default bg-background-inset text-foreground-default"
                         : "border-border-default bg-background-default text-foreground-muted hover:border-border-strong hover:text-foreground-default",
@@ -346,6 +356,22 @@ export function PRMergeBox({
             <p className="text-xs text-foreground-subtle">
               {activeStrategy.description}
             </p>
+
+            {linearOnly ? (
+              <p className="text-xs text-foreground-muted">
+                This branch requires linear history, so merge commits are
+                disabled. Use squash or rebase.
+              </p>
+            ) : null}
+            {updatesRestricted ? (
+              <p className="flex items-start gap-1.5 text-xs text-foreground-warning">
+                <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  This branch is protected: only users with bypass permission
+                  can update it.
+                </span>
+              </p>
+            ) : null}
 
             {/* Optional commit title/message for merge & squash */}
             {strategy !== "rebase" ? (
@@ -433,7 +459,9 @@ export function PRMergeBox({
               <Button
                 variant="success"
                 size="md"
-                disabled={!mergeable || merging || approvalsBlocking}
+                disabled={
+                  !mergeable || merging || approvalsBlocking || updatesRestricted
+                }
                 onClick={() => void handleMerge()}
               >
                 {merging ? (
@@ -455,7 +483,7 @@ export function PRMergeBox({
                 <Button
                   variant="danger"
                   size="sm"
-                  disabled={!mergeable || merging}
+                  disabled={!mergeable || merging || updatesRestricted}
                   onClick={() => setConfirmBypass(true)}
                 >
                   <ShieldAlert className="size-3.5" />

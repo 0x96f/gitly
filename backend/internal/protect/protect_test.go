@@ -30,37 +30,29 @@ func TestIsZeroID(t *testing.T) {
 	}
 }
 
-func TestMatches(t *testing.T) {
-	cases := []struct {
-		pattern, branch string
-		want            bool
-	}{
-		{"main", "main", true},
-		{"main", "main2", false},
-		{"main", "feature/main", false},
-		{"release/*", "release/1.0", true},
-		{"release/*", "release/a/b", false},
-		{"release/*", "release", false},
-		{"release/*/*", "release/a/b", true},
-		{"v?", "v1", true},
-		{"v[0-9]", "v7", true},
-		{"v[0-9]", "vx", false},
-		{"*", "main", true},
-		{"*", "feature/x", false},
-		{"[", "[", false}, // bad pattern matches nothing
+func TestRuleAny(t *testing.T) {
+	if (Rule{Branch: "main"}).Any() {
+		t.Fatal("rule with no option reports Any")
 	}
-	for _, c := range cases {
-		if got := Matches(c.pattern, c.branch); got != c.want {
-			t.Errorf("Matches(%q, %q) = %v, want %v", c.pattern, c.branch, got, c.want)
+	for i, r := range []Rule{
+		{RestrictCreations: true},
+		{RestrictUpdates: true},
+		{RestrictDeletions: true},
+		{RequireLinearHistory: true},
+		{BlockForcePushes: true},
+		{RequirePullRequest: true},
+	} {
+		if !r.Any() {
+			t.Errorf("option %d: Any() = false", i)
 		}
 	}
 }
 
-func TestValidatePattern(t *testing.T) {
-	good := []string{"main", "release/*", "v[0-9]*", "feature/?", "*", "a.b", "dev-1", strings.Repeat("a", 255)}
+func TestValidateBranch(t *testing.T) {
+	good := []string{"main", "release/1.0", "feature/x-y_z", "a.b", "dev-1", "v1@2", "@x", strings.Repeat("a", 255)}
 	for _, p := range good {
-		if err := ValidatePattern(p); err != nil {
-			t.Errorf("ValidatePattern(%q) = %v, want nil", p, err)
+		if err := ValidateBranch(p); err != nil {
+			t.Errorf("ValidateBranch(%q) = %v, want nil", p, err)
 		}
 	}
 
@@ -74,10 +66,25 @@ func TestValidatePattern(t *testing.T) {
 		"a//b",
 		"/main",
 		"main/",
+		"main.",
 		"-main",
+		"-x",
 		`a\b`,
+		"release/*",
+		"*",
+		"v?",
+		"v[0-9]",
 		"[",
-		"a[b",
+		"a]b",
+		"a~1",
+		"a^2",
+		"a:b",
+		"x.lock",
+		"x.lock/y",
+		".hidden",
+		"a/.hidden",
+		"@",
+		"a@{1}",
 		" main",
 		"main ",
 		"ma in",
@@ -90,163 +97,308 @@ func TestValidatePattern(t *testing.T) {
 		strings.Repeat("a", 256),
 	}
 	for _, p := range bad {
-		err := ValidatePattern(p)
+		err := ValidateBranch(p)
 		if err == nil {
-			t.Errorf("ValidatePattern(%q) = nil, want error", p)
+			t.Errorf("ValidateBranch(%q) = nil, want error", p)
 			continue
 		}
 		// Messages reach API clients; keep them on one line.
 		if strings.ContainsAny(err.Error(), "\n\r") {
-			t.Errorf("ValidatePattern(%q) message has a newline: %q", p, err.Error())
+			t.Errorf("ValidateBranch(%q) message has a newline: %q", p, err.Error())
 		}
 	}
 }
 
-// ancestorStub returns a fixed answer and counts calls.
-type ancestorStub struct {
-	result bool
-	err    error
-	calls  int
+// historyStub returns fixed answers and counts calls.
+type historyStub struct {
+	ancestor     bool
+	merges       bool
+	err          error
+	ancestorArgs [][2]string
+	mergeArgs    [][2]string
 }
 
-func (a *ancestorStub) fn(ctx context.Context, ancestor, descendant string) (bool, error) {
-	a.calls++
-	return a.result, a.err
+func (h *historyStub) IsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	h.ancestorArgs = append(h.ancestorArgs, [2]string{ancestor, descendant})
+	return h.ancestor, h.err
 }
 
-func wantViolation(t *testing.T, err error, pattern, reason string) {
+func (h *historyStub) HasMergeCommits(ctx context.Context, old, new string) (bool, error) {
+	h.mergeArgs = append(h.mergeArgs, [2]string{old, new})
+	return h.merges, h.err
+}
+
+func (h *historyStub) calls() int { return len(h.ancestorArgs) + len(h.mergeArgs) }
+
+func wantViolation(t *testing.T, err error, branch, reason string) {
 	t.Helper()
 	var v *Violation
 	if !errors.As(err, &v) {
 		t.Fatalf("want *Violation, got %v", err)
 	}
-	if v.Pattern != pattern || v.Reason != reason {
-		t.Fatalf("violation = %+v, want pattern %q reason %q", v, pattern, reason)
+	if v.Branch != branch || v.Reason != reason {
+		t.Fatalf("violation = %+v, want branch %q reason %q", v, branch, reason)
 	}
 }
 
 func TestCheck(t *testing.T) {
 	ctx := context.Background()
-	main := []Rule{{Pattern: "main"}}
-	mainPR := []Rule{{Pattern: "main", RequirePullRequest: true}}
+	all := Rule{
+		Branch: "main", RestrictCreations: true, RestrictUpdates: true, RestrictDeletions: true,
+		RequireLinearHistory: true, BlockForcePushes: true, RequirePullRequest: true,
+	}
+	del := RefUpdate{Ref: "refs/heads/main", Old: sha1A, New: zero1}
+	create := RefUpdate{Ref: "refs/heads/main", Old: zero1, New: sha1A}
+	update := RefUpdate{Ref: "refs/heads/main", Old: sha1A, New: sha1B}
 
-	t.Run("delete is rejected", func(t *testing.T) {
-		stub := &ancestorStub{result: true}
-		err := Check(ctx, main, RefUpdate{Ref: "refs/heads/main", Old: sha1A, New: zero1}, stub.fn)
+	t.Run("restrict deletions", func(t *testing.T) {
+		stub := &historyStub{ancestor: true}
+		err := Check(ctx, []Rule{{Branch: "main", RestrictDeletions: true}}, del, stub)
 		wantViolation(t, err, "main", reasonDelete)
-		if stub.calls != 0 {
-			t.Fatalf("isAncestor called %d times on delete", stub.calls)
+		if stub.calls() != 0 {
+			t.Fatalf("history called %d times on delete", stub.calls())
 		}
-	})
-
-	t.Run("delete with sha256 zero id is rejected", func(t *testing.T) {
-		stub := &ancestorStub{result: true}
-		err := Check(ctx, main, RefUpdate{Ref: "refs/heads/main", Old: strings.Repeat("a", 64), New: zero256}, stub.fn)
-		wantViolation(t, err, "main", reasonDelete)
-	})
-
-	t.Run("create is allowed even with require PR", func(t *testing.T) {
-		stub := &ancestorStub{}
-		if err := Check(ctx, mainPR, RefUpdate{Ref: "refs/heads/main", Old: zero1, New: sha1A}, stub.fn); err != nil {
-			t.Fatalf("create: %v", err)
-		}
-		if stub.calls != 0 {
-			t.Fatalf("isAncestor called on create")
-		}
-	})
-
-	t.Run("require PR rejects fast-forward update", func(t *testing.T) {
-		stub := &ancestorStub{result: true}
-		err := Check(ctx, mainPR, RefUpdate{Ref: "refs/heads/main", Old: sha1A, New: sha1B}, stub.fn)
-		wantViolation(t, err, "main", reasonPullRequest)
-	})
-
-	t.Run("fast-forward is allowed", func(t *testing.T) {
-		stub := &ancestorStub{result: true}
-		if err := Check(ctx, main, RefUpdate{Ref: "refs/heads/main", Old: sha1A, New: sha1B}, stub.fn); err != nil {
-			t.Fatalf("fast-forward: %v", err)
-		}
-		if stub.calls != 1 {
-			t.Fatalf("isAncestor calls = %d, want 1", stub.calls)
-		}
-	})
-
-	t.Run("force push is rejected", func(t *testing.T) {
-		stub := &ancestorStub{result: false}
-		err := Check(ctx, main, RefUpdate{Ref: "refs/heads/main", Old: sha1A, New: sha1B}, stub.fn)
-		wantViolation(t, err, "main", reasonForcePush)
-		want := `branch "main" is protected by rule "main": force pushes are not allowed`
+		want := `branch "main" is protected: deleting this branch is not allowed`
 		if err.Error() != want {
 			t.Fatalf("Error() = %q, want %q", err.Error(), want)
 		}
 	})
 
-	t.Run("non-matching branch skips isAncestor", func(t *testing.T) {
-		stub := &ancestorStub{result: false}
-		rules := []Rule{{Pattern: "main"}, {Pattern: "release/*", RequirePullRequest: true}}
-		for _, ref := range []string{"refs/heads/feature", "refs/heads/release/a/b"} {
-			if err := Check(ctx, rules, RefUpdate{Ref: ref, Old: sha1A, New: zero1}, stub.fn); err != nil {
-				t.Fatalf("%s: %v", ref, err)
-			}
-			if err := Check(ctx, rules, RefUpdate{Ref: ref, Old: sha1A, New: sha1B}, stub.fn); err != nil {
-				t.Fatalf("%s: %v", ref, err)
+	t.Run("delete with sha256 zero id is rejected", func(t *testing.T) {
+		u := RefUpdate{Ref: "refs/heads/main", Old: strings.Repeat("a", 64), New: zero256}
+		err := Check(ctx, []Rule{{Branch: "main", RestrictDeletions: true}}, u, &historyStub{})
+		wantViolation(t, err, "main", reasonDelete)
+	})
+
+	t.Run("delete only consults restrict deletions", func(t *testing.T) {
+		r := all
+		r.RestrictDeletions = false
+		stub := &historyStub{err: errors.New("boom")}
+		if err := Check(ctx, []Rule{r}, del, stub); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		if stub.calls() != 0 {
+			t.Fatalf("history called on delete")
+		}
+	})
+
+	t.Run("restrict creations", func(t *testing.T) {
+		stub := &historyStub{}
+		err := Check(ctx, []Rule{{Branch: "main", RestrictCreations: true, RequireLinearHistory: true}}, create, stub)
+		wantViolation(t, err, "main", reasonCreate)
+		if stub.calls() != 0 {
+			t.Fatalf("history called %d times", stub.calls())
+		}
+	})
+
+	t.Run("create is allowed by the update options", func(t *testing.T) {
+		r := all
+		r.RestrictCreations, r.RequireLinearHistory = false, false
+		stub := &historyStub{err: errors.New("boom")}
+		if err := Check(ctx, []Rule{r}, create, stub); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		if stub.calls() != 0 {
+			t.Fatalf("history called on create")
+		}
+	})
+
+	t.Run("linear history on create", func(t *testing.T) {
+		rules := []Rule{{Branch: "main", RequireLinearHistory: true}}
+		stub := &historyStub{merges: true}
+		wantViolation(t, Check(ctx, rules, create, stub), "main", reasonLinear)
+		if len(stub.mergeArgs) != 1 || stub.mergeArgs[0] != [2]string{zero1, sha1A} || len(stub.ancestorArgs) != 0 {
+			t.Fatalf("history calls: merges %v ancestor %v", stub.mergeArgs, stub.ancestorArgs)
+		}
+		if err := Check(ctx, rules, create, &historyStub{}); err != nil {
+			t.Fatalf("linear create: %v", err)
+		}
+	})
+
+	t.Run("restrict updates", func(t *testing.T) {
+		stub := &historyStub{ancestor: true}
+		err := Check(ctx, []Rule{all}, update, stub)
+		wantViolation(t, err, "main", reasonUpdate)
+		if stub.calls() != 0 {
+			t.Fatalf("history called %d times", stub.calls())
+		}
+		// Restrict updates does not block creation or deletion.
+		if err := Check(ctx, []Rule{{Branch: "main", RestrictUpdates: true}}, create, stub); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		if err := Check(ctx, []Rule{{Branch: "main", RestrictUpdates: true}}, del, stub); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+	})
+
+	t.Run("require PR rejects fast-forward update", func(t *testing.T) {
+		stub := &historyStub{ancestor: true}
+		err := Check(ctx, []Rule{{Branch: "main", RequirePullRequest: true, BlockForcePushes: true}}, update, stub)
+		wantViolation(t, err, "main", reasonPullRequest)
+		if stub.calls() != 0 {
+			t.Fatalf("history called %d times", stub.calls())
+		}
+	})
+
+	t.Run("fast-forward is allowed", func(t *testing.T) {
+		stub := &historyStub{ancestor: true}
+		rules := []Rule{{Branch: "main", BlockForcePushes: true, RequireLinearHistory: true}}
+		if err := Check(ctx, rules, update, stub); err != nil {
+			t.Fatalf("fast-forward: %v", err)
+		}
+		if len(stub.ancestorArgs) != 1 || stub.ancestorArgs[0] != [2]string{sha1A, sha1B} {
+			t.Fatalf("ancestor calls = %v", stub.ancestorArgs)
+		}
+		if len(stub.mergeArgs) != 1 || stub.mergeArgs[0] != [2]string{sha1A, sha1B} {
+			t.Fatalf("merge calls = %v", stub.mergeArgs)
+		}
+	})
+
+	t.Run("force push is rejected", func(t *testing.T) {
+		stub := &historyStub{ancestor: false}
+		err := Check(ctx, []Rule{{Branch: "main", BlockForcePushes: true, RequireLinearHistory: true}}, update, stub)
+		wantViolation(t, err, "main", reasonForcePush)
+		if len(stub.mergeArgs) != 0 {
+			t.Fatalf("merge check ran after force push violation")
+		}
+	})
+
+	t.Run("force push allowed without block force pushes", func(t *testing.T) {
+		stub := &historyStub{ancestor: false}
+		if err := Check(ctx, []Rule{{Branch: "main", RestrictDeletions: true}}, update, stub); err != nil {
+			t.Fatalf("force push: %v", err)
+		}
+		if stub.calls() != 0 {
+			t.Fatalf("history called %d times", stub.calls())
+		}
+	})
+
+	t.Run("merge commit rejected by linear history", func(t *testing.T) {
+		stub := &historyStub{ancestor: true, merges: true}
+		err := Check(ctx, []Rule{{Branch: "main", RequireLinearHistory: true}}, update, stub)
+		wantViolation(t, err, "main", reasonLinear)
+		if len(stub.ancestorArgs) != 0 {
+			t.Fatalf("ancestor check ran without block force pushes")
+		}
+	})
+
+	t.Run("duplicate rules ask history once", func(t *testing.T) {
+		stub := &historyStub{ancestor: true}
+		r := Rule{Branch: "main", BlockForcePushes: true, RequireLinearHistory: true}
+		if err := Check(ctx, []Rule{r, r, r}, update, stub); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		if len(stub.ancestorArgs) != 1 || len(stub.mergeArgs) != 1 {
+			t.Fatalf("history calls: ancestor %d merges %d", len(stub.ancestorArgs), len(stub.mergeArgs))
+		}
+	})
+
+	t.Run("matching is exact", func(t *testing.T) {
+		stub := &historyStub{err: errors.New("boom")}
+		rules := []Rule{all, {Branch: "release/1", RestrictDeletions: true}}
+		for _, ref := range []string{"refs/heads/feature", "refs/heads/main2", "refs/heads/feature/main", "refs/heads/Main", "refs/heads/release/1/x", "refs/heads/release"} {
+			for _, u := range []RefUpdate{{Ref: ref, Old: sha1A, New: zero1}, {Ref: ref, Old: zero1, New: sha1A}, {Ref: ref, Old: sha1A, New: sha1B}} {
+				if err := Check(ctx, rules, u, stub); err != nil {
+					t.Fatalf("%+v: %v", u, err)
+				}
 			}
 		}
-		if stub.calls != 0 {
-			t.Fatalf("isAncestor called %d times", stub.calls)
+		if stub.calls() != 0 {
+			t.Fatalf("history called %d times", stub.calls())
 		}
 	})
 
 	t.Run("tags and other refs are ignored", func(t *testing.T) {
-		stub := &ancestorStub{err: errors.New("boom")}
-		rules := []Rule{{Pattern: "*", RequirePullRequest: true}, {Pattern: "main"}}
+		stub := &historyStub{err: errors.New("boom")}
+		rules := []Rule{all, {Branch: "refs/tags/main", RestrictDeletions: true}}
 		for _, ref := range []string{"refs/tags/main", "refs/notes/main", "main", "refs/heads/", "refs/heads"} {
-			if err := Check(ctx, rules, RefUpdate{Ref: ref, Old: sha1A, New: zero1}, stub.fn); err != nil {
-				t.Fatalf("%s delete: %v", ref, err)
-			}
-			if err := Check(ctx, rules, RefUpdate{Ref: ref, Old: sha1A, New: sha1B}, stub.fn); err != nil {
-				t.Fatalf("%s update: %v", ref, err)
+			for _, u := range []RefUpdate{{Ref: ref, Old: sha1A, New: zero1}, {Ref: ref, Old: zero1, New: sha1A}, {Ref: ref, Old: sha1A, New: sha1B}} {
+				if err := Check(ctx, rules, u, stub); err != nil {
+					t.Fatalf("%+v: %v", u, err)
+				}
 			}
 		}
-		if stub.calls != 0 {
-			t.Fatalf("isAncestor called %d times", stub.calls)
+		if stub.calls() != 0 {
+			t.Fatalf("history called %d times", stub.calls())
 		}
 	})
 
-	t.Run("one of several matching rules blocks", func(t *testing.T) {
-		stub := &ancestorStub{result: true}
-		rules := []Rule{{Pattern: "rel*"}, {Pattern: "release/*", RequirePullRequest: true}, {Pattern: "other"}}
-		// Plain rule alone allows the fast-forward.
-		if err := Check(ctx, rules[:1], RefUpdate{Ref: "refs/heads/release", Old: sha1A, New: sha1B}, stub.fn); err != nil {
-			t.Fatalf("plain rule: %v", err)
+	t.Run("one of several rules blocks", func(t *testing.T) {
+		stub := &historyStub{ancestor: true}
+		rules := []Rule{{Branch: "main", BlockForcePushes: true}, {Branch: "main", RequirePullRequest: true}}
+		if err := Check(ctx, rules[:1], update, stub); err != nil {
+			t.Fatalf("first rule alone: %v", err)
 		}
-		err := Check(ctx, rules, RefUpdate{Ref: "refs/heads/release/1", Old: sha1A, New: sha1B}, stub.fn)
-		wantViolation(t, err, "release/*", reasonPullRequest)
+		wantViolation(t, Check(ctx, rules, update, stub), "main", reasonPullRequest)
 	})
 
-	t.Run("isAncestor error propagates", func(t *testing.T) {
+	t.Run("history errors propagate", func(t *testing.T) {
 		boom := errors.New("boom")
-		stub := &ancestorStub{err: boom}
-		err := Check(ctx, main, RefUpdate{Ref: "refs/heads/main", Old: sha1A, New: sha1B}, stub.fn)
-		if !errors.Is(err, boom) {
-			t.Fatalf("want boom, got %v", err)
+		cases := []struct {
+			rule Rule
+			u    RefUpdate
+		}{
+			{Rule{Branch: "main", BlockForcePushes: true}, update},
+			{Rule{Branch: "main", RequireLinearHistory: true}, update},
+			{Rule{Branch: "main", RequireLinearHistory: true}, create},
 		}
-		var v *Violation
-		if errors.As(err, &v) {
-			t.Fatalf("isAncestor error must not be a violation")
+		for _, c := range cases {
+			err := Check(ctx, []Rule{c.rule}, c.u, &historyStub{err: boom})
+			if !errors.Is(err, boom) {
+				t.Fatalf("%+v: want boom, got %v", c.rule, err)
+			}
+			var v *Violation
+			if errors.As(err, &v) {
+				t.Fatalf("history error must not be a violation")
+			}
 		}
 	})
 
 	t.Run("no rules allows everything", func(t *testing.T) {
-		stub := &ancestorStub{}
-		if err := Check(ctx, nil, RefUpdate{Ref: "refs/heads/main", Old: sha1A, New: zero1}, stub.fn); err != nil {
+		if err := Check(ctx, nil, del, &historyStub{}); err != nil {
 			t.Fatalf("no rules: %v", err)
 		}
 	})
 }
 
+func TestCheckMerge(t *testing.T) {
+	linear := []Rule{{Branch: "main", RequireLinearHistory: true}}
+	for _, strategy := range []string{"squash", "rebase"} {
+		if err := CheckMerge(linear, "main", strategy); err != nil {
+			t.Fatalf("linear %s: %v", strategy, err)
+		}
+	}
+	err := CheckMerge(linear, "main", "merge")
+	wantViolation(t, err, "main", reasonMergeCommit)
+	if want := `branch "main" is protected: merge commits are not allowed; use squash or rebase`; err.Error() != want {
+		t.Fatalf("Error() = %q, want %q", err.Error(), want)
+	}
+
+	restricted := []Rule{{Branch: "main", RestrictUpdates: true}}
+	for _, strategy := range []string{"merge", "squash", "rebase"} {
+		wantViolation(t, CheckMerge(restricted, "main", strategy), "main", reasonUpdate)
+	}
+
+	// A merge satisfies require PR and never force pushes; deletion and
+	// creation rules do not apply to a merge.
+	others := []Rule{{Branch: "main", RequirePullRequest: true, BlockForcePushes: true, RestrictDeletions: true, RestrictCreations: true}}
+	if err := CheckMerge(others, "main", "merge"); err != nil {
+		t.Fatalf("other options: %v", err)
+	}
+	// Rules for other branches do not apply.
+	if err := CheckMerge(append(restricted, linear...), "main2", "merge"); err != nil {
+		t.Fatalf("other branch: %v", err)
+	}
+	if err := CheckMerge(nil, "main", "merge"); err != nil {
+		t.Fatalf("no rules: %v", err)
+	}
+}
+
 func TestEncodeDecodeRules(t *testing.T) {
-	rules := []Rule{{Pattern: "main", RequirePullRequest: true}, {Pattern: "release/*"}}
+	rules := []Rule{
+		{Branch: "main", RequirePullRequest: true, RestrictDeletions: true},
+		{Branch: "release/1", RestrictCreations: true, RestrictUpdates: true, RequireLinearHistory: true, BlockForcePushes: true},
+	}
 	s, err := EncodeRules(rules)
 	if err != nil {
 		t.Fatalf("encode: %v", err)
@@ -275,16 +427,22 @@ func TestDecodeRulesHostile(t *testing.T) {
 		"{}",
 		`"main"`,
 		"[",
-		`[{"pattern":"main"}] trailing`,
-		`[{"pattern":"main"}][]`,
-		`[{"pattern":"main","bypass":true}]`,
-		`[{"pattern":""}]`,
-		`[{"pattern":"refs/heads/main"}]`,
-		`[{"pattern":"../x"}]`,
-		`[{"pattern":"["}]`,
-		`[{"pattern":"ma\nin"}]`,
-		`[{"pattern":1}]`,
-		`[{"pattern":"main","require_pull_request":"yes"}]`,
+		`[{"branch":"main","restrict_deletions":true}] trailing`,
+		`[{"branch":"main","restrict_deletions":true}][]`,
+		`[{"branch":"main","restrict_deletions":true,"bypass":true}]`,
+		`[{"pattern":"main","restrict_deletions":true}]`,
+		`[{"branch":"main"}]`,
+		`[{"branch":"main","restrict_deletions":false}]`,
+		`[{"branch":"","restrict_deletions":true}]`,
+		`[{"branch":"refs/heads/main","restrict_deletions":true}]`,
+		`[{"branch":"../x","restrict_deletions":true}]`,
+		`[{"branch":"release/*","restrict_deletions":true}]`,
+		`[{"branch":"[","restrict_deletions":true}]`,
+		`[{"branch":"x.lock","restrict_deletions":true}]`,
+		`[{"branch":"ma\nin","restrict_deletions":true}]`,
+		`[{"branch":1,"restrict_deletions":true}]`,
+		`[{"branch":"main","require_pull_request":"yes"}]`,
+		`[{"branch":"main","restrict_deletions":1}]`,
 	}
 	for _, s := range bad {
 		if rules, err := DecodeRules(s); err == nil {

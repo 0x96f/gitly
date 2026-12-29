@@ -216,6 +216,12 @@ export interface PullResponse {
   pull: PullRequest;
 }
 
+/** Rules on the PR's base branch that affect merging. Present only when the viewer can write. */
+export interface BaseBranchRules {
+  restrict_updates: boolean;
+  require_linear_history: boolean;
+}
+
 export interface PullDetailResponse {
   pull: PullRequest;
   comments: PRComment[];
@@ -224,6 +230,7 @@ export interface PullDetailResponse {
   commits: CommitSummary[];
   /** Active users mentioned in the PR, its comments, and its reviews. Only these are linked. */
   mentioned_users: string[];
+  base_branch_rules?: BaseBranchRules;
 }
 
 export interface PRDiffResponse {

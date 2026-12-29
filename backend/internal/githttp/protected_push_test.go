@@ -63,7 +63,7 @@ func amendHead(t *testing.T, work string) {
 // repo whose main branch is protected.
 func TestProtectedBranchPushHTTP(t *testing.T) {
 	srv, _, engine, backend := newLimitsTestServer(t, nil)
-	setRepoPushRules(backend, []protect.Rule{{Pattern: "main"}, {Pattern: "stable"}}, installTestHook(t))
+	setRepoPushRules(backend, []protect.Rule{{Branch: "main", RestrictDeletions: true, BlockForcePushes: true}, {Branch: "stable", RestrictDeletions: true, BlockForcePushes: true}}, installTestHook(t))
 	work := cloneDemo(t, srv.URL)
 
 	t.Run("force push is rejected", func(t *testing.T) {
@@ -74,7 +74,7 @@ func TestProtectedBranchPushHTTP(t *testing.T) {
 			t.Fatalf("force push to protected main succeeded:\n%s", out)
 		}
 		for _, want := range []string{
-			`gitly: branch "main" is protected by rule "main": force pushes are not allowed`,
+			`gitly: branch "main" is protected: force pushes are not allowed`,
 			"pre-receive hook declined",
 		} {
 			if !strings.Contains(out, want) {
@@ -111,7 +111,7 @@ func TestProtectedBranchPushHTTP(t *testing.T) {
 		if err == nil {
 			t.Fatalf("delete of protected stable succeeded:\n%s", out)
 		}
-		if !strings.Contains(out, `gitly: branch "stable" is protected by rule "stable": deleting a protected branch is not allowed`) {
+		if !strings.Contains(out, `gitly: branch "stable" is protected: deleting this branch is not allowed`) {
 			t.Fatalf("push output lacks the delete violation:\n%s", out)
 		}
 		if got := serverRef(t, engine, "refs/heads/stable"); got != before {
@@ -136,7 +136,7 @@ func TestProtectedPushWithoutHooksDirFailsClosed(t *testing.T) {
 	for _, hooksDir := range []string{"", "relative/hooks"} {
 		t.Run("hooks dir "+hooksDir, func(t *testing.T) {
 			srv, _, engine, backend := newLimitsTestServer(t, nil)
-			setRepoPushRules(backend, []protect.Rule{{Pattern: "main"}}, hooksDir)
+			setRepoPushRules(backend, []protect.Rule{{Branch: "main", RestrictDeletions: true, BlockForcePushes: true}}, hooksDir)
 			// A fetch does not run the hook, so it still works.
 			work := cloneDemo(t, srv.URL)
 
@@ -181,7 +181,7 @@ func TestGitEnvIgnoresServerEnv(t *testing.T) {
 		t.Fatalf("no rules: args %v, env %v, err %v; want no change", args, out, err)
 	}
 
-	rules := []protect.Rule{{Pattern: "main", RequirePullRequest: true}}
+	rules := []protect.Rule{{Branch: "main", RequirePullRequest: true}}
 	args, out, err = preReceiveHook(rules, "/hooks", env)
 	if err != nil {
 		t.Fatalf("preReceiveHook: %v", err)
@@ -209,7 +209,7 @@ func TestGitEnvIgnoresServerEnv(t *testing.T) {
 func TestServerEnvRulesDoNotWeakenProtection(t *testing.T) {
 	t.Setenv(protect.EnvRules, "[]")
 	srv, _, engine, backend := newLimitsTestServer(t, nil)
-	setRepoPushRules(backend, []protect.Rule{{Pattern: "main"}}, installTestHook(t))
+	setRepoPushRules(backend, []protect.Rule{{Branch: "main", RestrictDeletions: true, BlockForcePushes: true}}, installTestHook(t))
 	work := cloneDemo(t, srv.URL)
 
 	before := serverRef(t, engine, "refs/heads/main")

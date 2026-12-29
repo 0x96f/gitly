@@ -9,13 +9,13 @@ import (
 	"gitly/internal/protect"
 )
 
-// BranchProtection is one protected branch rule of a repository. Pattern
-// matches branch names by exact name or glob (see protect.Matches).
+// BranchProtection is one protected branch rule of a repository. The
+// embedded rule holds the exact branch name and the options; its JSON
+// fields sit at the top level of the object.
 type BranchProtection struct {
-	ID                 int64  `json:"id"`
-	RepoID             int64  `json:"-"`
-	Pattern            string `json:"pattern"`
-	RequirePullRequest bool   `json:"require_pull_request"`
+	ID     int64 `json:"id"`
+	RepoID int64 `json:"-"`
+	protect.Rule
 	// BypassUsers skip this rule. Never nil. Only public user fields are
 	// set. Ordered by username.
 	BypassUsers []User `json:"bypass_users"`
@@ -23,42 +23,91 @@ type BranchProtection struct {
 	UpdatedAt   string `json:"updated_at"`
 }
 
-const branchProtectionSelectCols = `id, repo_id, pattern, require_pull_request, created_at, updated_at`
+// BranchProtectionOptions are the options to change on a rule. Nil fields
+// stay as they are. The branch of a rule cannot change.
+type BranchProtectionOptions struct {
+	RestrictCreations    *bool
+	RestrictUpdates      *bool
+	RestrictDeletions    *bool
+	RequireLinearHistory *bool
+	BlockForcePushes     *bool
+	RequirePullRequest   *bool
+}
+
+// Apply returns r with the non-nil options set.
+func (o BranchProtectionOptions) Apply(r protect.Rule) protect.Rule {
+	set := func(dst *bool, src *bool) {
+		if src != nil {
+			*dst = *src
+		}
+	}
+	set(&r.RestrictCreations, o.RestrictCreations)
+	set(&r.RestrictUpdates, o.RestrictUpdates)
+	set(&r.RestrictDeletions, o.RestrictDeletions)
+	set(&r.RequireLinearHistory, o.RequireLinearHistory)
+	set(&r.BlockForcePushes, o.BlockForcePushes)
+	set(&r.RequirePullRequest, o.RequirePullRequest)
+	return r
+}
+
+// ruleCols are the columns of protect.Rule, in the order scanRule reads.
+const ruleCols = `branch, restrict_creations, restrict_updates, restrict_deletions, require_linear_history, block_force_pushes, require_pull_request`
+
+const branchProtectionSelectCols = `id, repo_id, ` + ruleCols + `, created_at, updated_at`
+
+// ruleDest returns scan targets for ruleCols. Call fill after Scan to copy
+// the integer options into r.
+func ruleDest(r *protect.Rule) (dest []any, fill func()) {
+	var opts [6]int
+	dest = []any{&r.Branch, &opts[0], &opts[1], &opts[2], &opts[3], &opts[4], &opts[5]}
+	fill = func() {
+		r.RestrictCreations = intToBool(opts[0])
+		r.RestrictUpdates = intToBool(opts[1])
+		r.RestrictDeletions = intToBool(opts[2])
+		r.RequireLinearHistory = intToBool(opts[3])
+		r.BlockForcePushes = intToBool(opts[4])
+		r.RequirePullRequest = intToBool(opts[5])
+	}
+	return dest, fill
+}
 
 func scanBranchProtection(sc rowScanner) (BranchProtection, error) {
-	var (
-		bp        BranchProtection
-		requirePR int
-	)
-	if err := sc.Scan(&bp.ID, &bp.RepoID, &bp.Pattern, &requirePR, &bp.CreatedAt, &bp.UpdatedAt); err != nil {
+	var bp BranchProtection
+	ruleDst, fill := ruleDest(&bp.Rule)
+	dest := append([]any{&bp.ID, &bp.RepoID}, ruleDst...)
+	dest = append(dest, &bp.CreatedAt, &bp.UpdatedAt)
+	if err := sc.Scan(dest...); err != nil {
 		return BranchProtection{}, err
 	}
-	bp.RequirePullRequest = intToBool(requirePR)
+	fill()
 	bp.BypassUsers = []User{}
 	return bp, nil
 }
 
-// validateBranchPattern wraps a protect.ValidatePattern failure in
+// validateBranchName wraps a protect.ValidateBranch failure in
 // ErrInvalidInput, so the API shows the message with a 400.
-func validateBranchPattern(pattern string) error {
-	if err := protect.ValidatePattern(pattern); err != nil {
+func validateBranchName(branch string) error {
+	if err := protect.ValidateBranch(branch); err != nil {
 		return fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
 	}
 	return nil
 }
 
-// errDuplicateBranchPattern is returned when a repo already has a rule with
-// the same pattern.
-var errDuplicateBranchPattern = fmt.Errorf("%w: a rule for this pattern already exists", ErrConflict)
+// errNoRuleOption is returned when a rule would have no option on.
+var errNoRuleOption = fmt.Errorf("%w: select at least one rule", ErrInvalidInput)
 
-// ListBranchProtections returns the rules of repoID ordered by pattern.
+// errDuplicateBranchProtection is returned when a repo already has a rule
+// for the branch.
+var errDuplicateBranchProtection = fmt.Errorf("%w: this branch is already protected", ErrConflict)
+
+// ListBranchProtections returns the rules of repoID ordered by branch.
 // The result is never nil.
 func (s *Store) ListBranchProtections(ctx context.Context, repoID int64) ([]BranchProtection, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+branchProtectionSelectCols+`
 		FROM protected_branches
 		WHERE repo_id = ?
-		ORDER BY pattern ASC, id ASC`,
+		ORDER BY branch ASC, id ASC`,
 		repoID,
 	)
 	if err != nil {
@@ -157,23 +206,30 @@ func (s *Store) hydrateBranchProtectionBypass(ctx context.Context, rules []Branc
 	return nil
 }
 
-// CreateBranchProtection adds a rule to repoID. An invalid pattern is
-// ErrInvalidInput, a pattern the repo already has is ErrConflict, and a
-// missing repo is ErrNotFound.
-func (s *Store) CreateBranchProtection(ctx context.Context, repoID int64, pattern string, requirePR bool) (*BranchProtection, error) {
-	if err := validateBranchPattern(pattern); err != nil {
+// CreateBranchProtection adds rule to repoID. An invalid branch name or a
+// rule with no option on is ErrInvalidInput, a branch the repo already
+// protects is ErrConflict, and a missing repo is ErrNotFound. It does not
+// check that the branch exists; the caller does.
+func (s *Store) CreateBranchProtection(ctx context.Context, repoID int64, rule protect.Rule) (*BranchProtection, error) {
+	if err := validateBranchName(rule.Branch); err != nil {
 		return nil, err
+	}
+	if !rule.Any() {
+		return nil, errNoRuleOption
 	}
 	now := nowUTC()
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO protected_branches (repo_id, pattern, require_pull_request, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?)`,
-		repoID, pattern, boolToInt(requirePR), now, now,
+		INSERT INTO protected_branches (repo_id, `+ruleCols+`, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		repoID, rule.Branch,
+		boolToInt(rule.RestrictCreations), boolToInt(rule.RestrictUpdates), boolToInt(rule.RestrictDeletions),
+		boolToInt(rule.RequireLinearHistory), boolToInt(rule.BlockForcePushes), boolToInt(rule.RequirePullRequest),
+		now, now,
 	)
 	if err != nil {
 		switch {
 		case isUniqueConstraintErr(err):
-			return nil, errDuplicateBranchPattern
+			return nil, errDuplicateBranchProtection
 		case isForeignKeyErr(err):
 			return nil, ErrNotFound
 		}
@@ -186,40 +242,51 @@ func (s *Store) CreateBranchProtection(ctx context.Context, repoID int64, patter
 	return s.GetBranchProtection(ctx, repoID, id)
 }
 
-// UpdateBranchProtection changes the fields that are not nil and bumps
-// updated_at. Errors are as for CreateBranchProtection, plus ErrNotFound
-// when the rule is not in repoID.
-func (s *Store) UpdateBranchProtection(ctx context.Context, repoID, id int64, pattern *string, requirePR *bool) (*BranchProtection, error) {
-	var patternArg, requireArg any
-	if pattern != nil {
-		if err := validateBranchPattern(*pattern); err != nil {
-			return nil, err
+// UpdateBranchProtection sets the options that are not nil and bumps
+// updated_at. A result with no option on is ErrInvalidInput, and a rule
+// that is not in repoID is ErrNotFound. The read and the write run in one
+// transaction, so a concurrent update cannot leave a rule with no option.
+func (s *Store) UpdateBranchProtection(ctx context.Context, repoID, id int64, opts BranchProtectionOptions) (*BranchProtection, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin update branch protection: %w", err)
+	}
+	defer tx.Rollback()
+
+	cur, err := scanBranchProtection(tx.QueryRowContext(ctx, `
+		SELECT `+branchProtectionSelectCols+`
+		FROM protected_branches
+		WHERE id = ? AND repo_id = ?`,
+		id, repoID,
+	))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
 		}
-		patternArg = *pattern
+		return nil, fmt.Errorf("lookup branch protection: %w", err)
 	}
-	if requirePR != nil {
-		requireArg = boolToInt(*requirePR)
+	next := opts.Apply(cur.Rule)
+	if !next.Any() {
+		return nil, errNoRuleOption
 	}
-	res, err := s.db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE protected_branches
-		SET pattern = COALESCE(?, pattern),
-		    require_pull_request = COALESCE(?, require_pull_request),
+		SET restrict_creations = ?,
+		    restrict_updates = ?,
+		    restrict_deletions = ?,
+		    require_linear_history = ?,
+		    block_force_pushes = ?,
+		    require_pull_request = ?,
 		    updated_at = ?
 		WHERE id = ? AND repo_id = ?`,
-		patternArg, requireArg, nowUTC(), id, repoID,
-	)
-	if err != nil {
-		if isUniqueConstraintErr(err) {
-			return nil, errDuplicateBranchPattern
-		}
+		boolToInt(next.RestrictCreations), boolToInt(next.RestrictUpdates), boolToInt(next.RestrictDeletions),
+		boolToInt(next.RequireLinearHistory), boolToInt(next.BlockForcePushes), boolToInt(next.RequirePullRequest),
+		nowUTC(), id, repoID,
+	); err != nil {
 		return nil, fmt.Errorf("update branch protection: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("update branch protection rows: %w", err)
-	}
-	if n == 0 {
-		return nil, ErrNotFound
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit update branch protection: %w", err)
 	}
 	return s.GetBranchProtection(ctx, repoID, id)
 }
@@ -329,14 +396,15 @@ func (s *Store) RemoveBranchProtectionBypass(ctx context.Context, repoID, id, us
 // query. The result is never nil.
 func (s *Store) PushRulesForUser(ctx context.Context, repoID, userID int64) ([]protect.Rule, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT p.pattern, p.require_pull_request
+		SELECT p.branch, p.restrict_creations, p.restrict_updates, p.restrict_deletions,
+		       p.require_linear_history, p.block_force_pushes, p.require_pull_request
 		FROM protected_branches p
 		WHERE p.repo_id = ?
 		  AND NOT EXISTS (
 		    SELECT 1 FROM protected_branch_bypass b
 		    WHERE b.rule_id = p.id AND b.user_id = ?
 		  )
-		ORDER BY p.pattern ASC, p.id ASC`,
+		ORDER BY p.branch ASC, p.id ASC`,
 		repoID, userID,
 	)
 	if err != nil {
@@ -346,14 +414,12 @@ func (s *Store) PushRulesForUser(ctx context.Context, repoID, userID int64) ([]p
 
 	rules := []protect.Rule{}
 	for rows.Next() {
-		var (
-			r         protect.Rule
-			requirePR int
-		)
-		if err := rows.Scan(&r.Pattern, &requirePR); err != nil {
+		var r protect.Rule
+		dest, fill := ruleDest(&r)
+		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("scan push rule: %w", err)
 		}
-		r.RequirePullRequest = intToBool(requirePR)
+		fill()
 		rules = append(rules, r)
 	}
 	if err := rows.Err(); err != nil {
