@@ -9,7 +9,8 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 - `runGit` and `Engine.gitRepo` use `exec.CommandContext` with no shell. Arguments are passed as a list.
 - The environment is replaced (`baseGitEnv`): `PATH`, `HOME` set to the temp dir, `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `LC_ALL=C`. No user or system Git config applies. Author and committer identity is passed per call through `GIT_AUTHOR_*` and `GIT_COMMITTER_*`.
 - Failures become `*gitError` (arguments, stderr, exit code). Some code checks the exit code, for example `merge-tree` exit 1 means "conflict".
-- `runGitCapped` is `runGit` for output that a push controls. It reads at most a given number of bytes of stdout. If git writes more, it kills git and returns an error that wraps `ErrOutputTooLarge`. It keeps at most 64 KiB of stderr.
+- Every git run keeps at most 64 KiB of stderr. `runGit` keeps at most 256 MiB of stdout (`maxGitOutput`). This is a hard ceiling so that no buffered call is unbounded, and no legitimate buffered call comes close to it. Over it, git is killed and the call fails with an error that wraps `ErrOutputTooLarge`.
+- `runGitCapped` (and `gitDirCapped`, `Engine.gitRepoCapped`) is `runGit` with a smaller cap, for output that a push controls. `streamGit` (and `Engine.streamRepo`) hands stdout to a parser as it arrives, with the same kind of cap, and stops git early when the parser has what it needs. See [Output caps](#output-caps).
 
 ### Validation
 
@@ -29,7 +30,7 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 | `ErrInvalidRef`, `ErrInvalidPath`, `ErrInvalidArg` | 400 with the error text |
 | `ErrConflict` | 409 `merge conflict` |
 | `ErrNonFastForward` | 409 `ref changed concurrently, please retry`. From a merge, it means the base branch moved after the merge commit was built. Nothing changed, so retry. |
-| `ErrOutputTooLarge` | 422 `diff is too large to display` on the commit, compare, and PR diff routes (`writeDiffError` in `api/git.go`). Other routes do not return it. |
+| `ErrOutputTooLarge` | 422 `diff is too large to display` on the commit, compare, and PR diff routes (`writeDiffError` in `api/git.go`). 422 `directory is too large to display` on the overview and tree routes (`writeTreeError`). 422 `repository has too many files to archive` on the archive route. The overview drops it for languages and returns an empty list. Other routes do not return it. |
 | anything else | 500 `git operation failed` |
 
 `ErrEmptyRepo` is declared but not used anywhere. Empty repos are detected with `Engine.IsEmpty` (no refs under `refs/heads/`), and handlers return empty results instead.
@@ -41,9 +42,9 @@ Package `backend/internal/git`. `Engine` wraps the `git` CLI. There is no Go Git
 | Lifecycle | `InitBare`, `InitWithReadme`, `CloneBare`, `TrashRepo`, `RestoreRepo`, `PurgeTrash`, `SweepTrash`, `IsEmpty` | `InitWithReadme` makes a temp working dir, commits `README.md`, pushes it into the bare repo, then sets `HEAD`. `CloneBare` uses `git clone --bare --no-hardlinks`, so a fork is fully independent. Deleting a repo uses the trash functions, see [Repository delete and trash](#repository-delete-and-trash). |
 | Size | `RepoSize` | Sums the size fields of `git count-objects -v`, see [Repository size limits](#repository-size-limits). |
 | Refs | `ResolveRef`, `BranchExists`, `DefaultBranch`, `SetDefaultBranch` | The default branch is the symbolic `HEAD` target. A repo update sets it inside the database transaction ([database.md](database.md#store-methods-that-also-change-git)). |
-| Browse | `ListBranches`, `ListTags`, `CountCommits`, `ListTree`, `ReadBlob`, `ReadRawBlob`, `FindReadme`, `ListCommits`, `GetCommitDiff` | `ListTree` fills `last_commit` for each entry from one `git log` pass over up to 250 commits, then falls back to per-path lookups. `FindReadme` tries `readme.md`, `readme.markdown`, `readme.txt`, `readme` (case-insensitive), up to 512 KiB. `ReadBlob` treats a file as binary if the first 8000 bytes contain a NUL. |
-| Archive | `WriteArchive` | `git archive --format=tar.gz|zip --prefix=<repo>-<ref>/`. Streams to the writer. |
-| Languages | `ComputeLanguages` | Sums blob sizes from `ls-tree -r -l` by file extension or file name (`extLanguages`, `filenameLanguages` in `languages.go`). Results are cached in memory by `(repoID, commit SHA)`. The cache is cleared when it reaches 1024 entries, and per repo on `TrashRepo` (and `DeleteRepo`). |
+| Browse | `ListBranches`, `ListTags`, `CountCommits`, `ListTree`, `ReadBlob`, `ReadRawBlob`, `FindReadme`, `ListCommits`, `GetCommitDiff` | `ListTree` fills `last_commit` for each entry from one pass over up to 250 commits (`git log` limited to the directory), then falls back to per-path `git log -1` lookups. The pass does not use `git log --name-only`, see [Output caps](#output-caps). For each non-merge commit it reads the directory's tree in the commit and in its parent through one `git cat-file --batch` process, and gives the commit to each entry whose mode or object ID differs. A root commit gets every entry it has. Merge commits are skipped, as `git log` shows no changes for them by default. `FindReadme` tries `readme.md`, `readme.markdown`, `readme.txt`, `readme` (case-insensitive), up to 512 KiB. `ReadBlob` treats a file as binary if the first 8000 bytes contain a NUL. |
+| Archive | `WriteArchive` | `git archive --format=tar.gz|zip --prefix=<repo>-<ref>/`. Streams to the writer. First it counts the files with a streamed `ls-tree -r`. Over 1,000,000 files (`maxArchiveEntries`) or 256 MiB of listing, it writes nothing and fails with `ErrOutputTooLarge`. |
+| Languages | `ComputeLanguages` | Streams `ls-tree -r` (without sizes) and counts, by file extension or file name (`extLanguages`, `filenameLanguages` in `languages.go`), the files that use each blob. Then one `git cat-file --batch-check` gets each distinct blob's size once, and a blob counts once per file. `ls-tree -l` is not used: it looks up the size for every file, which is slow when one loose blob appears many times. Over 500,000 files (`maxLanguageEntries`) or 128 MiB of listing, the stats are unavailable: it fails with an error that wraps `ErrOutputTooLarge`, and the overview shows no languages. Results, including "unavailable", are cached in memory by `(repoID, commit SHA)`, so a repeat request runs no git. Other failures, such as a canceled request, are not cached. The cache is cleared when it reaches 1024 entries, and per repo on `TrashRepo` (and `DeleteRepo`). |
 | PR/merge | `SyncPRHead`, `CheckMergeable`, `Compare`, `PrepareMerge`, `UpdateBranch`, `DeleteHeadBranch`, `MergePR` | See below. The API calls the three merge steps itself, so it can move the base branch inside the database transaction. `MergePR` runs them in order for callers without a database step. |
 
 ### Repository delete and trash
@@ -94,6 +95,30 @@ If the source cannot be measured, the fork gets 500 `failed to fork git reposito
 
 The limits are approximate. The check compares the pack size with the repo's size on disk, and packing or `git gc` can change the disk size by more than the pack. Pushes and forks that run at the same time can overshoot. The next push is checked again.
 
+### Output caps
+
+A push controls what many read commands print, and a small push can make that output huge:
+
+- A tree bomb is a tree whose entries point at the same subtree many times, nested a few levels deep. Ten levels of ten entries name 10^10 files with a dozen tiny objects.
+- A commit message or author name can be hundreds of MiB of one repeated byte, which compresses to almost nothing.
+
+So every browse command whose output a push controls is capped or streamed. The caps are in `browse.go` and `languages.go`:
+
+| Command | Used by | Cap | Over the cap |
+| --- | --- | --- | --- |
+| `git log` with `commitLogFormat` or `commitSummaryFormat` | `ListCommits`, `GetCommitDiff`, `ListTree` last commits | Streamed. At most 64 MiB of output (`maxLogOutput`), and 1 MiB per field (`maxLogField`), such as a subject, body, or author. | A longer field is cut to 1 MiB. Past 64 MiB, the commits read so far are kept, plus the commit being read if its SHA was read, with its later fields (parents included) empty. `ListCommits` then reports `has_more`. The `ListTree` pass leaves the cut commit out, so it is not taken for a root commit. Nothing fails. |
+| `git log -1 -- <path>` | Per-path last commit for `ListTree` and `ReadBlob` | 1 MiB (`maxLastCommitOutput`), because it runs once per entry | As above. |
+| `for-each-ref` | `ListBranches`, `ListTags` | Streamed. 64 MiB (`maxRefListOutput`), 1 MiB per field. | The refs read so far are returned. |
+| `ls-tree -l` of one directory | `ListTree`, `FindReadme` | 64 MiB (`maxTreeListOutput`), about 700,000 entries | `ErrOutputTooLarge`, which the overview and tree routes return as 422. |
+| `cat-file --batch` tree reads | `ListTree` last commits | 64 MiB of tree data per listing (`maxLastCommitTreeBytes`) | The pass stops. Entries it did not reach use the per-path fallback. |
+| `ls-tree -r` | `ComputeLanguages`, `WriteArchive` | See the Languages and Archive rows in [Operations](#operations). | Stats unavailable, or archive refused. |
+| Diff commands | `GetCommitDiff`, `Compare` | See [Diff size caps](#diff-size-caps). | |
+| Anything else through `runGit` | | 256 MiB (`maxGitOutput`) | `ErrOutputTooLarge` |
+
+Capping stdout is not enough for every command. Git builds the whole list of changed paths in memory before it prints a diff, so `git log --name-only` or `git diff-tree -r` on a tree bomb grows the git process by about 200 MB a second and prints nothing. That is why `ListTree` compares one tree level at a time instead. The diff routes still run `diff-tree -r` and `diff`, so a diff that involves a tree bomb grows the git child until the request ends. The stdout caps keep this process safe, but they do not bound the child.
+
+`maxLogOutput`, `maxLogField`, and `maxTreeListOutput` are package variables so tests can lower them. `output_cap_test.go` covers tree bombs and huge messages.
+
 ### Diff size caps
 
 `GetCommitDiff` and `Compare` (and so the commit, compare, and PR diff routes) run each diff three times through `cappedDiff`: name-status, numstat, and patch. Each run uses `runGitCapped`, so a pushed commit with a huge diff cannot exhaust the server's memory.
@@ -107,7 +132,7 @@ The limits are approximate. The check compares the pack size with the repo's siz
 - `Compare(baseRepoID, baseRef, headRepoID, headRef)` resolves the base in the base repo and the head in the head repo. A same-repo compare runs in that repo. A cross-fork compare never fetches into the base repo, because a fetch would leave the head repo's objects in the base repo's object store, where its readers could read them by SHA until the next gc. Instead, `tempCompareRepo` creates a temporary bare repo (in the OS temp dir) whose `objects/info/alternates` lists both repos' object dirs. The compare, including the `CheckMergeable` merge-tree run, happens in that repo, and it is deleted afterward, also on error. Nothing is written to either real repo.
 - The compare lists up to 250 commits in `base..head`, then produces `diff -M` output (name-status, numstat, patch) with the caps from [Diff size caps](#diff-size-caps). It uses `base...head` (merge-base diff), and falls back to `base..head` if there is no merge base.
 - `PrepareMerge` still uses `fetchToTempRef` for a cross-fork head that is not in the base repo, because the merge result must be written to the base repo. It fetches the head into `refs/gitly-tmp/<random>` and deletes that ref when done. Every `git fetch` in the engine passes `--no-write-fetch-head`, so a cross-repo fetch leaves no `FETCH_HEAD` in the base repo that would point at the other repo's commit.
-- `CheckMergeable` runs `git merge-tree --write-tree --name-only <base> <head>`. Exit 0 means clean. Exit 1 means conflicts, and the file names after the tree line are returned as `conflict_files`. Other failures return an error, and `Compare` reports `mergeable: false` with no conflict files in that case. This needs Git 2.38 or newer.
+- `CheckMergeable` runs `git merge-tree --write-tree --name-only <base> <head>`. Exit 0 means clean. Exit 1 means conflicts, and the file names after the tree line are returned as `conflict_files`. Other failures return an error, and `Compare` reports `mergeable: false` with no conflict files in that case. This needs Git 2.38 or newer. Rebase merges need Git 2.40 or newer (see below).
 - `refs/pull/<n>/head` lives in the **base** repo. `SyncPRHead(baseRepoID, headRepoID, n, headBranch)` runs `git fetch --no-tags --force --no-write-fetch-head <head repo path> +refs/heads/<branch>:refs/pull/<n>/head` and returns the new SHA. It holds the base repo's lock. This is how cross-fork PRs get their head commits into the base repo, and how a PR keeps working after the head branch is deleted.
 
 ### Merge strategies (`PrepareMerge`, `UpdateBranch`, `DeleteHeadBranch`)
@@ -121,7 +146,13 @@ A merge has three steps, and the base branch moves only in the second one. The A
 3. By strategy:
    - `merge`: `git merge-tree --write-tree base head` gives a tree. `git commit-tree <tree> -p base -p head` makes a merge commit. A merge-tree exit 1 returns `ErrConflict`.
    - `squash`: the same tree, but `commit-tree` has only `-p base`, so the result is a single commit.
-   - `rebase`: if base is already an ancestor of head, the result is the head SHA (fast-forward). Otherwise it creates a temporary `git worktree` at the head, runs `git rebase <base>`, and takes the new `HEAD`. A failed rebase is aborted and returns `ErrConflict`. The worktree is removed afterward.
+   - `rebase`: if base is already an ancestor of head, the result is the head SHA (fast-forward). Otherwise `rebaseCommits` replays the commits in the object store and never checks out files, so a pushed tree that would expand to a huge checkout costs no disk space outside the repo. It works like this:
+     1. `git rev-list --reverse --topo-order --no-merges base..head` lists the commits. Merge commits are dropped, as `git rebase` does by default, so the result is linear. Over `maxRebaseCommits` (1000) commits, the merge fails with `ErrTooManyRebaseCommits`. That error wraps `ErrInvalidArg`, so the API answers 400.
+     2. For each commit C, with the tip starting at base, `git merge-tree --write-tree --merge-base=C^ <tip> C` gives the new tree. For a root commit (unrelated histories), the merge base is a parentless commit of the empty tree. A merge-tree exit 1 returns `ErrConflict`. This needs Git 2.40 or newer.
+     3. If the new tree equals the tip's tree, C became empty and is dropped. A commit that was empty to begin with is kept, as `git rebase` does.
+     4. Otherwise `git commit-tree <tree> -p <tip>` makes the new tip. It keeps C's author name, email, and date, and its full message, read from the raw commit object (capped at 1 MiB) and passed on stdin. The committer is the merging user.
+
+     If every commit becomes empty, the result is the base SHA.
 The new commit objects stay in the object store, unreferenced, until something points at them or `git gc` prunes them.
 
 **`UpdateBranch`** runs `git update-ref refs/heads/<base> <new> <old>` under the repo lock. It is a compare-and-swap: if the branch no longer points at the SHA the commit was built on, it fails with `ErrNonFastForward`. A merge returns that as 409 `ref changed concurrently, please retry`. Nothing has changed, so the client can retry. The handler calls `UpdateBranch` inside `MarkPullRequestMergedThen`, right before the database commit:
@@ -131,7 +162,7 @@ The new commit objects stay in the object store, unreferenced, until something p
 
 **`DeleteHeadBranch`** runs after the commit, only when the merger may delete the head branch. It deletes `refs/heads/<head>` in the head repo and ignores errors. It never deletes the head repo's default branch, or the base branch of a same-repo PR.
 
-The commit author and committer are the merging user (display name or username, and email). If the name or email is empty, `Gitly` and `noreply@gitly.local` are used.
+The commit author and committer are the merging user (display name or username, and email). A rebase keeps each commit's original author, and only the committer is the merging user. If the name or email is empty, `Gitly` and `noreply@gitly.local` are used.
 
 ### Concurrency and locking
 
@@ -157,12 +188,12 @@ Package `backend/internal/protect`. The repo owner protects existing branches. A
 | `restrict_updates` | Every update of the branch by push, and every pull request merge into it. |
 | `restrict_deletions` | Deleting the branch. |
 | `require_linear_history` | A push that adds a merge commit, and the `merge` strategy for pull requests. Squash and rebase merges are allowed. |
-| `block_force_pushes` | An update that is not a fast-forward. |
-| `require_pull_request` | Direct push updates of an existing branch. Pull request merges are allowed. |
+| `block_force_pushes` | An update that is not a fast-forward, and deleting the branch. |
+| `require_pull_request` | Direct push updates of an existing branch, and deleting the branch. Pull request merges are allowed. |
 
 - Only `refs/heads/*` is checked. Tags are never protected.
 - A rule has a bypass list of users. A listed user skips that rule. The repo owner is not exempt unless on the list.
-- `Check` looks at the update type. A deletion consults `restrict_deletions` only. A creation consults `restrict_creations`, then `require_linear_history`. An update consults `restrict_updates`, `require_pull_request`, `block_force_pushes`, then `require_linear_history`. The first violation blocks the update.
+- `Check` looks at the update type. A deletion is blocked by `restrict_deletions`, `require_pull_request`, or `block_force_pushes`, with the reason `deleting this branch is not allowed`. A deletion skips a pull request and is the most extreme force push. If it were allowed, a pusher could delete the branch and then push it again with any history, because creation rules do not check history against the old branch. A creation consults `restrict_creations`, then `require_linear_history`. An update consults `restrict_updates`, `require_pull_request`, `block_force_pushes`, then `require_linear_history`. The first violation blocks the update.
 
 ### The hook
 
@@ -200,7 +231,7 @@ An unset `GITLYHOOK_RULES` means no rules apply and the hook accepts the push. T
 
 ### Merging
 
-A pull request merge does not go through `receive-pack`, so the hook does not see it. `handleMergePull` checks the rules itself with `protect.CheckMerge`, after the approvals check and the strategy check, and before any Git work. An empty strategy counts as `merge`.
+A pull request merge does not go through `receive-pack`, so the hook does not see it. `handleMergePull` checks the rules itself with `protect.CheckMerge`, after the strategy check and before any Git work. The approvals check runs later, after the head is synced ([issues-and-pulls.md](issues-and-pulls.md#required-approvals)). An empty strategy counts as `merge`.
 
 - `restrict_updates` blocks the merge: 403 `branch "main" is protected: updating this branch is not allowed`.
 - `require_linear_history` blocks the `merge` strategy: 403 `branch "main" is protected: merge commits are not allowed; use squash or rebase`.
@@ -209,7 +240,7 @@ A pull request merge does not go through `receive-pack`, so the hook does not se
 
 `GET /pulls/{number}` returns `base_branch_rules` for signed-in viewers with write access, so the web UI can show this before the merge ([api.md](api.md#pull-requests)).
 
-The "delete head branch" step is skipped when the head branch is protected against deletion for the merger in the head repo, or when the rules cannot be loaded. The merge still succeeds ([issues-and-pulls.md](issues-and-pulls.md#pull-requests)).
+The "delete head branch" step is skipped when the head branch is protected against deletion for the merger in the head repo (by `restrict_deletions`, `require_pull_request`, or `block_force_pushes`), or when the rules cannot be loaded. The merge still succeeds ([issues-and-pulls.md](issues-and-pulls.md#pull-requests)).
 
 ---
 
@@ -244,7 +275,7 @@ Wrong methods return 405. Any other `service` value returns 403 `service not all
 
 A nonexistent repo and an unreadable private repo look the same to anonymous callers (401) and to signed-in users (404).
 
-**Protocol.** `info/refs` runs git with the request's `Git-Protocol` header as `GIT_PROTOCOL`, but only if it contains just letters, digits, and `= : . - _` (max 128 chars). The POST body can be gzip-encoded (`Content-Encoding: gzip`). The handler streams git's stdout to the response. After a successful `receive-pack` (no copy error and git exited cleanly) it calls `Backend.OnPush`. Git also exits cleanly when the pre-receive hook declines a push, so `OnPush` runs then too. It finds no changed ref.
+**Protocol.** `info/refs` runs git with the request's `Git-Protocol` header as `GIT_PROTOCOL`, but only if it contains just letters, digits, and `= : . - _` (max 128 chars). The POST body can be gzip-encoded (`Content-Encoding: gzip`). The handler streams git's stdout to the response. If writing the response fails, it drains the rest of git's output so git can finish its ref updates. After every `receive-pack` that started, it calls `Backend.OnPush`, even when the response write failed or git exited with an error, because refs may have moved anyway. `OnPush` runs under a context that is not canceled when the client disconnects, with a 1 minute timeout (`onPushTimeout`). When no ref changed, for example because the pre-receive hook declined the push, `OnPush` finds nothing to do.
 
 **Protected branches.** For a user with write access, `RepoAccess` also carries `PushRules` and `HooksDir`. When `PushRules` is not empty, `receive-pack` runs as `git -c core.hooksPath=<HooksDir> ... receive-pack` with the rules in `GITLYHOOK_RULES` ([Protected branches](#protected-branches)). If the rules apply but `HooksDir` is empty or not absolute, the handler logs the problem and answers 500 `internal server error` without starting git. The git child's environment is built from scratch (`gitEnv`), so the client cannot add variables to it.
 
@@ -272,11 +303,11 @@ A nonexistent repo and an unreadable private repo look the same to anonymous cal
 - **Command parsing (`parseGitCommand`):** the command must be `git-upload-pack` or `git-receive-pack`, followed by one path argument. The path may be in single quotes, double quotes, or bare, with optional leading `/`, and must be exactly `owner/repo` with an optional `.git` suffix. Segments are limited to letters, digits, `-`, `_`, `.`, at most 128 characters, no `..`, and no leading `-`. Anything else is `ERROR: invalid git command`.
 - **No shell.** The server never starts a shell. It runs `git upload-pack <path>` or `git receive-pack <path>` directly with `exec.CommandContext`, where `<path>` is `Engine.RepoPath(repoID)` from the database lookup. The client's path text is only used to look up the owner and repo name.
 - **Authorization:** `Backend.ResolveRepoAccess` (the adapter also checks `IsActive` on every command). Unknown repo or no read access: `ERROR: repository not found`. `receive-pack` without write: `ERROR: permission denied: you do not have write access to this repository`. SSH keys carry no scopes.
-- After a clean `receive-pack` exit, it calls `Backend.OnPush`.
+- After every `receive-pack` that started, it calls `Backend.OnPush`, whatever `Wait` returned. A client that closes the channel after sending the pack makes the report-status write fail, so `Wait` returns an error even though git updated the refs and exited 0. `OnPush` runs under a context that the closed connection cannot cancel, with a 1 minute timeout (`onPushTimeout`). The exit status sent to the client is unchanged.
 
 ### `TransportAdapter` and `OnPush`
 
-`api.TransportAdapter` (`transport_adapter.go`) is built once in `NewServer`. `HTTPBackend()` and `SSHBackend()` return thin wrappers around it. Their `OnPush` methods call `TransportAdapter.OnPush(ctx, repoID, pusherID)`. Both transports pass the authenticated user who pushed. The `ctx` argument is ignored. `OnPush` creates its own context with a 30 second timeout, so a client disconnect does not cancel the sync.
+`api.TransportAdapter` (`transport_adapter.go`) is built once in `NewServer`. `HTTPBackend()` and `SSHBackend()` return thin wrappers around it. Their `OnPush` methods call `TransportAdapter.OnPush(ctx, repoID, pusherID)`. Both transports pass the authenticated user who pushed, and call it after every `receive-pack` that started, even when the client went away. The `ctx` argument is ignored. `OnPush` creates its own context with a 30 second timeout, so a client disconnect does not cancel the sync.
 
 The adapter also loads the pusher's protected branch rules. In `ResolveRepoAccess` (HTTP and SSH), a user with write access gets `PushRules` from `TransportAdapter.PushRules`, which calls `Store.PushRulesForUser`, and `HooksDir` from `SetHooksDir`. Like `PushLimit`, this runs on every request from a writer, fetches included. If the rules cannot be loaded, the request fails: HTTP answers 500, and SSH answers `ERROR: repository not found`. The push never runs without its rules.
 

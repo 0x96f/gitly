@@ -86,7 +86,7 @@ The CSRF check runs before routing, so even unknown mutating paths without the h
 
 Valid scopes at creation: `repo:read`, `repo:write`. At least one is required. Enforcement points:
 
-1. `serveAPI`: any mutating request authenticated by a PAT without `repo:write` is rejected with 403 `token lacks repo:write scope`. This covers every mutating route. Creating and deleting tokens and SSH keys also need a session cookie: a PAT gets 403 `this action needs a browser session` there even with `repo:write`, so a token cannot mint new credentials or remove existing ones.
+1. `serveAPI`: any mutating request authenticated by a PAT without `repo:write` is rejected with 403 `token lacks repo:write scope`. This covers every mutating route. Creating and deleting tokens and SSH keys also need a session cookie: a PAT gets 403 `this action needs a browser session` there even with `repo:write`, so a token cannot mint new credentials or remove existing ones. Admin routes (`/admin/*`) refuse PATs the same way (`requireAdmin` calls `requireSession`), so a leaked admin token cannot list users, create admins, or reset accounts or two-factor sign-in. A PAT also gets no admin-only private fields, such as another user's `email`, on `GET /users/{username}`.
 2. `resolveRepo`: a PAT can see a **private** repo only with `repo:read` or `repo:write`. Otherwise 404. The same check is repeated for the `head_repo` parameter (`resolveHeadRepoParam`) and for attachment downloads.
 3. `resolveRepo` with `requireWrite` or `requireOwner`: also needs `repo:write`.
 4. Git Smart HTTP (`githttp.authorize`): `upload-pack` on a private repo needs `repo:read` or `repo:write`. `receive-pack` needs `repo:write`.
@@ -117,7 +117,7 @@ Owners restrict creation, updates, deletion, force pushes, merge commits, and di
 - **The hook is a symlink to the running binary** in `<GITLY_DATA_DIR>/git-hooks`, made at each start. Startup fails if it cannot be made. The directory is outside the repos, and `core.hooksPath` is passed per push, so repo-local hooks never run.
 - **Management is owner only.** Bypass users must be active and have write access when added. The owner has no automatic exemption.
 - **Hostile input.** The hook limits stdin to 100000 lines of at most 4096 bytes, takes only 40 or 64 character lowercase hex IDs (which also keeps them from being read as git options), and `DecodeRules` rejects unknown fields, invalid branch names, and rules with no option on. Branch names are checked on create (`ValidateBranch`), and the branch must exist.
-- **Known gap.** Matching is case-sensitive, which can be dodged on a case-insensitive filesystem ([known-issues.md](known-issues.md)).
+- **Known gap.** Matching is case-sensitive, which can be dodged on a case-insensitive filesystem ([TODO.md](../../TODO.md#known-issues)).
 
 ## Rate limiting
 
@@ -225,6 +225,7 @@ Anything else gets 404 before storage is opened. The response sets `Content-Type
 | Repository size and owner quota | `GITLY_MAX_REPO_SIZE` (3 GiB per repo), `GITLY_REPO_QUOTA` (10 GiB per owner) | Caps each push's pack to the room left. Forks over the limits get 413. Approximate. See [git.md](git.md#repository-size-limits). |
 | Git HTTP push request body | Push size limit + 16 MiB | `githttp` caps the body as sent and after gzip decoding. A larger `Content-Length` gets 413. |
 | Git HTTP fetch request body | 64 MiB | Same caps, for `git-upload-pack` |
+| Git output read by the server | 64 MiB per log, ref, or directory listing, 1 MiB per commit field, 256 MiB for any other buffered call | A pushed tree bomb or huge commit message cannot fill the server's memory. Language stats stop at 500,000 files and archives at 1,000,000 files. See [git.md](git.md#output-caps). |
 
 See [git.md](git.md#smart-http-backendinternalgithttphandlergo) for how the Git limits behave.
 

@@ -39,7 +39,7 @@ type Engine struct {
 	locks map[int64]*sync.Mutex
 
 	langMu    sync.RWMutex
-	langCache map[langCacheKey][]LanguageStat
+	langCache map[langCacheKey]langCacheEntry
 
 	// trashInUse holds trash paths from TrashRepo that are not yet purged
 	// or restored. SweepTrash skips them.
@@ -54,7 +54,7 @@ func NewEngine(reposDir string) *Engine {
 		patchLimit: DefaultPatchLimit,
 		listLimit:  DefaultDiffListLimit,
 		locks:      make(map[int64]*sync.Mutex),
-		langCache:  make(map[langCacheKey][]LanguageStat),
+		langCache:  make(map[langCacheKey]langCacheEntry),
 		trashInUse: make(map[string]bool),
 	}
 }
@@ -240,36 +240,20 @@ func (g *gitError) Unwrap() error {
 	return g.err
 }
 
+// maxGitOutput is a hard ceiling on the stdout that runGit keeps in
+// memory. No legitimate buffered git call comes close to it. Calls whose
+// output size a push controls use a much smaller cap (runGitCapped) or
+// stream the output (streamGit). The ceiling makes sure that no buffered
+// call is fully unbounded.
+const maxGitOutput = 256 << 20
+
+// runGit runs git and returns its stdout. Output over maxGitOutput kills git
+// and returns an error that wraps ErrOutputTooLarge.
 func runGit(ctx context.Context, dir string, stdin io.Reader, extraEnv []string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	cmd.Env = baseGitEnv(extraEnv...)
-	if stdin != nil {
-		cmd.Stdin = stdin
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if err != nil {
-		exitCode := -1
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			exitCode = ee.ExitCode()
-		}
-		return stdout.Bytes(), &gitError{
-			args:     args,
-			stderr:   stderr.String(),
-			exitCode: exitCode,
-			err:      err,
-		}
-	}
-	return stdout.Bytes(), nil
+	return runGitLimited(ctx, dir, stdin, extraEnv, maxGitOutput, args...)
 }
 
-// maxStderr caps the stderr kept from a capped git command.
+// maxStderr caps the stderr kept from a git command.
 const maxStderr = 64 << 10
 
 // cappedWriter keeps the first max bytes written to it and drops the rest.
@@ -294,33 +278,69 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 // writes more, it kills git and returns an error that wraps
 // ErrOutputTooLarge, so one huge diff cannot exhaust the server's memory.
 func runGitCapped(ctx context.Context, limit int64, args ...string) ([]byte, error) {
+	return runGitLimited(ctx, "", nil, nil, limit, args...)
+}
+
+// runGitLimited runs git in dir and keeps at most limit bytes of stdout and
+// maxStderr bytes of stderr. When git exits with an error, the stdout read
+// so far is returned with the *gitError, because some callers read it
+// (merge-tree exit 1 lists the conflicts).
+func runGitLimited(ctx context.Context, dir string, stdin io.Reader, extraEnv []string, limit int64, args ...string) ([]byte, error) {
+	var stdout bytes.Buffer
+	err := streamGit(ctx, dir, stdin, extraEnv, limit, func(r io.Reader) error {
+		_, err := io.Copy(&stdout, r)
+		return err
+	}, args...)
+	if errors.Is(err, ErrOutputTooLarge) {
+		return nil, err
+	}
+	return stdout.Bytes(), err
+}
+
+// errStopReading is returned by a streamGit read function that has all it
+// needs. streamGit then stops git and reports success.
+var errStopReading = errors.New("stop reading git output")
+
+// streamGit runs git and passes its stdout to read as it arrives, so the
+// caller can parse records without holding the whole output in memory.
+// The reader returns an error that wraps ErrOutputTooLarge once git has
+// written more than limit bytes. If read returns an error, git is killed
+// and the error is returned, except errStopReading, which means success.
+// If read returns nil, it must have read to EOF.
+func streamGit(ctx context.Context, dir string, stdin io.Reader, extraEnv []string, limit int64, read func(io.Reader) error, args ...string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = baseGitEnv()
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Env = baseGitEnv(extraEnv...)
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
 	stderr := &cappedWriter{max: maxStderr}
 	cmd.Stderr = stderr
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, &gitError{args: args, exitCode: -1, err: err}
+		return &gitError{args: args, exitCode: -1, err: err}
 	}
 
-	var stdout bytes.Buffer
-	n, readErr := io.Copy(&stdout, io.LimitReader(pipe, limit+1))
-	if n > limit {
+	readErr := read(&capReader{r: pipe, left: limit, limit: limit, args: args})
+	if readErr != nil {
 		// Stop git now instead of letting it run to the end.
 		cancel()
 		_ = cmd.Wait()
-		return nil, fmt.Errorf("git %v: output over %d bytes: %w", args, limit, ErrOutputTooLarge)
-	}
-	if readErr != nil {
-		cancel()
-		_ = cmd.Wait()
-		return nil, &gitError{args: args, stderr: stderr.buf.String(), exitCode: -1, err: readErr}
+		switch {
+		case errors.Is(readErr, errStopReading):
+			return nil
+		case errors.Is(readErr, ErrOutputTooLarge):
+			return readErr
+		}
+		return &gitError{args: args, stderr: stderr.buf.String(), exitCode: -1, err: readErr}
 	}
 	if err := cmd.Wait(); err != nil {
 		exitCode := -1
@@ -328,14 +348,40 @@ func runGitCapped(ctx context.Context, limit int64, args ...string) ([]byte, err
 		if errors.As(err, &ee) {
 			exitCode = ee.ExitCode()
 		}
-		return stdout.Bytes(), &gitError{
+		return &gitError{
 			args:     args,
 			stderr:   stderr.buf.String(),
 			exitCode: exitCode,
 			err:      err,
 		}
 	}
-	return stdout.Bytes(), nil
+	return nil
+}
+
+// capReader passes through at most limit bytes. If more data follows, it
+// returns an error that wraps ErrOutputTooLarge instead.
+type capReader struct {
+	r     io.Reader
+	left  int64
+	limit int64
+	args  []string
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		var one [1]byte
+		n, err := c.r.Read(one[:])
+		if n > 0 {
+			return 0, fmt.Errorf("git %v: output over %d bytes: %w", c.args, c.limit, ErrOutputTooLarge)
+		}
+		return 0, err
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	return n, err
 }
 
 // gitDir runs git against the bare repository at dir.
@@ -346,6 +392,17 @@ func gitDir(ctx context.Context, dir string, args ...string) ([]byte, error) {
 // gitDirCapped is gitDir with runGitCapped's output cap.
 func gitDirCapped(ctx context.Context, dir string, limit int64, args ...string) ([]byte, error) {
 	return runGitCapped(ctx, limit, append([]string{"--git-dir=" + dir}, args...)...)
+}
+
+// gitRepoCapped is gitRepo with runGitCapped's output cap. Use it for any
+// command whose output size a push controls.
+func (e *Engine) gitRepoCapped(ctx context.Context, repoID int64, limit int64, args ...string) ([]byte, error) {
+	return gitDirCapped(ctx, e.RepoPath(repoID), limit, args...)
+}
+
+// streamRepo runs git against the repo through streamGit.
+func (e *Engine) streamRepo(ctx context.Context, repoID int64, limit int64, read func(io.Reader) error, args ...string) error {
+	return streamGit(ctx, "", nil, nil, limit, read, append([]string{"--git-dir=" + e.RepoPath(repoID)}, args...)...)
 }
 
 func (e *Engine) gitRepo(ctx context.Context, repoID int64, args ...string) ([]byte, error) {

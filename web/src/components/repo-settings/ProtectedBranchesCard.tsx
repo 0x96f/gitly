@@ -60,7 +60,7 @@ const RULE_GROUPS: Array<{
         label: "Block force pushes",
         badge: "No force push",
         description:
-          "Prevent users with push access from force pushing to this branch.",
+          "Prevent users with push access from force pushing to this branch. Also blocks deleting it.",
       },
     ],
   },
@@ -72,7 +72,7 @@ const RULE_GROUPS: Array<{
         label: "Require a pull request before merging",
         badge: "PR required",
         description:
-          "Require all commits to be made to a non-target branch and submitted via a pull request before they can be merged.",
+          "Require all commits to be made to a non-target branch and submitted via a pull request before they can be merged. Also blocks deleting this branch.",
       },
     ],
   },

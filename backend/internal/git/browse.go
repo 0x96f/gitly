@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -18,13 +19,72 @@ const (
 	maxReadmeBytes      = 512 * 1024  // 512 KiB
 	binaryCheckBytes    = 8000
 	commitLogFormat     = "%x1e%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%aI%x1f%P%x1e"
+	// commitSummaryFormat is commitLogFormat with an empty body field, for
+	// lists that do not show the body.
+	commitSummaryFormat = "%x1e%H%x1f%h%x1f%s%x1f%x1f%an%x1f%ae%x1f%aI%x1f%P%x1e"
+	// commitLogFields is the number of fields in both formats.
+	commitLogFields = 8
+)
+
+// Output caps for browse commands. A push controls what these commands
+// print: a commit message or author can be huge and compress to almost
+// nothing, and a tree bomb (nested trees that point at the same subtree
+// many times) names billions of paths with a few objects.
+const (
+	// maxRefListOutput caps one for-each-ref listing of branches or tags.
+	maxRefListOutput = 64 << 20
+	// maxLastCommitTreeBytes caps the tree objects read by one
+	// populateLastCommits call.
+	maxLastCommitTreeBytes = 64 << 20
+	// maxLastCommitOutput caps the git log output of one per-path last
+	// commit lookup.
+	maxLastCommitOutput = 1 << 20
+	// maxLastCommitWalk is the number of commits populateLastCommits
+	// looks at before it falls back to per-entry lookups.
+	maxLastCommitWalk = 250
+	// maxArchiveEntries is the most files WriteArchive packs.
+	maxArchiveEntries = 1_000_000
+	// maxArchiveListOutput caps the file listing WriteArchive counts.
+	maxArchiveListOutput = 256 << 20
+	// streamBufferSize is the read buffer for streamed git output.
+	streamBufferSize = 64 << 10
+)
+
+// Caps that tests lower.
+var (
+	// maxTreeListOutput caps one non-recursive ls-tree, about 700k entries.
+	// Over it, ListTree fails with ErrOutputTooLarge.
+	maxTreeListOutput int64 = 64 << 20
+	// maxLogOutput caps the bytes read from one git log run. Past it, the
+	// commits read so far are kept and the rest is dropped.
+	maxLogOutput int64 = 64 << 20
+	// maxLogField caps each field kept from a commit or ref record, such as
+	// a subject, a body, or an author name. The rest of the field is
+	// dropped.
+	maxLogField = 1 << 20
 )
 
 // ListBranches returns all branches ordered by most recently committed first.
 func (e *Engine) ListBranches(ctx context.Context, repoID int64) ([]BranchInfo, error) {
 	defaultBranch, _ := e.DefaultBranch(ctx, repoID)
 
-	out, err := e.gitRepo(ctx, repoID,
+	// A push controls the subjects, so the output is streamed and capped.
+	// Over the cap, the branches read so far are returned.
+	branches := []BranchInfo{}
+	_, err := e.scanRecords(ctx, repoID, maxRefListOutput, refRecords, func(parts [][]byte, cut bool) bool {
+		if cut || len(parts) < 4 || len(parts[0]) == 0 {
+			return true
+		}
+		name := string(parts[0])
+		branches = append(branches, BranchInfo{
+			Name:      name,
+			SHA:       string(parts[1]),
+			IsDefault: name == defaultBranch,
+			UpdatedAt: string(parts[2]),
+			Subject:   string(parts[3]),
+		})
+		return true
+	},
 		"for-each-ref",
 		"--sort=-committerdate",
 		"--format=%(refname:short)%00%(objectname)%00%(committerdate:iso-strict)%00%(subject)",
@@ -33,30 +93,25 @@ func (e *Engine) ListBranches(ctx context.Context, repoID int64) ([]BranchInfo, 
 	if err != nil {
 		return nil, err
 	}
-
-	branches := []BranchInfo{}
-	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "\x00", 4)
-		if len(parts) < 4 {
-			continue
-		}
-		branches = append(branches, BranchInfo{
-			Name:      parts[0],
-			SHA:       parts[1],
-			IsDefault: parts[0] == defaultBranch,
-			UpdatedAt: parts[2],
-			Subject:   parts[3],
-		})
-	}
 	return branches, nil
 }
 
 // ListTags returns all tags ordered by creator date descending.
 func (e *Engine) ListTags(ctx context.Context, repoID int64) ([]TagInfo, error) {
-	out, err := e.gitRepo(ctx, repoID,
+	// Streamed and capped like ListBranches.
+	tags := []TagInfo{}
+	_, err := e.scanRecords(ctx, repoID, maxRefListOutput, refRecords, func(parts [][]byte, cut bool) bool {
+		if cut || len(parts) < 4 || len(parts[0]) == 0 {
+			return true
+		}
+		tags = append(tags, TagInfo{
+			Name:      string(parts[0]),
+			SHA:       string(parts[1]),
+			CreatedAt: string(parts[2]),
+			Message:   string(parts[3]),
+		})
+		return true
+	},
 		"for-each-ref",
 		"--sort=-creatordate",
 		"--format=%(refname:short)%00%(objectname)%00%(creatordate:iso-strict)%00%(contents:subject)",
@@ -65,24 +120,162 @@ func (e *Engine) ListTags(ctx context.Context, repoID int64) ([]TagInfo, error) 
 	if err != nil {
 		return nil, err
 	}
-
-	tags := []TagInfo{}
-	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "\x00", 4)
-		if len(parts) < 4 {
-			continue
-		}
-		tags = append(tags, TagInfo{
-			Name:      parts[0],
-			SHA:       parts[1],
-			CreatedAt: parts[2],
-			Message:   parts[3],
-		})
-	}
 	return tags, nil
+}
+
+// recordFormat describes delimited git output for recordScanner.
+type recordFormat struct {
+	fieldSep  byte
+	recordSep byte
+	maxFields int
+	maxField  int
+}
+
+var (
+	// refRecords is for-each-ref output: NUL between fields, one ref per line.
+	refRecords = recordFormat{fieldSep: 0, recordSep: '\n', maxFields: 4}
+	// commitRecords is commitLogFormat and commitSummaryFormat output.
+	commitRecords = recordFormat{fieldSep: 0x1f, recordSep: 0x1e, maxFields: commitLogFields}
+	// treeRecords is ls-tree -z output: one entry per NUL-ended record.
+	treeRecords = recordFormat{fieldSep: 0, recordSep: 0, maxFields: 1}
+)
+
+// scanRecords streams git output from the repo, reads at most limit bytes,
+// and calls fn with the fields of each record. Each field keeps at most
+// maxLogField bytes (or f.maxField when set). If fn returns false, git is
+// stopped. When the output goes over limit, fn gets the cut record with cut
+// set to true, and scanRecords returns truncated true and no error.
+func (e *Engine) scanRecords(ctx context.Context, repoID int64, limit int64, f recordFormat, fn func(fields [][]byte, cut bool) bool, args ...string) (truncated bool, err error) {
+	maxField := f.maxField
+	if maxField <= 0 {
+		maxField = maxLogField
+	}
+	err = e.streamRepo(ctx, repoID, limit, func(r io.Reader) error {
+		sc := &recordScanner{
+			r:         bufio.NewReaderSize(r, streamBufferSize),
+			fieldSep:  f.fieldSep,
+			recordSep: f.recordSep,
+			maxField:  maxField,
+			maxFields: f.maxFields,
+		}
+		for {
+			fields, err := sc.next()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				fn(fields, true)
+				return err
+			}
+			if !fn(fields, false) {
+				return errStopReading
+			}
+		}
+	}, args...)
+	if errors.Is(err, ErrOutputTooLarge) {
+		return true, nil
+	}
+	return false, err
+}
+
+// recordScanner splits streamed git output into records and fields
+// without holding more than one record in memory. Each field keeps at most
+// maxField bytes and a record keeps at most maxFields fields. The rest is
+// read and dropped, so one hostile record cannot grow memory without
+// bound. When fieldSep equals recordSep, each record has one field.
+type recordScanner struct {
+	r         *bufio.Reader
+	fieldSep  byte
+	recordSep byte
+	maxField  int
+	maxFields int
+}
+
+// next returns the fields of the next record. At the end of the output it
+// returns io.EOF. A last record without a separator is returned before
+// that. On a read error it returns the fields read so far, including the
+// field that was cut, with the error.
+func (s *recordScanner) next() ([][]byte, error) {
+	var fields [][]byte
+	var field []byte
+	started := false
+	for {
+		if _, err := s.r.Peek(1); err != nil {
+			if err == io.EOF {
+				if started {
+					return s.add(fields, field), nil
+				}
+				return nil, io.EOF
+			}
+			return s.add(fields, field), err
+		}
+		started = true
+		buf, _ := s.r.Peek(s.r.Buffered())
+		i := indexSep(buf, s.fieldSep, s.recordSep)
+		chunk := buf
+		if i >= 0 {
+			chunk = buf[:i]
+		}
+		if room := s.maxField - len(field); room > 0 {
+			if len(chunk) > room {
+				chunk = chunk[:room]
+			}
+			field = append(field, chunk...)
+		}
+		if i < 0 {
+			_, _ = s.r.Discard(len(buf))
+			continue
+		}
+		sep := buf[i]
+		_, _ = s.r.Discard(i + 1)
+		fields = s.add(fields, field)
+		field = nil
+		if sep == s.recordSep {
+			return fields, nil
+		}
+	}
+}
+
+func (s *recordScanner) add(fields [][]byte, field []byte) [][]byte {
+	if len(fields) < s.maxFields {
+		return append(fields, field)
+	}
+	return fields
+}
+
+// indexSep returns the index of the first a or b in buf, or -1.
+func indexSep(buf []byte, a, b byte) int {
+	i := bytes.IndexByte(buf, a)
+	if a == b {
+		return i
+	}
+	j := bytes.IndexByte(buf, b)
+	if i < 0 || (j >= 0 && j < i) {
+		return j
+	}
+	return i
+}
+
+// logCommits runs git log with commitLogFormat or commitSummaryFormat and
+// parses the commits as they stream. Output over limit is not an error:
+// the commits read so far are returned with truncated set to true. With
+// keepCut, the commit that was cut is returned too if its SHA was read. Its
+// fields after the cut, including its parents, are empty.
+func (e *Engine) logCommits(ctx context.Context, repoID int64, limit int64, keepCut bool, args ...string) (commits []CommitSummary, truncated bool, err error) {
+	commits = []CommitSummary{}
+	truncated, err = e.scanRecords(ctx, repoID, limit, commitRecords, func(fields [][]byte, cut bool) bool {
+		if cut && !keepCut {
+			return false
+		}
+		if c, ok := commitFromFields(fields, cut); ok {
+			commits = append(commits, c)
+		}
+		return true
+	}, append([]string{"log"}, args...)...)
+	if err != nil {
+		return nil, false, err
+	}
+	return commits, truncated, nil
 }
 
 // CountCommits returns the total commit count reachable from ref.
@@ -139,7 +332,11 @@ func (e *Engine) listTreeRaw(ctx context.Context, repoID int64, sha, relPath str
 		}
 	}
 
-	out, err := e.gitRepo(ctx, repoID, "ls-tree", "-l", "-z", target)
+	// One directory can hold any number of entries, so the listing is capped.
+	out, err := e.gitRepoCapped(ctx, repoID, maxTreeListOutput, "ls-tree", "-l", "-z", target)
+	if errors.Is(err, ErrOutputTooLarge) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, ErrNotFound
 	}
@@ -201,66 +398,23 @@ func (e *Engine) populateLastCommits(ctx context.Context, repoID int64, sha, rel
 		remaining[entries[i].Name] = i
 	}
 
-	prefix := ""
-	if relPath != "" {
-		prefix = relPath + "/"
-	}
-
-	// Single git log pass handles most entries in one subprocess call.
-	args := []string{
-		"log", "-n", "250",
-		"--name-only", "-z",
-		"--format=%x1e%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%aI%x1f",
-		sha,
-	}
+	// One pass over the latest commits handles most entries. It does not
+	// use git log --name-only: that lists every changed path at any depth,
+	// and git builds the whole list in memory before it prints anything, so
+	// a tree bomb makes git itself grow without bound. Comparing one level
+	// of trees finds the same changed entries with bounded work.
+	args := []string{"-n", strconv.Itoa(maxLastCommitWalk), "--format=" + commitSummaryFormat, sha}
 	if relPath != "" {
 		args = append(args, "--", relPath)
 	}
-
-	if out, err := e.gitRepo(ctx, repoID, args...); err == nil {
-		records := bytes.Split(out, []byte{0x1e})
-		for _, rec := range records {
-			if len(rec) == 0 || len(remaining) == 0 {
-				continue
-			}
-			parts := bytes.SplitN(rec, []byte{0x1f}, 7)
-			if len(parts) < 7 {
-				continue
-			}
-			cs := CommitSummary{
-				SHA:         string(parts[0]),
-				ShortSHA:    string(parts[1]),
-				Subject:     string(parts[2]),
-				AuthorName:  string(parts[3]),
-				AuthorEmail: string(parts[4]),
-				AuthoredAt:  string(parts[5]),
-			}
-			// parts[6] holds NUL-separated file paths touched by this commit.
-			for _, rawPath := range bytes.Split(parts[6], []byte{0}) {
-				p := strings.TrimSpace(string(rawPath))
-				if p == "" {
-					continue
-				}
-				if prefix != "" {
-					if !strings.HasPrefix(p, prefix) {
-						continue
-					}
-					p = strings.TrimPrefix(p, prefix)
-				}
-				seg := p
-				if slash := strings.IndexByte(seg, '/'); slash >= 0 {
-					seg = seg[:slash]
-				}
-				if idx, ok := remaining[seg]; ok {
-					c := cs
-					entries[idx].LastCommit = &c
-					delete(remaining, seg)
-				}
-			}
-		}
+	// A commit cut by the output cap has no parents, so it is left out
+	// rather than taken for a root commit.
+	if commits, _, err := e.logCommits(ctx, repoID, maxLogOutput, false, args...); err == nil {
+		e.attributeChangedEntries(ctx, repoID, relPath, commits, entries, remaining)
 	}
 
-	// Fallback for entries older than 250 commits.
+	// Fallback for entries the pass did not find, such as entries older
+	// than the commits it looked at.
 	for _, idx := range remaining {
 		if c, err := e.lastCommitForPath(ctx, repoID, sha, entries[idx].Path); err == nil && c != nil {
 			entries[idx].LastCommit = c
@@ -268,16 +422,164 @@ func (e *Engine) populateLastCommits(ctx context.Context, repoID int64, sha, rel
 	}
 }
 
+// treeLevel is one directory level of a tree: the tree's object ID and, by
+// entry name, each entry's mode and object ID.
+type treeLevel struct {
+	oid     string
+	entries map[string]string
+}
+
+// attributeChangedEntries walks commits, newest first, and sets the last
+// commit of each entry in remaining that a commit changed, the way git log
+// --name-only would. A commit changed an entry when the entry's mode or
+// object ID at relPath differs from its parent's. Merge commits are
+// skipped, as git log shows no changes for them by default, and a root
+// commit changed everything it has. Found entries are removed from
+// remaining. The tree objects come from one git cat-file --batch process,
+// and at most maxLastCommitTreeBytes of them are read. Past that, the walk
+// stops and keeps what it found.
+func (e *Engine) attributeChangedEntries(ctx context.Context, repoID int64, relPath string, commits []CommitSummary, entries []TreeEntry, remaining map[string]int) {
+	if len(commits) == 0 || len(remaining) == 0 || strings.ContainsAny(relPath, "\n\r") {
+		return
+	}
+	stdinR, stdinW := io.Pipe()
+	_ = streamGit(ctx, "", stdinR, nil, maxLastCommitTreeBytes, func(r io.Reader) error {
+		// Closing stdin lets git exit, so streamGit's Wait returns.
+		defer stdinW.Close()
+		br := bufio.NewReaderSize(r, streamBufferSize)
+		read := func(commit string) (treeLevel, error) {
+			spec := commit + "^{tree}"
+			if relPath != "" {
+				spec = commit + ":" + relPath
+			}
+			if _, err := io.WriteString(stdinW, spec+"\n"); err != nil {
+				return treeLevel{}, err
+			}
+			return readBatchTree(br)
+		}
+
+		var cachedSHA string
+		var cached treeLevel
+		for _, c := range commits {
+			if len(remaining) == 0 {
+				return errStopReading
+			}
+			if len(c.Parents) > 1 {
+				continue
+			}
+			cur := cached
+			if c.SHA != cachedSHA {
+				var err error
+				if cur, err = read(c.SHA); err != nil {
+					return err
+				}
+			}
+			var parent treeLevel
+			if len(c.Parents) == 1 {
+				var err error
+				if parent, err = read(c.Parents[0]); err != nil {
+					return err
+				}
+				// In a linear history the parent is the next commit.
+				cachedSHA, cached = c.Parents[0], parent
+			}
+			if cur.oid == parent.oid {
+				continue
+			}
+			mark := func(name string) {
+				if idx, ok := remaining[name]; ok {
+					cs := c
+					cs.Parents = nil
+					entries[idx].LastCommit = &cs
+					delete(remaining, name)
+				}
+			}
+			for name, v := range cur.entries {
+				if parent.entries[name] != v {
+					mark(name)
+				}
+			}
+			for name := range parent.entries {
+				if _, ok := cur.entries[name]; !ok {
+					mark(name)
+				}
+			}
+		}
+		return errStopReading
+	}, "--git-dir="+e.RepoPath(repoID), "cat-file", "--batch")
+}
+
+// readBatchTree reads one git cat-file --batch reply and parses it as one
+// tree level. A missing object, or an object that is not a tree, is an
+// empty level.
+func readBatchTree(br *bufio.Reader) (treeLevel, error) {
+	header, err := br.ReadSlice('\n')
+	if err != nil {
+		return treeLevel{}, err
+	}
+	if bytes.HasSuffix(header, []byte(" missing\n")) || bytes.HasSuffix(header, []byte(" ambiguous\n")) {
+		return treeLevel{}, nil
+	}
+	// "<object ID> <type> <size>"
+	fields := strings.Fields(string(header))
+	if len(fields) != 3 {
+		return treeLevel{}, fmt.Errorf("bad cat-file header %q", header)
+	}
+	size, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil || size < 0 {
+		return treeLevel{}, fmt.Errorf("bad cat-file header %q", header)
+	}
+	if fields[1] != "tree" {
+		// Skip the content and its trailing newline.
+		if _, err := io.CopyN(io.Discard, br, size+1); err != nil {
+			return treeLevel{}, err
+		}
+		return treeLevel{}, nil
+	}
+	// The object ID is hex, so its raw form is half as long.
+	oidLen := len(fields[0]) / 2
+	level := treeLevel{oid: fields[0], entries: map[string]string{}}
+	left := size
+	for left > 0 {
+		// Each entry is "<mode> <name>\0<raw object ID>".
+		head, err := br.ReadSlice(0)
+		if err != nil {
+			return treeLevel{}, fmt.Errorf("read tree entry: %w", err)
+		}
+		left -= int64(len(head))
+		sp := bytes.IndexByte(head, ' ')
+		if sp < 0 {
+			return treeLevel{}, fmt.Errorf("bad tree entry")
+		}
+		mode := string(head[:sp])
+		name := string(head[sp+1 : len(head)-1])
+		raw := make([]byte, oidLen)
+		if _, err := io.ReadFull(br, raw); err != nil {
+			return treeLevel{}, fmt.Errorf("read tree entry: %w", err)
+		}
+		left -= int64(oidLen)
+		level.entries[name] = mode + " " + string(raw)
+	}
+	if left != 0 {
+		return treeLevel{}, fmt.Errorf("tree entries overran the object size")
+	}
+	if b, err := br.ReadByte(); err != nil || b != '\n' {
+		return treeLevel{}, fmt.Errorf("bad cat-file reply terminator")
+	}
+	return level, nil
+}
+
 func (e *Engine) lastCommitForPath(ctx context.Context, repoID int64, sha, relPath string) (*CommitSummary, error) {
-	args := []string{"log", "-1", "--format=" + commitLogFormat, sha}
+	args := []string{"-1", "--format=" + commitLogFormat, sha}
 	if relPath != "" {
 		args = append(args, "--", relPath)
 	}
-	out, err := e.gitRepo(ctx, repoID, args...)
+	// This runs once per tree entry the pass above missed, so it gets a
+	// small cap. Over it, the commit keeps what was read.
+	commits, _, err := e.logCommits(ctx, repoID, maxLastCommitOutput, true, args...)
 	if err != nil {
 		return nil, err
 	}
-	commits := parseCommitLog(out)
 	if len(commits) == 0 {
 		return nil, nil
 	}
@@ -509,7 +811,6 @@ func (e *Engine) ListCommits(ctx context.Context, repoID int64, ref, relPath str
 	skip := (page - 1) * perPage
 
 	args := []string{
-		"log",
 		fmt.Sprintf("--skip=%d", skip),
 		fmt.Sprintf("-n%d", perPage+1),
 		"--format=" + commitLogFormat,
@@ -519,13 +820,13 @@ func (e *Engine) ListCommits(ctx context.Context, repoID int64, ref, relPath str
 		args = append(args, "--", cleaned)
 	}
 
-	out, err := e.gitRepo(ctx, repoID, args...)
+	// A push controls the messages, so the log is streamed and capped. Over
+	// the cap, the page has the commits read so far and reports more.
+	commits, truncated, err := e.logCommits(ctx, repoID, maxLogOutput, true, args...)
 	if err != nil {
 		return nil, false, err
 	}
-
-	commits := parseCommitLog(out)
-	hasMore := false
+	hasMore := truncated
 	if len(commits) > perPage {
 		hasMore = true
 		commits = commits[:perPage]
@@ -540,11 +841,10 @@ func (e *Engine) GetCommitDiff(ctx context.Context, repoID int64, sha string) (*
 		return nil, err
 	}
 
-	logOut, err := e.gitRepo(ctx, repoID, "log", "-1", "--format="+commitLogFormat, resolved)
+	commits, _, err := e.logCommits(ctx, repoID, maxLogOutput, true, "-1", "--format="+commitLogFormat, resolved)
 	if err != nil {
 		return nil, err
 	}
-	commits := parseCommitLog(logOut)
 	if len(commits) == 0 {
 		return nil, ErrNotFound
 	}
@@ -617,13 +917,41 @@ func (e *Engine) WriteArchive(ctx context.Context, repoID int64, ref, format, pr
 	}
 	args = append(args, sha)
 
+	// The archive streams to w, so this process holds none of it. But a
+	// tree bomb would make it endless, and git keeps a zip's whole central
+	// directory in memory, so count the files first. Nothing is written to
+	// w when the count is over the cap.
+	if err := e.checkArchiveFileCount(ctx, repoID, sha); err != nil {
+		return err
+	}
+
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = baseGitEnv()
 	cmd.Stdout = w
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &cappedWriter{max: maxStderr}
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("git archive failed: %s (%w)", strings.TrimSpace(stderr.String()), err)
+		return fmt.Errorf("git archive failed: %s (%w)", strings.TrimSpace(stderr.buf.String()), err)
+	}
+	return nil
+}
+
+// checkArchiveFileCount returns an error that wraps ErrOutputTooLarge when
+// the tree at sha has more than maxArchiveEntries files, or its listing is
+// over maxArchiveListOutput bytes.
+func (e *Engine) checkArchiveFileCount(ctx context.Context, repoID int64, sha string) error {
+	files := 0
+	truncated, err := e.scanRecords(ctx, repoID, maxArchiveListOutput, treeRecords, func(_ [][]byte, cut bool) bool {
+		if !cut {
+			files++
+		}
+		return files <= maxArchiveEntries
+	}, "ls-tree", "-r", "-z", sha)
+	if err != nil {
+		return err
+	}
+	if truncated || files > maxArchiveEntries {
+		return fmt.Errorf("archive has more than %d files: %w", maxArchiveEntries, ErrOutputTooLarge)
 	}
 	return nil
 }
@@ -635,30 +963,45 @@ func parseCommitLog(raw []byte) []CommitSummary {
 		if len(trimmed) == 0 {
 			continue
 		}
-		parts := bytes.Split(rec, []byte{0x1f})
-		if len(parts) < 8 {
-			continue
+		if c, ok := commitFromFields(bytes.Split(rec, []byte{0x1f}), false); ok {
+			commits = append(commits, c)
 		}
-		sha := strings.TrimSpace(string(parts[0]))
-		if sha == "" {
-			continue
-		}
-		var parents []string
-		if p := strings.TrimSpace(string(parts[7])); p != "" {
-			parents = strings.Fields(p)
-		}
-		commits = append(commits, CommitSummary{
-			SHA:         sha,
-			ShortSHA:    string(parts[1]),
-			Subject:     string(parts[2]),
-			Body:        strings.TrimSpace(string(parts[3])),
-			AuthorName:  string(parts[4]),
-			AuthorEmail: string(parts[5]),
-			AuthoredAt:  string(parts[6]),
-			Parents:     parents,
-		})
 	}
 	return commits
+}
+
+// commitFromFields builds a commit from the fields of one commitLogFormat
+// record. A cut record (output over its cap) is used when its SHA field is
+// complete. Its missing fields stay empty.
+func commitFromFields(parts [][]byte, cut bool) (CommitSummary, bool) {
+	if len(parts) < commitLogFields {
+		// A cut record's last field is the one being read, so the SHA is
+		// complete only when a field follows it.
+		if !cut || len(parts) < 2 {
+			return CommitSummary{}, false
+		}
+		parts = append(parts, make([][]byte, commitLogFields-len(parts))...)
+	}
+	sha := strings.TrimSpace(string(parts[0]))
+	if sha == "" {
+		return CommitSummary{}, false
+	}
+	var parents []string
+	// A cut record never reached its end, so its parents, the last field,
+	// are missing or incomplete.
+	if p := strings.TrimSpace(string(parts[7])); p != "" && !cut {
+		parents = strings.Fields(p)
+	}
+	return CommitSummary{
+		SHA:         sha,
+		ShortSHA:    string(parts[1]),
+		Subject:     string(parts[2]),
+		Body:        strings.TrimSpace(string(parts[3])),
+		AuthorName:  string(parts[4]),
+		AuthorEmail: string(parts[5]),
+		AuthoredAt:  string(parts[6]),
+		Parents:     parents,
+	}, true
 }
 
 func countLines(data []byte) int {

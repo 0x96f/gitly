@@ -34,7 +34,7 @@ Before you change backend code, read `docs/backend/README.md` and the aspect fil
 
 Run targeted checks while iterating, and run the full checks before marking work complete. Wrap noisy build or test commands with `scripts/quiet-run.sh` when present so passing runs stay on one line. Every bug fix must include a test that fails without the fix. When code handles untrusted input such as file paths, archives, network or device replies, or stored secrets, add at least one hostile test per trust boundary.
 
-- One backend package or test: `cd backend && go test ./internal/<pkg> -run <TestName>`. The api, git, githttp, and gitssh tests run the real `git` binary, which must be version 2.38 or newer.
+- One backend package or test: `cd backend && go test ./internal/<pkg> -run <TestName>`. The api, git, githttp, and gitssh tests run the real `git` binary, which must be version 2.40 or newer.
 - Backend format and vet: run `gofmt -w` on the Go files you change, and keep `cd backend && go vet ./...` clean.
 - Web typecheck: `make typecheck-web`. It needs `web/src/routeTree.gen.ts`. In a fresh clone, run `bun run dev` or `bun run build` in `web/` once to generate it.
 - Full check before finishing: `make test` runs all Go tests and the web typecheck. If you changed the web build, `web/server.mjs`, or a Dockerfile, also run `make build`.

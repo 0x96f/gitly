@@ -86,8 +86,11 @@ func requireUser(w http.ResponseWriter, r *http.Request) (*store.User, bool) {
 	return u, true
 }
 
+// requireAdmin returns the signed-in admin of a cookie session. Admin routes
+// refuse personal access tokens (403), whatever their scopes, so a leaked
+// admin token cannot manage users, create admins, or reset accounts.
 func requireAdmin(w http.ResponseWriter, r *http.Request) (*store.User, bool) {
-	u, ok := requireUser(w, r)
+	u, ok := requireSession(w, r)
 	if !ok {
 		return nil, false
 	}

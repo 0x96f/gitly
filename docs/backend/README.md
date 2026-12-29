@@ -15,7 +15,6 @@ The backend is one Go program in `backend/` (module `gitly`). It runs an HTTP se
 | [issues-and-pulls.md](issues-and-pulls.md) | You are touching issues, pull requests, reviews, merging, attachments, or the dashboard. |
 | [testing.md](testing.md) | You want to run tests or add some. |
 | [recipes.md](recipes.md) | You want step-by-step instructions for adding an endpoint, store method, migration, or Git operation. |
-| [known-issues.md](known-issues.md) | You want to know which gaps and sharp edges exist before relying on a behavior. |
 
 ## Suggested reading order
 
@@ -24,4 +23,3 @@ The backend is one Go program in `backend/` (module `gitly`). It runs an HTTP se
 3. [security.md](security.md) and [database.md](database.md), because every change touches permissions or SQL.
 4. [api.md](api.md), [git.md](git.md), and [issues-and-pulls.md](issues-and-pulls.md) for the area you are changing.
 5. [recipes.md](recipes.md) and [testing.md](testing.md) before you write code.
-6. [known-issues.md](known-issues.md) as a checklist of gaps that are not handled.

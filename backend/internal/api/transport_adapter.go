@@ -171,9 +171,12 @@ func (t *TransportAdapter) adoptPushedDefaultBranch(ctx context.Context, repoID 
 
 // prHeadAccessible reports whether the PR may copy commits from its head repo.
 // A same-repo PR always may. A cross-fork PR may only while its author is an
-// active user who can still read the head repo. Access is checked at creation
-// only, so this stops a PR from copying commits pushed after the author was
-// removed as a collaborator or the head repo was made private.
+// active user who can still read both the head repo and the base repo. Access
+// is checked at creation only, so this stops a PR from copying commits pushed
+// after the author was removed as a collaborator of either repo, or after the
+// head repo was made private. Without the base check, an author removed from a
+// private base repo could keep pushing to their fork and have the commits
+// synced into the base repo, mailed to watchers, and merged.
 func (t *TransportAdapter) prHeadAccessible(ctx context.Context, pr *store.PullRequest) bool {
 	if pr.HeadRepoID == pr.RepoID {
 		return true
@@ -183,8 +186,13 @@ func (t *TransportAdapter) prHeadAccessible(ctx context.Context, pr *store.PullR
 		return false
 	}
 	authorID := pr.AuthorID
-	canRead, err := t.store.CanReadRepo(ctx, pr.HeadRepoID, &authorID)
-	return err == nil && canRead
+	for _, repoID := range []int64{pr.HeadRepoID, pr.RepoID} {
+		canRead, err := t.store.CanReadRepo(ctx, repoID, &authorID)
+		if err != nil || !canRead {
+			return false
+		}
+	}
+	return true
 }
 
 // recordRepoSize measures a repository on disk and saves the size in the

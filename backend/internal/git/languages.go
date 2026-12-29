@@ -1,8 +1,12 @@
 package git
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"math"
 	"path"
 	"sort"
@@ -73,12 +77,37 @@ var extLanguages = map[string]langMeta{
 }
 
 var filenameLanguages = map[string]langMeta{
-	"dockerfile": {Name: "Dockerfile", Color: "#384D54"},
-	"makefile":   {Name: "Makefile", Color: "#427819"},
+	"dockerfile":  {Name: "Dockerfile", Color: "#384D54"},
+	"makefile":    {Name: "Makefile", Color: "#427819"},
 	"gnumakefile": {Name: "Makefile", Color: "#427819"},
 }
 
 const maxLangCacheEntries = 1024
+
+// Caps for ComputeLanguages. A tree bomb (nested trees that point at the
+// same subtree many times) names billions of files with a few objects, so
+// the recursive listing is streamed and stops at these caps.
+const (
+	// maxLanguageEntries is the most files counted. Past it, the stats are
+	// unavailable for that commit.
+	maxLanguageEntries = 500_000
+	// maxLanguageListOutput caps the bytes read from ls-tree -r.
+	maxLanguageListOutput = 128 << 20
+	// maxLanguageSizeOutput caps the bytes read from cat-file --batch-check.
+	maxLanguageSizeOutput = 64 << 20
+)
+
+// errLanguagesTooLarge means the tree at a commit is over the language
+// caps. It wraps ErrOutputTooLarge.
+var errLanguagesTooLarge = fmt.Errorf("language stats unavailable: tree has too many files: %w", ErrOutputTooLarge)
+
+// langCacheEntry is a cached ComputeLanguages outcome. tooLarge records
+// that the tree is over the caps, so a repeat request does not run git
+// again.
+type langCacheEntry struct {
+	stats    []LanguageStat
+	tooLarge bool
+}
 
 func (e *Engine) invalidateLangCache(repoID int64) {
 	e.langMu.Lock()
@@ -90,8 +119,10 @@ func (e *Engine) invalidateLangCache(repoID int64) {
 	}
 }
 
-// ComputeLanguages aggregates repository language statistics at ref using git ls-tree,
-// cached in memory by (repoID, headSHA).
+// ComputeLanguages sums blob sizes at ref by language. Results are cached
+// in memory by (repoID, commit SHA). When the tree has more than
+// maxLanguageEntries files, or its listing is over the byte caps, it returns
+// an error that wraps ErrOutputTooLarge, and caches that outcome too.
 func (e *Engine) ComputeLanguages(ctx context.Context, repoID int64, ref string) ([]LanguageStat, error) {
 	sha, err := e.ResolveRef(ctx, repoID, ref)
 	if err != nil {
@@ -102,46 +133,109 @@ func (e *Engine) ComputeLanguages(ctx context.Context, repoID int64, ref string)
 	e.langMu.RLock()
 	if cached, ok := e.langCache[key]; ok {
 		e.langMu.RUnlock()
-		out := make([]LanguageStat, len(cached))
-		copy(out, cached)
+		if cached.tooLarge {
+			return nil, errLanguagesTooLarge
+		}
+		out := make([]LanguageStat, len(cached.stats))
+		copy(out, cached.stats)
 		return out, nil
 	}
 	e.langMu.RUnlock()
 
-	raw, err := e.gitRepo(ctx, repoID, "ls-tree", "-r", "-l", "-z", sha)
-	if err != nil {
+	stats, err := e.computeLanguages(ctx, repoID, sha)
+	tooLarge := errors.Is(err, ErrOutputTooLarge)
+	if err != nil && !tooLarge {
+		// Other failures, such as a canceled request, are not cached.
 		return nil, err
 	}
 
-	totals := make(map[string]int64)
-	colors := make(map[string]string)
-	var grandTotal int64
+	e.langMu.Lock()
+	if len(e.langCache) >= maxLangCacheEntries {
+		e.langCache = make(map[langCacheKey]langCacheEntry)
+	}
+	cachedCopy := make([]LanguageStat, len(stats))
+	copy(cachedCopy, stats)
+	e.langCache[key] = langCacheEntry{stats: cachedCopy, tooLarge: tooLarge}
+	e.langMu.Unlock()
 
-	for _, rec := range bytes.Split(raw, []byte{0}) {
-		if len(rec) == 0 {
-			continue
+	if tooLarge {
+		return nil, errLanguagesTooLarge
+	}
+	return stats, nil
+}
+
+// computeLanguages lists the files at sha without sizes, then asks git for
+// the size of each distinct blob once. Asking ls-tree for sizes (-l) is
+// slow when one loose blob appears many times, which is what a tree bomb
+// does.
+func (e *Engine) computeLanguages(ctx context.Context, repoID int64, sha string) ([]LanguageStat, error) {
+	// uses counts, per blob ID, how many files of each language use it.
+	uses := make(map[string]map[string]int64)
+	colors := make(map[string]string)
+	entries := 0
+	tooMany := false
+
+	truncated, err := e.scanRecords(ctx, repoID, maxLanguageListOutput, treeRecords, func(fields [][]byte, cut bool) bool {
+		if cut || len(fields) == 0 {
+			return true
 		}
+		entries++
+		if entries > maxLanguageEntries {
+			tooMany = true
+			return false
+		}
+		// "<mode> SP <type> SP <object ID> TAB <path>"
+		rec := fields[0]
 		tabIdx := bytes.IndexByte(rec, '\t')
 		if tabIdx < 0 {
-			continue
+			return true
 		}
 		meta := strings.Fields(string(rec[:tabIdx]))
-		if len(meta) < 4 || meta[1] != "blob" || meta[3] == "-" {
-			continue
+		if len(meta) < 3 || meta[1] != "blob" {
+			return true
 		}
-		size, err := strconv.ParseInt(meta[3], 10, 64)
-		if err != nil || size <= 0 {
-			continue
-		}
-
-		filePath := string(rec[tabIdx+1:])
-		lang, ok := detectLanguage(filePath)
+		lang, ok := detectLanguage(string(rec[tabIdx+1:]))
 		if !ok {
-			continue
+			return true
 		}
-		totals[lang.Name] += size
+		byLang := uses[meta[2]]
+		if byLang == nil {
+			byLang = make(map[string]int64, 1)
+			uses[meta[2]] = byLang
+		}
+		byLang[lang.Name]++
 		colors[lang.Name] = lang.Color
-		grandTotal += size
+		return true
+	}, "ls-tree", "-r", "-z", sha)
+	if err != nil {
+		return nil, err
+	}
+	if truncated || tooMany {
+		return nil, errLanguagesTooLarge
+	}
+
+	totals := make(map[string]int64)
+	var grandTotal int64
+	if len(uses) > 0 {
+		var input strings.Builder
+		for oid := range uses {
+			input.WriteString(oid)
+			input.WriteByte('\n')
+		}
+		sizes, err := e.blobSizes(ctx, repoID, input.String())
+		if err != nil {
+			return nil, err
+		}
+		for oid, byLang := range uses {
+			size := sizes[oid]
+			if size <= 0 {
+				continue
+			}
+			for name, count := range byLang {
+				totals[name] += size * count
+				grandTotal += size * count
+			}
+		}
 	}
 
 	stats := make([]LanguageStat, 0, len(totals))
@@ -162,17 +256,31 @@ func (e *Engine) ComputeLanguages(ctx context.Context, repoID int64, ref string)
 			return stats[i].Name < stats[j].Name
 		})
 	}
-
-	e.langMu.Lock()
-	if len(e.langCache) >= maxLangCacheEntries {
-		e.langCache = make(map[langCacheKey][]LanguageStat)
-	}
-	cachedCopy := make([]LanguageStat, len(stats))
-	copy(cachedCopy, stats)
-	e.langCache[key] = cachedCopy
-	e.langMu.Unlock()
-
 	return stats, nil
+}
+
+// blobSizes returns the size of each object ID listed, one per line, in
+// oids. Objects that git cannot find are left out.
+func (e *Engine) blobSizes(ctx context.Context, repoID int64, oids string) (map[string]int64, error) {
+	sizes := make(map[string]int64)
+	err := streamGit(ctx, "", strings.NewReader(oids), nil, maxLanguageSizeOutput, func(r io.Reader) error {
+		sc := bufio.NewScanner(r)
+		for sc.Scan() {
+			// "<object ID> <size>", or "<object ID> missing".
+			oid, sizeText, ok := strings.Cut(sc.Text(), " ")
+			if !ok {
+				continue
+			}
+			if size, err := strconv.ParseInt(sizeText, 10, 64); err == nil {
+				sizes[oid] = size
+			}
+		}
+		return sc.Err()
+	}, "--git-dir="+e.RepoPath(repoID), "cat-file", "--batch-check=%(objectname) %(objectsize)")
+	if err != nil {
+		return nil, err
+	}
+	return sizes, nil
 }
 
 func detectLanguage(filePath string) (langMeta, bool) {

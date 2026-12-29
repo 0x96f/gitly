@@ -15,7 +15,7 @@ cd backend && go test ./internal/store -run TestParseFilterQuery -v
 cd backend && go test ./internal/git
 ```
 
-**Requirements.** Tests in `git`, `githttp`, `gitssh`, and `api` run the real `git` binary (clone, push, `merge-tree`, `archive`, `worktree`). No test calls `t.Skip` when it is missing. Use Git 2.38 or newer. `gitssh` and `api` tests also open local TCP listeners on `127.0.0.1`. No test needs network access, except the optional S3 integration test, which is skipped unless you point it at an S3 endpoint. Tests use `t.TempDir()` for files and `:memory:` SQLite in the `db` and `store` tests, so they leave nothing behind.
+**Requirements.** Tests in `git`, `githttp`, `gitssh`, and `api` run the real `git` binary (clone, push, `merge-tree`, `archive`). No test calls `t.Skip` when it is missing. Use Git 2.40 or newer. `gitssh` and `api` tests also open local TCP listeners on `127.0.0.1`. No test needs network access, except the optional S3 integration test, which is skipped unless you point it at an S3 endpoint. Tests use `t.TempDir()` for files and `:memory:` SQLite in the `db` and `store` tests, so they leave nothing behind.
 
 | File | What it covers |
 | --- | --- |

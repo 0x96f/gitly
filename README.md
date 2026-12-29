@@ -20,7 +20,7 @@ A self-hosted Git forge with a single Go backend (REST API, Git Smart HTTP, buil
 
 ## Prerequisites
 
-- **Local development**: Go 1.26+, Git 2.38+ (for `git merge-tree --write-tree`), Bun, and Node.js 22+ (for running the production web server `web/server.mjs`)
+- **Local development**: Go 1.26+, Git 2.40+ (for `git merge-tree --write-tree --merge-base`), Bun, and Node.js 22+ (for running the production web server `web/server.mjs`)
 - **Container deployment**: Docker with Compose v2
 
 ## Quick Start

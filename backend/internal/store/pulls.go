@@ -279,7 +279,7 @@ func (s *Store) hydratePullRequests(ctx context.Context, pulls []PullRequest) er
 
 	// Reviews summary (latest substantive verdict per reviewer per PR)
 	rRows, err := s.db.QueryContext(ctx, `
-		SELECT pr_id, author_id, state
+		SELECT pr_id, author_id, state, COALESCE(commit_sha, '')
 		FROM pr_reviews
 		WHERE pr_id IN (`+ph+`) AND state IN ('approved', 'changes_requested')
 		ORDER BY created_at ASC, id ASC`,
@@ -290,32 +290,45 @@ func (s *Store) hydratePullRequests(ctx context.Context, pulls []PullRequest) er
 	}
 	defer rRows.Close()
 
-	latestVerdict := make(map[int64]map[int64]string)
+	// Rows come oldest first, so the last row per reviewer is their latest
+	// verdict. Earlier verdicts are never used, even when the latest one is
+	// a stale approval.
+	type review struct{ state, commitSHA string }
+	latestReview := make(map[int64]map[int64]review)
 	for rRows.Next() {
 		var (
 			prID     int64
 			authorID int64
-			state    string
+			rv       review
 		)
-		if err := rRows.Scan(&prID, &authorID, &state); err != nil {
+		if err := rRows.Scan(&prID, &authorID, &rv.state, &rv.commitSHA); err != nil {
 			return fmt.Errorf("scan pr review verdict: %w", err)
 		}
-		if latestVerdict[prID] == nil {
-			latestVerdict[prID] = make(map[int64]string)
+		if latestReview[prID] == nil {
+			latestReview[prID] = make(map[int64]review)
 		}
-		latestVerdict[prID][authorID] = state
+		latestReview[prID][authorID] = rv
 	}
 	if err := rRows.Err(); err != nil {
 		return fmt.Errorf("hydrate pr reviews summary rows: %w", err)
 	}
 
-	for prID, byAuthor := range latestVerdict {
+	// latestVerdict holds each reviewer's current verdict against the PR's
+	// head commit. A reviewer without one is left out, so they are pending.
+	latestVerdict := make(map[int64]map[int64]string)
+	for prID, byAuthor := range latestReview {
 		idx, ok := indexByID[prID]
 		if !ok {
 			continue
 		}
+		latestVerdict[prID] = make(map[int64]string)
 		summary := &ReviewsSummary{}
-		for _, verdict := range byAuthor {
+		for authorID, rv := range byAuthor {
+			verdict := currentVerdict(rv.state, rv.commitSHA, pulls[idx].HeadSHA)
+			if verdict == "" {
+				continue
+			}
+			latestVerdict[prID][authorID] = verdict
 			switch verdict {
 			case "approved":
 				summary.Approved++
@@ -329,7 +342,39 @@ func (s *Store) hydratePullRequests(ctx context.Context, pulls []PullRequest) er
 	return s.hydratePRApprovals(ctx, pulls, ids, ph, latestVerdict)
 }
 
+// currentVerdict returns the verdict that a reviewer's latest substantive
+// review gives on a PR whose head commit is headSHA, or "" for none
+// (pending). An approval counts only for the commit it was given on, so a
+// push makes it stale. An approval with no recorded commit is stale too. A
+// changes_requested verdict keeps blocking after new pushes until the
+// reviewer reviews again.
+func currentVerdict(state, commitSHA, headSHA string) string {
+	switch state {
+	case "approved":
+		if commitSHA == "" || commitSHA != headSHA {
+			return ""
+		}
+		return state
+	case "changes_requested":
+		return state
+	}
+	return ""
+}
+
 func (s *Store) getPullRequestByID(ctx context.Context, prID int64) (*PullRequest, error) {
+	pr, err := s.scanPullRequestByID(ctx, prID)
+	if err != nil {
+		return nil, err
+	}
+	slice := []PullRequest{*pr}
+	if err := s.hydratePullRequests(ctx, slice); err != nil {
+		return nil, err
+	}
+	return &slice[0], nil
+}
+
+// scanPullRequestByID loads one PR row without hydrating it.
+func (s *Store) scanPullRequestByID(ctx context.Context, prID int64) (*PullRequest, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT `+prSelectCols+`
 		FROM pull_requests pr
@@ -348,11 +393,7 @@ func (s *Store) getPullRequestByID(ctx context.Context, prID int64) (*PullReques
 	if err != nil {
 		return nil, fmt.Errorf("get pull request by id: %w", err)
 	}
-	slice := []PullRequest{pr}
-	if err := s.hydratePullRequests(ctx, slice); err != nil {
-		return nil, err
-	}
-	return &slice[0], nil
+	return &pr, nil
 }
 
 // CreatePullRequest creates a new pull request in repoID using the shared
@@ -1852,7 +1893,8 @@ func (s *Store) hydratePRApprovals(ctx context.Context, pulls []PullRequest, ids
 	return nil
 }
 
-// PRApprovalStatus returns a fresh approval status for prID, for the merge gate.
+// PRApprovalStatus returns a fresh approval status for prID, measured
+// against its stored head_sha.
 func (s *Store) PRApprovalStatus(ctx context.Context, repoID, prID int64) (*ApprovalStatus, error) {
 	pr, err := s.getPullRequestByID(ctx, prID)
 	if err != nil {
@@ -1862,6 +1904,26 @@ func (s *Store) PRApprovalStatus(ctx context.Context, repoID, prID int64) (*Appr
 		return nil, ErrNotFound
 	}
 	return pr.ApprovalStatus, nil
+}
+
+// PRApprovalStatusAt returns the approval status of prID as if its head
+// commit were headSHA. The merge gate passes the exact commit it is about to
+// merge, so only approvals of that commit count, even if the stored head_sha
+// moves while the merge runs.
+func (s *Store) PRApprovalStatusAt(ctx context.Context, repoID, prID int64, headSHA string) (*ApprovalStatus, error) {
+	pr, err := s.scanPullRequestByID(ctx, prID)
+	if err != nil {
+		return nil, err
+	}
+	if pr.RepoID != repoID {
+		return nil, ErrNotFound
+	}
+	pr.HeadSHA = headSHA
+	slice := []PullRequest{*pr}
+	if err := s.hydratePullRequests(ctx, slice); err != nil {
+		return nil, err
+	}
+	return slice[0].ApprovalStatus, nil
 }
 
 // SetPRReviewers replaces the requested reviewers on an open PR. Every newly

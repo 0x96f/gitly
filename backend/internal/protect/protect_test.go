@@ -170,15 +170,40 @@ func TestCheck(t *testing.T) {
 		wantViolation(t, err, "main", reasonDelete)
 	})
 
-	t.Run("delete only consults restrict deletions", func(t *testing.T) {
-		r := all
-		r.RestrictDeletions = false
+	// A delete followed by a create would get around require_pull_request
+	// and block_force_pushes, so both block a deletion on their own.
+	t.Run("delete is blocked by deletion, pull request, and force push rules", func(t *testing.T) {
+		for _, r := range []Rule{
+			{Branch: "main", RestrictDeletions: true},
+			{Branch: "main", RequirePullRequest: true},
+			{Branch: "main", BlockForcePushes: true},
+			{Branch: "main", RequirePullRequest: true, BlockForcePushes: true},
+		} {
+			stub := &historyStub{err: errors.New("boom")}
+			wantViolation(t, Check(ctx, []Rule{r}, del, stub), "main", reasonDelete)
+			if stub.calls() != 0 {
+				t.Fatalf("%+v: history called on delete", r)
+			}
+		}
+	})
+
+	t.Run("delete is allowed by the other options", func(t *testing.T) {
+		r := Rule{Branch: "main", RestrictCreations: true, RestrictUpdates: true, RequireLinearHistory: true}
 		stub := &historyStub{err: errors.New("boom")}
 		if err := Check(ctx, []Rule{r}, del, stub); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
 		if stub.calls() != 0 {
 			t.Fatalf("history called on delete")
+		}
+	})
+
+	t.Run("create with pull request and force push rules is allowed", func(t *testing.T) {
+		// The first push into an empty repo must still work when rules exist.
+		r := Rule{Branch: "main", RequirePullRequest: true, BlockForcePushes: true}
+		stub := &historyStub{err: errors.New("boom")}
+		if err := Check(ctx, []Rule{r}, create, stub); err != nil {
+			t.Fatalf("create: %v", err)
 		}
 	})
 

@@ -17,7 +17,6 @@ For features, quick start, env vars and clone instructions, see the [project REA
 | [markdown.md](markdown.md) | change Markdown rendering, sanitizing, the editor, or uploads |
 | [styling.md](styling.md) | change colors, dark mode, or CSS |
 | [recipes.md](recipes.md) | follow a step-by-step task, or sync `lib/types/` with the backend |
-| [known-issues.md](known-issues.md) | want the gaps and likely bugs found while writing these docs |
 
 ## Suggested reading order
 

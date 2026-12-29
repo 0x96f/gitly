@@ -87,7 +87,7 @@ func (s *Server) handleRepoOverview(w http.ResponseWriter, r *http.Request) {
 
 	entries, err := s.git.ListTree(ctx, repo.ID, ref, "")
 	if err != nil {
-		writeGitError(w, err)
+		writeTreeError(w, err)
 		return
 	}
 	if entries == nil {
@@ -168,7 +168,7 @@ func (s *Server) handleRepoTree(w http.ResponseWriter, r *http.Request) {
 
 	entries, err := s.git.ListTree(ctx, repo.ID, ref, relPath)
 	if err != nil {
-		writeGitError(w, err)
+		writeTreeError(w, err)
 		return
 	}
 	if entries == nil {
@@ -466,6 +466,17 @@ func (s *Server) handleRepoCommitDetail(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+// writeTreeError is writeGitError for the overview and tree routes. A
+// directory whose listing is over the engine's cap gets 422 instead of a
+// generic 500.
+func writeTreeError(w http.ResponseWriter, err error) {
+	if errors.Is(err, git.ErrOutputTooLarge) {
+		writeError(w, http.StatusUnprocessableEntity, "directory is too large to display")
+		return
+	}
+	writeGitError(w, err)
+}
+
 // writeDiffError is writeGitError for the commit, compare, and PR diff
 // routes. A diff whose file list is over the engine's backstop cap gets
 // 422 instead of a generic 500. A patch over its cap is not an error: the
@@ -542,12 +553,37 @@ func (s *Server) handleRepoArchive(w http.ResponseWriter, r *http.Request) {
 		contentType = "application/zip"
 	}
 
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
+	// The headers go out with the first archive byte, so an archive the
+	// engine refuses before it starts (too many files) can still get 422.
+	aw := &archiveWriter{w: w, start: func() {
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+	}}
+	err := s.git.WriteArchive(r.Context(), repo.ID, ref, format, prefix, aw)
+	if err != nil && !aw.started && errors.Is(err, git.ErrOutputTooLarge) {
+		writeError(w, http.StatusUnprocessableEntity, "repository has too many files to archive")
+		return
+	}
+	if !aw.started {
+		aw.start()
+	}
+}
 
-	_ = s.git.WriteArchive(r.Context(), repo.ID, ref, format, prefix, w)
+// archiveWriter calls start once, before the first write.
+type archiveWriter struct {
+	w       io.Writer
+	start   func()
+	started bool
+}
+
+func (a *archiveWriter) Write(p []byte) (int, error) {
+	if !a.started {
+		a.started = true
+		a.start()
+	}
+	return a.w.Write(p)
 }
 
 func (s *Server) handleRepoCompare(w http.ResponseWriter, r *http.Request) {

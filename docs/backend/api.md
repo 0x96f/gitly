@@ -46,6 +46,8 @@ Routes are registered in `backend/internal/api/server.go` `registerRoutes`, usin
 
 ## Admin (role `admin`)
 
+Every admin route needs a session cookie. A personal access token gets 403 `this action needs a browser session`, whatever its scopes.
+
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/admin/users` | `{"users": [...]}` with private fields. Each user has `pending_setup: true` while they have not set a password yet. It is omitted when false. |
@@ -87,7 +89,7 @@ All of these need a session cookie. A personal access token gets 403 `this actio
 | DELETE | `/user/tokens/{id}` | session | Only your own tokens. Session only: a personal access token gets 403 `this action needs a browser session`, so a token cannot mint or remove credentials. |
 | GET | `/users/search?q=` | login | Up to 20 active users, matching username or display name. Public fields only. |
 | GET | `/avatars/{key}` | public | Streams an avatar image. 404 unless `key` looks like `avatar-<uuid>.png` or `.jpg` and a user has that avatar. Cached for a year as `immutable`, because each upload gets a new key. |
-| GET | `/users/{username}` | public | `{user, repos, pinned_repos, readme, readme_mentioned_users}`. `repos` is the user's public repos. When you view your own profile it also includes your private repos. `pinned_repos` is the repos the user pinned, in pin order, always an array (`[]` when there are none). It follows the same visibility rule as `repos`: private pins show only on your own profile, not to other users or admins. `readme` is the user's profile README (`""` when none). `readme_mentioned_users` lists the usernames mentioned in it that exist, for linking. A user object has `avatar_url` (`/api/v1/avatars/<key>`) only when the user has an avatar. The user object includes `email` only for yourself or when the viewer is an admin. |
+| GET | `/users/{username}` | public | `{user, repos, pinned_repos, readme, readme_mentioned_users}`. `repos` is the user's public repos. When you view your own profile it also includes your private repos. `pinned_repos` is the repos the user pinned, in pin order, always an array (`[]` when there are none). It follows the same visibility rule as `repos`: private pins show only on your own profile, not to other users or admins. `readme` is the user's profile README (`""` when none). `readme_mentioned_users` lists the usernames mentioned in it that exist, for linking. A user object has `avatar_url` (`/api/v1/avatars/<key>`) only when the user has an avatar. The user object includes `email` only for yourself or when the viewer is an admin signed in with a session (not a personal access token). |
 
 ## Repositories, collaborators, stars, forks
 
@@ -114,15 +116,15 @@ All are GET and public (subject to visibility). `ref` is a branch, tag, or commi
 
 | Path | Query | Response |
 | --- | --- | --- |
-| `/repos/{o}/{r}/overview` | `ref` | `{ref, default_branch, is_empty, entries, commits (5), branches, tags, counts{commits,branches,tags}, languages, readme}`. If `ref` is omitted and the default branch is missing, falls back to the HEAD branch, then the newest branch. An empty repo returns `is_empty: true` with empty lists. |
-| `/repos/{o}/{r}/tree` | `ref`, `path` | `{ref, path, entries, readme}`. Entries are directories first, then files, each with `last_commit`. Empty repo: empty entries at root, 404 for other paths. |
+| `/repos/{o}/{r}/overview` | `ref` | `{ref, default_branch, is_empty, entries, commits (5), branches, tags, counts{commits,branches,tags}, languages, readme}`. If `ref` is omitted and the default branch is missing, falls back to the HEAD branch, then the newest branch. An empty repo returns `is_empty: true` with empty lists. `languages` is empty when the tree has too many files to count ([git.md](git.md#output-caps)). |
+| `/repos/{o}/{r}/tree` | `ref`, `path` | `{ref, path, entries, readme}`. Entries are directories first, then files, each with `last_commit`. Empty repo: empty entries at root, 404 for other paths. A directory whose listing is over 64 MiB gives 422 `directory is too large to display`, here and on the overview. |
 | `/repos/{o}/{r}/blob` | `ref`, `path` | `BlobContent`: `{ref, path, name, size, lines, is_binary, content, truncated, last_commit}`. Binary files have no content. |
 | `/repos/{o}/{r}/raw` | `ref`, `path` | Streams the file with `X-Content-Type-Options: nosniff`. `.svg` files whose content starts with an `<svg` root element are served as `image/svg+xml` with `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`. `.avif` files with a valid ISO BMFF AVIF header are served as `image/avif` with `Content-Security-Policy: sandbox`. All other files use `http.DetectContentType`, with HTML and non-SVG XML downgraded to `text/plain; charset=utf-8` and `Content-Security-Policy: sandbox`. |
 | `/repos/{o}/{r}/commits` | `ref`, `path`, `page`, `per_page` | `{ref, commits, has_more}` |
 | `/repos/{o}/{r}/commits/{sha}` | | `{commit, patch, patch_truncated, files}`. See the diff size limit below. |
 | `/repos/{o}/{r}/branches` | | `{"branches": [{name, sha, is_default, updated_at, subject}]}`, newest first |
 | `/repos/{o}/{r}/tags` | | `{"tags": [{name, sha, message, created_at}]}`, newest first |
-| `/repos/{o}/{r}/archive/{ref...}` | `format` = `tar.gz` (default) or `zip` | Streams the archive as an attachment. `ref` may contain slashes. The download name is `<repo>-<sanitized ref>.<format>`. |
+| `/repos/{o}/{r}/archive/{ref...}` | `format` = `tar.gz` (default) or `zip` | Streams the archive as an attachment. `ref` may contain slashes. The download name is `<repo>-<sanitized ref>.<format>`. A tree with over 1,000,000 files gives 422 `repository has too many files to archive`. |
 | `/repos/{o}/{r}/compare` | `base` (default: default branch), `head` (required), `head_repo` (`owner/repo`, optional) | `{base_sha, head_sha, mergeable, conflict_files, commits, patch, patch_truncated, files}`. `head_repo` allows cross-fork compare and must be readable by the viewer. |
 
 **Diff size limit.** The commit, compare, and PR diff responses include `patch_truncated` (bool). When the patch is over 10 MiB, `patch` is `""`, `patch_truncated` is `true`, and `files` still lists every file with its stats. If the file list is over 64 MiB, the route returns 422 `diff is too large to display`.

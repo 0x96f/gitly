@@ -264,7 +264,10 @@ func (s *Server) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
 	viewer := currentUser(r)
 
 	isSelf := viewer != nil && strings.EqualFold(viewer.Username, username)
-	includePrivateUser := isSelf || (viewer != nil && viewer.Role == "admin")
+	// Admins see private fields only with a session, like the admin routes,
+	// so a leaked admin token cannot read other users' emails.
+	_, isPAT := currentPATScopes(r)
+	includePrivateUser := isSelf || (viewer != nil && viewer.Role == "admin" && !isPAT)
 
 	target, err := s.store.GetUserByUsername(r.Context(), username, includePrivateUser)
 	if err != nil {

@@ -5,7 +5,7 @@ How to build, run, and reset the backend on its own. For the full stack (web UI,
 ## Prerequisites
 
 - Go 1.26 or newer (`backend/go.mod` says `go 1.26.0`).
-- Git 2.38 or newer on `PATH`. The backend runs the `git` CLI for everything, and needs `git merge-tree --write-tree` (added in 2.38).
+- Git 2.40 or newer on `PATH`. The backend runs the `git` CLI for everything. It needs `git merge-tree --write-tree` (added in 2.38) for mergeability checks and merges, and its `--merge-base` option (added in 2.40) for rebase merges.
 - No C compiler. The SQLite driver (`modernc.org/sqlite`) is pure Go, and release builds use `CGO_ENABLED=0`.
 
 ## Run in development

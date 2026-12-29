@@ -49,6 +49,10 @@ const (
 	// defaultCommandTimeout stops a git command that runs longer than this,
 	// even one that keeps making progress.
 	defaultCommandTimeout = time.Hour
+
+	// onPushTimeout bounds the post-push work. It does not depend on the
+	// connection, so a client that hangs up cannot cut it short.
+	onPushTimeout = time.Minute
 )
 
 // RepoAccess describes the resolved repository and permissions for an SSH user.
@@ -597,18 +601,26 @@ func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd stri
 	}()
 
 	err = cmd.Wait()
+
+	// Once receive-pack has started, refs may have moved even if Wait
+	// failed. A client that closes the channel after sending the pack makes
+	// the report-status write fail, so Wait returns a copy error although
+	// git updated the refs and exited 0. Run OnPush in every case, under a
+	// context that the closed connection cannot cancel. When no ref changed
+	// (for example, the pre-receive hook declined the push), OnPush finds
+	// nothing to do.
+	if cmdName == cmdReceivePack {
+		pushCtx, pushCancel := context.WithTimeout(context.WithoutCancel(ctx), onPushTimeout)
+		s.backend.OnPush(pushCtx, access.RepoID, userID)
+		pushCancel()
+	}
+
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() > 0 {
 			return uint32(ee.ExitCode())
 		}
 		return 1
-	}
-
-	// receive-pack also exits 0 when the pre-receive hook declines the
-	// push. OnPush then finds no ref changed, which is harmless.
-	if cmdName == cmdReceivePack {
-		s.backend.OnPush(ctx, access.RepoID, userID)
 	}
 	return 0
 }

@@ -193,9 +193,9 @@ func (c *historyCache) addsMerges(ctx context.Context) (bool, error) {
 // when a rule needs it. A History error is returned as is, so callers can
 // reject the push.
 //
-// The checks run in this order. A deletion consults restrict_deletions
-// only. A creation consults restrict_creations, then
-// require_linear_history. An update consults restrict_updates,
+// The checks run in this order. A deletion is blocked by
+// restrict_deletions, require_pull_request, or block_force_pushes. A
+// creation consults restrict_creations, then require_linear_history. An update consults restrict_updates,
 // require_pull_request, block_force_pushes, then require_linear_history.
 func Check(ctx context.Context, rules []Rule, u RefUpdate, h History) error {
 	branch, ok := strings.CutPrefix(u.Ref, branchRefPrefix)
@@ -213,7 +213,11 @@ func Check(ctx context.Context, rules []Rule, u RefUpdate, h History) error {
 		}
 		switch {
 		case IsZeroID(u.New):
-			if r.RestrictDeletions {
+			// Deleting the branch is a change that skips a pull request and
+			// the most extreme force push. Allowing it would let a pusher
+			// delete the branch and then create it again with any history,
+			// which creation rules do not stop.
+			if r.RestrictDeletions || r.RequirePullRequest || r.BlockForcePushes {
 				return violation(reasonDelete)
 			}
 		case IsZeroID(u.Old):

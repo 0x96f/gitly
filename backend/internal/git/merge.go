@@ -258,9 +258,10 @@ func (e *Engine) MergePR(
 // with strategy ("merge", "squash", or "rebase") produces. It does not move any
 // branch. It returns the new commit SHA and the base branch SHA the commit was
 // built on; pass both to UpdateBranch to move the base branch. Temporary refs
-// and worktrees are removed before it returns. The new commit objects stay in
-// the object store, unreferenced, until a branch points at them or git gc
-// prunes them.
+// are removed before it returns, and no files are checked out. A rebase
+// fails with ErrTooManyRebaseCommits over maxRebaseCommits commits. The new
+// commit objects stay in the object store, unreferenced, until a branch
+// points at them or git gc prunes them.
 func (e *Engine) PrepareMerge(
 	ctx context.Context,
 	repoID int64,
@@ -446,38 +447,221 @@ func (e *Engine) prepareMergeLocked(
 	return newSHA, baseSHA, nil
 }
 
+// maxRebaseCommits is the most commits a rebase merge replays. A longer
+// branch fails with ErrTooManyRebaseCommits, so one push cannot make a merge
+// run thousands of merge-tree and commit-tree processes.
+const maxRebaseCommits = 1000
+
+// maxRebaseCommitBytes caps the raw commit object read for each replayed
+// commit. The object holds the headers and the full message.
+const maxRebaseCommitBytes = 1 << 20
+
+// ErrTooManyRebaseCommits means the head branch has more than
+// maxRebaseCommits commits to replay. It wraps ErrInvalidArg, so the API
+// answers 400 with this message.
+var ErrTooManyRebaseCommits = fmt.Errorf("%w: too many commits to rebase (at most %d); use merge or squash", ErrInvalidArg, maxRebaseCommits)
+
+// rebaseCommits replays the commits in baseSHA..headSHA on top of baseSHA and
+// returns the new tip. It never checks out files: each commit is replayed
+// with git merge-tree --merge-base (a three-way merge of trees inside the
+// object store) and git commit-tree. Like git rebase, it drops merge commits,
+// drops commits that become empty, keeps the original author, and makes the
+// committer the merging user. The caller holds the repo lock.
 func (e *Engine) rebaseCommits(ctx context.Context, repoID int64, baseSHA, headSHA string, committerEnv []string) (string, error) {
-	// If head already has base as ancestor, fast-forward cleanly without worktree.
+	// If head already has base as ancestor, fast-forward to head.
 	if _, err := e.gitRepo(ctx, repoID, "merge-base", "--is-ancestor", baseSHA, headSHA); err == nil {
 		return headSHA, nil
 	}
 
-	tmpDir, err := os.MkdirTemp("", "gitly-rebase-*")
+	// --max-count stops the list one past the cap, so a huge branch costs
+	// no more than that to detect.
+	out, err := e.gitRepo(ctx, repoID, "rev-list", "--reverse", "--topo-order", "--no-merges",
+		fmt.Sprintf("--max-count=%d", maxRebaseCommits+1), baseSHA+".."+headSHA)
 	if err != nil {
-		return "", fmt.Errorf("create rebase worktree dir: %w", err)
+		return "", fmt.Errorf("list rebase commits: %w", err)
 	}
-	// git worktree add requires a non-existent path or empty dir; remove and pass path cleanly.
-	if err := os.Remove(tmpDir); err != nil {
+	commits := strings.Fields(string(out))
+	if len(commits) > maxRebaseCommits {
+		return "", ErrTooManyRebaseCommits
+	}
+
+	// The author comes from each replayed commit, so keep only the
+	// committer from committerEnv.
+	var committer []string
+	for _, kv := range committerEnv {
+		if strings.HasPrefix(kv, "GIT_COMMITTER_") {
+			committer = append(committer, kv)
+		}
+	}
+
+	tip := baseSHA
+	tipTree, err := e.treeOf(ctx, repoID, tip)
+	if err != nil {
 		return "", err
 	}
-	defer func() {
-		_, _ = e.gitRepo(ctx, repoID, "worktree", "remove", "--force", tmpDir)
-		_ = os.RemoveAll(tmpDir)
-		_, _ = e.gitRepo(ctx, repoID, "worktree", "prune")
-	}()
+	emptyBase := "" // made on first use, for root commits
+	for _, c := range commits {
+		info, err := e.readRebaseCommit(ctx, repoID, c)
+		if err != nil {
+			return "", err
+		}
 
-	if _, err := e.gitRepo(ctx, repoID, "worktree", "add", "--detach", tmpDir, headSHA); err != nil {
-		return "", fmt.Errorf("worktree add: %w", err)
+		// A root commit (unrelated histories) is replayed against an empty
+		// tree. merge-tree --merge-base needs a commit there, so use a
+		// parentless commit of the empty tree.
+		mergeBase := info.parent
+		if mergeBase == "" {
+			if emptyBase == "" {
+				if emptyBase, err = e.emptyRootCommit(ctx, repoID); err != nil {
+					return "", err
+				}
+			}
+			mergeBase = emptyBase
+		}
+		parentTree, err := e.treeOf(ctx, repoID, mergeBase)
+		if err != nil {
+			return "", err
+		}
+
+		treeOut, err := e.gitRepo(ctx, repoID, "merge-tree", "--write-tree", "--merge-base="+mergeBase, tip, c)
+		if err != nil {
+			var ge *gitError
+			if errors.As(err, &ge) && ge.exitCode == 1 {
+				return "", ErrConflict
+			}
+			return "", fmt.Errorf("merge-tree: %w", err)
+		}
+		tree, _, _ := strings.Cut(string(treeOut), "\n")
+		tree = strings.TrimSpace(tree)
+		if !isFullSHA(tree) {
+			return "", errors.New("merge-tree returned invalid tree SHA")
+		}
+
+		// git rebase drops a commit that becomes empty, but keeps one that
+		// was empty to begin with.
+		if tree == tipTree && info.tree != parentTree {
+			continue
+		}
+
+		env := append([]string{
+			"GIT_AUTHOR_NAME=" + info.authorName,
+			"GIT_AUTHOR_EMAIL=" + info.authorEmail,
+			"GIT_AUTHOR_DATE=" + info.authorDate,
+		}, committer...)
+		args := []string{"commit-tree", tree, "-p", tip, "-F", "-"}
+		if info.encoding != "" {
+			args = append([]string{"-c", "i18n.commitEncoding=" + info.encoding}, args...)
+		}
+		commitOut, err := e.gitRepoWithInput(ctx, repoID, strings.NewReader(info.message), env, args...)
+		if err != nil {
+			return "", fmt.Errorf("commit-tree: %w", err)
+		}
+		newSHA := strings.TrimSpace(string(commitOut))
+		if !isFullSHA(newSHA) {
+			return "", fmt.Errorf("invalid rebased commit SHA %q", newSHA)
+		}
+		tip, tipTree = newSHA, tree
 	}
+	return tip, nil
+}
 
-	if _, err := runGit(ctx, tmpDir, nil, committerEnv, "rebase", baseSHA); err != nil {
-		_, _ = runGit(ctx, tmpDir, nil, committerEnv, "rebase", "--abort")
-		return "", ErrConflict
+// rebaseCommit is the part of a commit that rebaseCommits copies.
+type rebaseCommit struct {
+	tree, parent                        string
+	authorName, authorEmail, authorDate string
+	encoding                            string
+	message                             string
+}
+
+// readRebaseCommit reads the raw commit object of sha, capped at
+// maxRebaseCommitBytes, and parses its tree, first parent, author, encoding,
+// and message. The message is kept byte for byte.
+func (e *Engine) readRebaseCommit(ctx context.Context, repoID int64, sha string) (*rebaseCommit, error) {
+	raw, err := gitDirCapped(ctx, e.RepoPath(repoID), maxRebaseCommitBytes, "cat-file", "commit", sha)
+	if errors.Is(err, ErrOutputTooLarge) {
+		// The API shows this message, so it names no server path.
+		return nil, fmt.Errorf("%w: commit %s is larger than %d bytes", ErrInvalidArg, sha, maxRebaseCommitBytes)
 	}
-
-	out, err := runGit(ctx, tmpDir, nil, committerEnv, "rev-parse", "HEAD")
 	if err != nil {
-		return "", fmt.Errorf("rev-parse rebased HEAD: %w", err)
+		return nil, fmt.Errorf("read commit %s: %w", sha, err)
+	}
+	header, message, ok := strings.Cut(string(raw), "\n\n")
+	if !ok {
+		header, message = strings.TrimSuffix(string(raw), "\n"), ""
+	}
+	info := &rebaseCommit{message: message}
+	for _, line := range strings.Split(header, "\n") {
+		key, val, _ := strings.Cut(line, " ")
+		switch key {
+		case "tree":
+			info.tree = val
+		case "parent":
+			if info.parent == "" {
+				info.parent = val
+			}
+		case "author":
+			// "Name <email> 1600000000 +0200". Git keeps '<' and '>' out
+			// of the name, and '>' out of the email.
+			lt := strings.Index(val, "<")
+			gt := strings.LastIndex(val, ">")
+			if lt < 0 || gt < lt {
+				return nil, fmt.Errorf("commit %s has a malformed author", sha)
+			}
+			info.authorName = strings.TrimSpace(val[:lt])
+			info.authorEmail = val[lt+1 : gt]
+			info.authorDate = strings.TrimSpace(val[gt+1:])
+		case "encoding":
+			if isEncodingName(val) {
+				info.encoding = val
+			}
+		}
+	}
+	if !isFullSHA(info.tree) {
+		return nil, fmt.Errorf("commit %s has no tree", sha)
+	}
+	return info, nil
+}
+
+// isEncodingName reports whether s looks like a charset name such as
+// ISO-8859-1, so it is safe to pass to git as a config value.
+func isEncodingName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' && c != '.' && c != ':' {
+			return false
+		}
+	}
+	return true
+}
+
+// treeOf returns the tree SHA of commit sha.
+func (e *Engine) treeOf(ctx context.Context, repoID int64, sha string) (string, error) {
+	out, err := e.gitRepo(ctx, repoID, "rev-parse", "--verify", "--end-of-options", sha+"^{tree}")
+	if err != nil {
+		return "", fmt.Errorf("resolve tree of %s: %w", sha, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// emptyRootCommit writes a parentless commit of the empty tree and returns
+// its SHA. A fixed author, committer, and dates make it the same object
+// every time.
+func (e *Engine) emptyRootCommit(ctx context.Context, repoID int64) (string, error) {
+	treeOut, err := e.gitRepoWithInput(ctx, repoID, strings.NewReader(""), nil, "mktree")
+	if err != nil {
+		return "", fmt.Errorf("write empty tree: %w", err)
+	}
+	env := []string{
+		"GIT_AUTHOR_NAME=Gitly", "GIT_AUTHOR_EMAIL=noreply@gitly.local", "GIT_AUTHOR_DATE=1000000000 +0000",
+		"GIT_COMMITTER_NAME=Gitly", "GIT_COMMITTER_EMAIL=noreply@gitly.local", "GIT_COMMITTER_DATE=1000000000 +0000",
+	}
+	out, err := e.gitRepoWithInput(ctx, repoID, strings.NewReader("empty rebase base\n"), env,
+		"commit-tree", strings.TrimSpace(string(treeOut)), "-F", "-")
+	if err != nil {
+		return "", fmt.Errorf("write empty root commit: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }

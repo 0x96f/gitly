@@ -805,32 +805,6 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Approval gate. It runs before any Git work. Only the repo owner may
-	// bypass it; site admins get no special treatment. When the gate is
-	// already met, the bypass flag is ignored for every user and nothing is
-	// recorded.
-	approval, err := s.store.PRApprovalStatus(ctx, repo.ID, pr.ID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	var bypassedByID *int64
-	if !approval.Satisfied {
-		if !req.BypassApprovals {
-			writeError(w, http.StatusConflict, approval.Reason)
-			return
-		}
-		if !repo.ViewerIsOwner {
-			writeError(w, http.StatusForbidden, "only the repository owner can bypass required approvals")
-			return
-		}
-		log.Printf("merge: %s/%s#%d merged by %s without required approvals (%s)",
-			repo.Owner.Username, repo.Name, pr.Number, user.Username, approval.Reason)
-		if repo.RecordApprovalBypass {
-			bypassedByID = &user.ID
-		}
-	}
-
 	strategy := strings.TrimSpace(strings.ToLower(req.Strategy))
 	if strategy == "" {
 		strategy = "merge"
@@ -860,23 +834,55 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 	// Refuse before any sync or fetch when the author can no longer read the
 	// head repo, so merging cannot copy commits the author may not share.
 	if !s.transport.prHeadAccessible(ctx, pr) {
-		writeError(w, http.StatusConflict, "head repository is no longer accessible to the pull request author")
+		writeError(w, http.StatusConflict, "the pull request author can no longer read the head repository or the base repository")
 		return
 	}
 
-	// Best-effort sync of refs/pull/<n>/head to capture any latest commits on head branch.
+	// Best-effort sync of refs/pull/<n>/head to capture the latest commits on
+	// the head branch. headSHA is the exact commit this merge uses. The
+	// approval gate and PrepareMerge both use it, so a push that lands after
+	// this point cannot get into the merge without review.
 	prRef := fmt.Sprintf("refs/pull/%d/head", pr.Number)
+	headSHA := ""
 	if syncedSHA, sErr := s.git.SyncPRHead(ctx, repo.ID, pr.HeadRepoID, pr.Number, pr.HeadBranch); sErr == nil && syncedSHA != "" {
-		if baseSHA, bErr := s.git.ResolveRef(ctx, repo.ID, "refs/heads/"+pr.BaseBranch); bErr == nil && baseSHA != "" {
-			_ = s.store.UpdatePRSHAs(ctx, pr.ID, baseSHA, syncedSHA)
-			pr.BaseSHA = baseSHA
-			pr.HeadSHA = syncedSHA
+		headSHA = syncedSHA
+		baseSHA := pr.BaseSHA
+		if resolved, bErr := s.git.ResolveRef(ctx, repo.ID, "refs/heads/"+pr.BaseBranch); bErr == nil && resolved != "" {
+			baseSHA = resolved
 		}
+		_ = s.store.UpdatePRSHAs(ctx, pr.ID, baseSHA, syncedSHA)
+		pr.BaseSHA = baseSHA
+		pr.HeadSHA = syncedSHA
+	} else if resolved, rErr := s.git.ResolveRef(ctx, repo.ID, prRef); rErr == nil && resolved != "" {
+		headSHA = resolved
+	} else {
+		headSHA = pr.HeadSHA
 	}
 
-	headRef := prRef
-	if _, err := s.git.ResolveRef(ctx, repo.ID, headRef); err != nil {
-		headRef = pr.HeadSHA
+	// Approval gate, computed for headSHA: only approvals of that commit
+	// count. Only the repo owner may bypass it; site admins get no special
+	// treatment. When the gate is already met, the bypass flag is ignored
+	// for every user and nothing is recorded.
+	approval, err := s.store.PRApprovalStatusAt(ctx, repo.ID, pr.ID, headSHA)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	var bypassedByID *int64
+	if !approval.Satisfied {
+		if !req.BypassApprovals {
+			writeError(w, http.StatusConflict, approval.Reason)
+			return
+		}
+		if !repo.ViewerIsOwner {
+			writeError(w, http.StatusForbidden, "only the repository owner can bypass required approvals")
+			return
+		}
+		log.Printf("merge: %s/%s#%d merged by %s without required approvals (%s)",
+			repo.Owner.Username, repo.Name, pr.Number, user.Username, approval.Reason)
+		if repo.RecordApprovalBypass {
+			bypassedByID = &user.ID
+		}
 	}
 
 	// Only delete the head branch if the merger has write permission on the head repository.
@@ -894,19 +900,22 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		title = fmt.Sprintf("Merge pull request #%d: %s", pr.Number, pr.Title)
 	}
 
-	// Build the merge commit first. This moves no branch.
+	// Build the merge commit first. This moves no branch. It merges the
+	// pinned headSHA. No head repo or branch is passed, so PrepareMerge
+	// never falls back to fetching the head branch tip, which could hold
+	// commits the approval gate did not see.
 	mergeSHA, baseSHA, err := s.git.PrepareMerge(
 		ctx,
 		repo.ID,
 		pr.BaseBranch,
-		headRef,
+		headSHA,
 		strategy,
 		title,
 		req.CommitMessage,
 		s.userDisplayOrUsername(user),
 		user.Email,
-		pr.HeadRepoID,
-		pr.HeadBranch,
+		0,
+		"",
 	)
 	if err != nil {
 		writeGitError(w, err)

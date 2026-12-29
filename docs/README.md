@@ -23,7 +23,6 @@ Read these when you change the REST API, auth, the SQLite store, migrations, the
 | [Issues and pull requests](backend/issues-and-pulls.md) | Issues, PRs, reviews, merging, attachments               |
 | [Testing](backend/testing.md)                    | Test suites and how to run them                                 |
 | [Recipes](backend/recipes.md)                    | Adding endpoints, store methods, migrations, Git operations     |
-| [Known issues](backend/known-issues.md)          | Gaps and likely bugs found while writing these docs             |
 
 ## Frontend: web UI ([`frontend/`](frontend/README.md))
 
@@ -42,7 +41,6 @@ Read these when you change pages, data loading, components, diffs, Markdown, or 
 | [Markdown](frontend/markdown.md)                   | Rendering, sanitization, editor, attachments                 |
 | [Styling](frontend/styling.md)                     | Theme, dark mode, CSS tokens, Tailwind                       |
 | [Recipes](frontend/recipes.md)                     | Adding routes, API calls, components; syncing types          |
-| [Known issues](frontend/known-issues.md)           | Gaps and likely bugs found while writing these docs          |
 
 ## How the pieces fit
 

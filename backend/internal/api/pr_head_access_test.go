@@ -121,7 +121,7 @@ func TestCrossForkPRHeadStopsSyncingAfterAuthorLosesAccess(t *testing.T) {
 
 	// Merge is refused before any sync.
 	resp, data = mallory.do(http.MethodPost, fmt.Sprintf("/api/v1/repos/mallory/y/pulls/%d/merge", number), map[string]any{"strategy": "merge"}, nil)
-	expectStatus(t, "merge after revoke", resp, data, http.StatusConflict, "head repository is no longer accessible to the pull request author")
+	expectStatus(t, "merge after revoke", resp, data, http.StatusConflict, "the pull request author can no longer read the head repository or the base repository")
 	if sha, err := env.engine.ResolveRef(context.Background(), yID, prRef); err == nil && sha == secret {
 		t.Fatalf("merge synced %s from the head repo after access was lost", prRef)
 	}

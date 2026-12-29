@@ -375,9 +375,10 @@ func emailCodeMatches(ch *store.TwoFactorChallenge, tokenHash, code string) bool
 	return auth.CodesEqual(auth.HashChallengeCode(tokenHash, code), ch.EmailCodeHash)
 }
 
-// requireSession returns the signed-in user of a cookie session. Two-factor
-// settings refuse personal access tokens, so a leaked token cannot turn the
-// second factor off.
+// requireSession returns the signed-in user of a cookie session. It refuses
+// personal access tokens with 403. Two-factor settings, credential management,
+// and admin routes use it, so a leaked token cannot turn the second factor
+// off, mint credentials, or act as an admin.
 func requireSession(w http.ResponseWriter, r *http.Request) (*store.User, bool) {
 	user, ok := requireUser(w, r)
 	if !ok {

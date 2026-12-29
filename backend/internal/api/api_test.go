@@ -898,7 +898,7 @@ func TestPRMergeAndRebaseStrategiesAndSSHKeys(t *testing.T) {
 		t.Fatalf("merge PR 1: %d %s", resp.StatusCode, data)
 	}
 
-	// Create & merge PR #2 with rebase strategy (diverged base -> tests real worktree rebase!)
+	// Create & merge PR #2 with rebase strategy (diverged base -> tests the real merge-tree replay rebase)
 	resp, data = boss.do(http.MethodPost, "/api/v1/repos/boss/strategies/pulls", map[string]any{
 		"title": "Rebase B", "base_branch": "main", "head_branch": "feat-rebase",
 	}, nil)

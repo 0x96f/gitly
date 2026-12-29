@@ -114,6 +114,10 @@ const (
 	// defaultMaxDuration caps one Git HTTP request, even one that keeps
 	// making progress.
 	defaultMaxDuration = time.Hour
+
+	// onPushTimeout bounds the post-push work. It does not depend on the
+	// request, so a client that hangs up cannot cut it short.
+	onPushTimeout = time.Minute
 )
 
 // errBodyTooLarge is returned by a capped request body once it passes its
@@ -476,13 +480,22 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repo
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 
-	_, copyErr := io.Copy(w, stdout)
-	waitErr := cmd.Wait()
+	if _, err := io.Copy(w, stdout); err != nil {
+		// The client cannot take the reply. Drain git's output so it does
+		// not block on a full pipe and can finish its ref updates.
+		_, _ = io.Copy(io.Discard, stdout)
+	}
+	_ = cmd.Wait()
 
-	// receive-pack also exits 0 when the pre-receive hook declines the
-	// push. OnPush then finds no ref changed, which is harmless.
-	if copyErr == nil && waitErr == nil && service == serviceReceivePack {
-		h.backend.OnPush(r.Context(), access.RepoID, pusherID)
+	// Once receive-pack has started, refs may have moved even if the reply
+	// could not be written or git failed. Run OnPush in every case, under a
+	// context that a client disconnect cannot cancel. When no ref changed
+	// (for example, the pre-receive hook declined the push), OnPush finds
+	// nothing to do.
+	if service == serviceReceivePack {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), onPushTimeout)
+		h.backend.OnPush(ctx, access.RepoID, pusherID)
+		cancel()
 	}
 }
 
