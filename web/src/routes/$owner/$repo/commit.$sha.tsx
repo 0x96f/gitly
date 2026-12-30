@@ -1,6 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Check, Code2, Copy, GitCommitHorizontal } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Code2,
+  Copy,
+  GitCommitHorizontal,
+} from "lucide-react";
 import { DiffViewer } from "~/components/code";
 import { encodeRefSplat } from "~/components/repo";
 import { Avatar, buttonVariants, RelativeTime } from "~/components/ui";
@@ -65,6 +72,7 @@ function RepoCommitDetailPage() {
   }
 
   const { commit } = detail;
+  const commitBody = commit.body?.trim() ?? "";
   const parents = commit.parents ?? [];
 
   const handleCopySha = async () => {
@@ -87,10 +95,8 @@ function RepoCommitDetailPage() {
               <h1 className="text-base font-semibold leading-snug text-foreground-default">
                 {commit.subject}
               </h1>
-              {commit.body && commit.body.trim() ? (
-                <pre className="mt-2.5 whitespace-pre-wrap rounded-md border border-border-default bg-background-subtle p-3 font-mono text-xs leading-relaxed text-foreground-muted">
-                  {commit.body.trim()}
-                </pre>
+              {commitBody ? (
+                <CommitBody key={commit.sha} body={commitBody} />
               ) : null}
             </div>
 
@@ -206,6 +212,120 @@ function RepoCommitDetailPage() {
           getTruncatedDiffMessage(detail) ?? "No file changes in this commit."
         }
       />
+    </div>
+  );
+}
+
+const MAX_COLLAPSED_LINES = 8;
+
+function hasMoreThanLines(text: string, maxLines: number): boolean {
+  let lineBreaks = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\n") {
+      lineBreaks += 1;
+    } else if (ch === "\r") {
+      lineBreaks += 1;
+      if (text[i + 1] === "\n") {
+        i += 1;
+      }
+    } else {
+      continue;
+    }
+    if (lineBreaks >= maxLines) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function CommitBody({ body }: { body: string }) {
+  const bodyId = useId();
+  const preRef = useRef<HTMLPreElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [isOverflowing, setIsOverflowing] = useState(() =>
+    hasMoreThanLines(body, MAX_COLLAPSED_LINES),
+  );
+
+  useEffect(() => {
+    const el = preRef.current;
+    if (!el) return;
+
+    let cancelled = false;
+
+    const measure = () => {
+      if (cancelled) return;
+      if (!expanded) {
+        setIsOverflowing(el.scrollHeight > el.clientHeight + 2);
+        return;
+      }
+
+      const lineHeight = Number.parseFloat(getComputedStyle(el).lineHeight);
+      if (!Number.isFinite(lineHeight) || lineHeight <= 0) {
+        setIsOverflowing(true);
+        return;
+      }
+      setIsOverflowing(el.scrollHeight > lineHeight * MAX_COLLAPSED_LINES + 2);
+    };
+
+    measure();
+
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(el);
+    }
+
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(measure, () => {});
+    }
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+    };
+  }, [body, expanded]);
+
+  return (
+    <div className="mt-2.5 overflow-hidden rounded-md border border-border-default bg-background-subtle">
+      <div className="relative p-3">
+        <pre
+          id={bodyId}
+          ref={preRef}
+          className={`whitespace-pre-wrap break-words font-mono text-xs leading-5 text-foreground-muted${
+            !expanded ? " max-h-40 overflow-hidden" : ""
+          }`}
+        >
+          {body}
+        </pre>
+        {isOverflowing && !expanded ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-linear-to-t from-background-subtle via-background-subtle/75 to-transparent"
+          />
+        ) : null}
+      </div>
+      {isOverflowing ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex w-full items-center justify-center gap-1.5 border-t border-border-subtle bg-background-subtle px-3 py-1.5 text-xs font-medium text-foreground-muted transition-colors hover:bg-background-inset hover:text-foreground-default cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus/40"
+        >
+          {expanded ? (
+            <>
+              <ChevronUp className="size-3.5" aria-hidden="true" />
+              <span>Show less</span>
+            </>
+          ) : (
+            <>
+              <ChevronDown className="size-3.5" aria-hidden="true" />
+              <span>Show more</span>
+            </>
+          )}
+        </button>
+      ) : null}
     </div>
   );
 }
