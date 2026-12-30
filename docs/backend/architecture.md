@@ -82,6 +82,7 @@ All packages are under `backend/internal/` unless noted.
 | `protect` | Protected branch rules, the checks that enforce them, and the `pre-receive` hook. A leaf package | `protect.go`, `hook.go` |
 | `githttp` | Git Smart HTTP handler (`info/refs`, `git-upload-pack`, `git-receive-pack`) | `handler.go` |
 | `gitssh` | Built-in SSH server for Git commands | `server.go` |
+| `limit` | Caps how many things run at once, in total and per key. Used by both Git transports. A leaf package | `limit.go` |
 | `storage` | `Storage` interface (Put, Open, Delete, List) for attachment bytes. A local-disk version and an S3 version | `storage.go`, `local.go`, `s3.go` |
 | `mail` | Cloudflare Email Service and Resend clients, background send queue, email templates (HTML with [templ](https://templ.guide/), text with embedded `.txt.tmpl` files) | `mail.go`, `cloudflare.go`, `resend.go`, `templates.go`; wording and markup live in the subpackage `mail/templates/` (`*.templ`, generated `*_templ.go` that is committed, `*.txt.tmpl`) |
 | `api/types` | JSON response structs of the REST API. Only types, no logic. Imports `store` and `git` | `types.go`, `users.go`, `repos.go`, `git.go`, `issues.go`, `pulls.go` |
@@ -97,9 +98,10 @@ cmd/gitly -> api, auth, config, db, git, gitssh, mail, protect, store
 api      -> auth, config, git, githttp, gitssh, mail, protect, store, api/types
 api/types -> git, store  (response structs only)
 store    -> auth, protect   (auth: name validation only)
-githttp  -> git, protect
-gitssh   -> git, protect
-git, auth, config, db, protect -> (no internal imports)
+githttp  -> auth, git, limit, protect
+gitssh   -> git, limit, protect
+config   -> auth
+git, auth, db, limit, protect -> (no internal imports)
 mail -> mail/templates (which imports no internal packages)
 ```
 

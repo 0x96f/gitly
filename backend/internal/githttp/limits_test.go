@@ -14,11 +14,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"gitly/internal/auth"
 	"gitly/internal/git"
+	"gitly/internal/limit"
 )
 
 // newLimitsTestServer starts a handler over one public repo, alice/demo,
@@ -209,4 +212,174 @@ func TestGitHTTPIdleTimeout(t *testing.T) {
 	if ne, ok := err.(net.Error); ok && ne.Timeout() {
 		t.Fatalf("server kept a stalled request open for %v", time.Since(start))
 	}
+}
+
+// gitCaller is who sends a request: a user with password "pw", or an
+// anonymous client when user is empty.
+type gitCaller struct {
+	user      string
+	remote    string // RemoteAddr
+	forwarded string // X-Forwarded-For
+}
+
+func (c gitCaller) request(method, target string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(method, target, body)
+	r.RemoteAddr = c.remote
+	if c.forwarded != "" {
+		r.Header.Set("X-Forwarded-For", c.forwarded)
+	}
+	if c.user != "" {
+		r.SetBasicAuth(c.user, "pw")
+	}
+	return r
+}
+
+// discover runs one info/refs request and returns the response.
+func (c gitCaller) discover(h *Handler) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, c.request(http.MethodGet, "/alice/demo.git/info/refs?service=git-upload-pack", nil))
+	return w
+}
+
+// stalledBody is a request body that sends nothing until it is closed.
+type stalledBody struct {
+	readOnce, closeOnce sync.Once
+	reading, closed     chan struct{}
+}
+
+func (b *stalledBody) Read([]byte) (int, error) {
+	b.readOnce.Do(func() { close(b.reading) })
+	<-b.closed
+	return 0, io.EOF
+}
+
+func (b *stalledBody) Close() error {
+	b.closeOnce.Do(func() { close(b.closed) })
+	return nil
+}
+
+// hold starts a fetch that waits for its request body, so its git process
+// keeps running. The returned func ends it and waits for the handler.
+func (c gitCaller) hold(t *testing.T, h *Handler) (finish func()) {
+	t.Helper()
+	body := &stalledBody{reading: make(chan struct{}), closed: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeHTTP(httptest.NewRecorder(), c.request(http.MethodPost, "/alice/demo.git/git-upload-pack", body))
+	}()
+	finish = func() {
+		t.Helper()
+		_ = body.Close()
+		waitClosed(t, "the held fetch to end", done)
+	}
+	t.Cleanup(finish)
+	waitClosed(t, "git to read the held fetch", body.reading)
+	return finish
+}
+
+func wantStatus(t *testing.T, what string, w *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if w.Code != want {
+		t.Fatalf("%s: status = %d, want %d: %s", what, w.Code, want, w.Body)
+	}
+	if want == http.StatusOK {
+		return
+	}
+	if w.Header().Get("Retry-After") == "" {
+		t.Fatalf("%s: no Retry-After header", what)
+	}
+	if got := w.Header().Get("WWW-Authenticate"); got != "" {
+		t.Fatalf("%s: WWW-Authenticate = %q, want none", what, got)
+	}
+}
+
+// TestGitHTTPUserCommandLimit is a hostile test: a user may not get past the
+// cap by changing address.
+func TestGitHTTPUserCommandLimit(t *testing.T) {
+	_, h, _, backend := newLimitsTestServer(t, func(h *Handler) {
+		h.userCommands = limit.New(0, 2)
+	})
+	backend.addCred("bob", "pw", AuthUser{UserID: 11})
+	finish := gitCaller{user: "alice", remote: "192.0.2.1:5000"}.hold(t, h)
+	gitCaller{user: "alice", remote: "192.0.2.2:5000"}.hold(t, h)
+
+	third := gitCaller{user: "alice", remote: "192.0.2.3:5000"}
+	wantStatus(t, "third request", third.discover(h), http.StatusTooManyRequests)
+	wantStatus(t, "another user", gitCaller{user: "bob", remote: "192.0.2.1:5000"}.discover(h), http.StatusOK)
+	wantStatus(t, "anonymous", gitCaller{remote: "192.0.2.1:5000"}.discover(h), http.StatusOK)
+
+	finish()
+	wantStatus(t, "after a slot was freed", third.discover(h), http.StatusOK)
+}
+
+// TestGitHTTPAnonymousIPLimit is a hostile test: an anonymous client may not
+// get past the cap with a new port, another address in its IPv6 /64, or a
+// made-up X-Forwarded-For.
+func TestGitHTTPAnonymousIPLimit(t *testing.T) {
+	_, h, _, _ := newLimitsTestServer(t, func(h *Handler) {
+		h.trusted = auth.DefaultTrustedProxies()
+		h.anonCommands = limit.New(10, 1)
+	})
+	finish := gitCaller{remote: "198.51.100.7:5000"}.hold(t, h)
+	gitCaller{remote: "[2001:db8:1:2::1]:5000"}.hold(t, h)
+
+	for _, tt := range []struct {
+		name   string
+		caller gitCaller
+		want   int
+	}{
+		{"new port", gitCaller{remote: "198.51.100.7:5001"}, http.StatusTooManyRequests},
+		{"spoofed header", gitCaller{remote: "198.51.100.7:5001", forwarded: "203.0.113.9"}, http.StatusTooManyRequests},
+		{"spoofed entry through a proxy", gitCaller{remote: "127.0.0.1:5000", forwarded: "6.6.6.6, 198.51.100.7"}, http.StatusTooManyRequests},
+		{"same IPv6 /64", gitCaller{remote: "[2001:db8:1:2:ffff::9]:5000"}, http.StatusTooManyRequests},
+		{"another client of the proxy", gitCaller{remote: "127.0.0.1:5000", forwarded: "203.0.113.9"}, http.StatusOK},
+		{"another IPv6 /64", gitCaller{remote: "[2001:db8:1:3::1]:5000"}, http.StatusOK},
+	} {
+		wantStatus(t, tt.name, tt.caller.discover(h), tt.want)
+	}
+
+	finish()
+	wantStatus(t, "after the slot was freed", gitCaller{remote: "198.51.100.7:5001"}.discover(h), http.StatusOK)
+}
+
+// TestGitHTTPAnonymousTotalLimit is a hostile test: anonymous clients on many
+// addresses share one cap, and filling it does not lock out users.
+func TestGitHTTPAnonymousTotalLimit(t *testing.T) {
+	_, h, _, _ := newLimitsTestServer(t, func(h *Handler) {
+		h.anonCommands = limit.New(2, 2)
+	})
+	finish := gitCaller{remote: "192.0.2.1:5000"}.hold(t, h)
+	gitCaller{remote: "192.0.2.2:5000"}.hold(t, h)
+
+	third := gitCaller{remote: "192.0.2.3:5000"}
+	wantStatus(t, "third address", third.discover(h), http.StatusServiceUnavailable)
+	wantStatus(t, "signed-in user", gitCaller{user: "alice", remote: "192.0.2.3:5000"}.discover(h), http.StatusOK)
+
+	finish()
+	wantStatus(t, "after a slot was freed", third.discover(h), http.StatusOK)
+}
+
+// TestGitHTTPDisconnectedPushKeepsItsSlot is a hostile test: dropping the
+// connection does not free the slot of a push that is still running.
+func TestGitHTTPDisconnectedPushKeepsItsSlot(t *testing.T) {
+	srv, h, engine, backend := newLimitsTestServer(t, func(h *Handler) {
+		h.userCommands = limit.New(0, 1)
+	})
+	work := cloneDemo(t, srv.URL)
+	commitFile(t, work, "a.txt", "a\n", "push then disconnect")
+	_, _, commands, pack := buildPush(t, engine, work)
+	hook := newBlockingHook(t, "pre-receive", "")
+	setRepoPushRules(backend, blockRules, hook.dir)
+
+	body := append(commands, pack...)
+	p := startPush(t, h, fmt.Sprintf("Content-Length: %d\r\n", len(body)), body)
+	hook.waitBlocked(t)
+	p.disconnect(t)
+
+	alice := gitCaller{user: "alice", remote: "192.0.2.1:5000"}
+	wantStatus(t, "while the push runs", alice.discover(h), http.StatusTooManyRequests)
+	hook.unblock(t)
+	waitClosed(t, "the handler to return", p.done)
+	wantStatus(t, "after the push", alice.discover(h), http.StatusOK)
 }

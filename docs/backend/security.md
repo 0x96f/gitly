@@ -210,7 +210,20 @@ Password checks run Argon2id, so they are limited by failures. Each limiter take
 - A correct password for a user with two-factor on, or for an admin, still counts as a successful check, even though Git Smart HTTP then refuses it.
 - When the account limit refuses a Git HTTP attempt, the per-IP slot is given back, because no password was checked.
 
-SSH auth uses keys only and is not rate limited.
+SSH auth uses keys only and is not rate limited. Open SSH connections are capped (see below).
+
+### Concurrent Git work (`limit.Limiter`)
+
+These caps count what runs at the same time, not requests per window. They are constants, and like the rate limits they are per process and in memory. SSH and HTTP count separately.
+
+| What | Key | Cap | Over the cap |
+| --- | --- | --- | --- |
+| SSH connections, signed in or not | Peer address, and all together | 64 per address, 512 in total | Closed at once |
+| Git commands over SSH | User ID | 32 | Error message, exit status 1 |
+| Git processes over HTTP, signed in | User ID | 32 | 429 |
+| Git processes over HTTP, anonymous | Client IP, and all anonymous requests together | 32 per IP, 128 in total | 429 per IP, 503 for the total |
+
+IPv6 addresses in the same /64 share a key (`limit.IPKey`), because one client usually controls a whole /64. Many addresses together can still fill the total caps. Stopping that needs a firewall in front of Gitly. Details are in [git.md](git.md#smart-http-backendinternalgithttphandlergo).
 
 ## Sign-in timing
 

@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"gitly/internal/git"
+	"gitly/internal/limit"
 	"gitly/internal/protect"
 )
 
@@ -45,6 +46,27 @@ const (
 	// defaultMaxSessions caps the session channels open at once on one
 	// connection. Git uses one per command.
 	defaultMaxSessions = 10
+
+	// defaultMaxConns caps the open connections, counted from accept, so
+	// clients that never sign in count too.
+	defaultMaxConns = 512
+
+	// defaultMaxConnsPerIP caps the open connections of one client address
+	// (one /64 for IPv6). It leaves room for many users behind one address.
+	defaultMaxConnsPerIP = 64
+
+	// defaultMaxUserCommands caps the git commands one user may run at once,
+	// over all their connections.
+	defaultMaxUserCommands = 32
+
+	// refusedLogInterval is the shortest time between two log lines about
+	// refused connections, so a flood cannot fill the log.
+	refusedLogInterval = time.Minute
+
+	// minAcceptDelay and maxAcceptDelay bound the wait before accepting
+	// again after a temporary error. The wait doubles on each error in a row.
+	minAcceptDelay = 5 * time.Millisecond
+	maxAcceptDelay = time.Second
 
 	// defaultCommandTimeout stops a git command that runs longer than this,
 	// even one that keeps making progress.
@@ -115,6 +137,10 @@ type Server struct {
 	maxPushSize int64
 	// maxSessions caps the open session channels per connection.
 	maxSessions int
+	// connLimit caps the open connections, in total and per client address.
+	connLimit *limit.Limiter
+	// userCommands caps the git commands running at once per user ID.
+	userCommands *limit.Limiter
 	// idleTimeout closes a connection with no traffic, after the handshake.
 	idleTimeout time.Duration
 	// commandTimeout caps how long one git command may run. A push gets
@@ -237,6 +263,8 @@ func NewServer(addr, hostKeyPath string, engine *git.Engine, backend Backend, op
 
 		maxPushSize:    DefaultMaxPushSize,
 		maxSessions:    defaultMaxSessions,
+		connLimit:      limit.New(defaultMaxConns, defaultMaxConnsPerIP),
+		userCommands:   limit.New(0, defaultMaxUserCommands),
 		idleTimeout:    defaultIdleTimeout,
 		commandTimeout: defaultCommandTimeout,
 		pushGrace:      defaultPushGrace,
@@ -283,7 +311,8 @@ func (s *Server) Start() error {
 }
 
 // Serve accepts and serves SSH connections on ln until Shutdown or Close is
-// called or ln fails.
+// called or ln fails. Temporary accept errors, such as running out of file
+// descriptors, are retried, because returning would stop the whole process.
 func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	if s.closed {
@@ -294,6 +323,8 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.ln = ln
 	s.mu.Unlock()
 
+	var acceptDelay time.Duration
+	var lastRefusedLog time.Time
 	for {
 		rawConn, err := ln.Accept()
 		if err != nil {
@@ -301,16 +332,39 @@ func (s *Server) Serve(ln net.Listener) error {
 				return nil
 			}
 			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				continue
+			// Temporary is deprecated, but net/http uses it here too, and
+			// nothing else reports "too many open files" on every platform.
+			if errors.As(err, &ne) && ne.Temporary() {
+				acceptDelay = min(max(acceptDelay*2, minAcceptDelay), maxAcceptDelay)
+				log.Printf("git ssh: accept: %v; retrying in %v", err, acceptDelay)
+				select {
+				case <-time.After(acceptDelay):
+					continue
+				case <-s.ctx.Done():
+					return nil
+				}
 			}
 			return err
+		}
+		acceptDelay = 0
+
+		release, err := s.connLimit.Acquire(limit.IPKey(rawConn.RemoteAddr().String()))
+		if err != nil {
+			// Close without a message, so a slow client cannot block this
+			// loop.
+			_ = rawConn.Close()
+			if now := time.Now(); now.Sub(lastRefusedLog) >= refusedLogInterval {
+				lastRefusedLog = now
+				log.Printf("git ssh: refused connection from %s: %v (logged at most once per %v)", rawConn.RemoteAddr(), err, refusedLogInterval)
+			}
+			continue
 		}
 
 		s.trackConn(rawConn, true)
 		s.wg.Add(1)
 		go func(c net.Conn) {
 			defer s.wg.Done()
+			defer release()
 			defer s.trackConn(c, false)
 			s.handleConn(c)
 		}(rawConn)
@@ -563,6 +617,15 @@ func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd stri
 		_, _ = io.WriteString(ch.Stderr(), "ERROR: invalid git command\n")
 		return 1
 	}
+
+	// The slot is held until git and OnPush are done, so a push that
+	// outlives its connection still counts.
+	releaseSlot, err := s.userCommands.Acquire(strconv.FormatInt(userID, 10))
+	if err != nil {
+		_, _ = io.WriteString(ch.Stderr(), "ERROR: too many git commands running for your account, try again later\n")
+		return 1
+	}
+	defer releaseSlot()
 
 	ctx, cancel := context.WithTimeout(connCtx, s.commandTimeout)
 	defer cancel()

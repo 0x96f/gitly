@@ -12,12 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"gitly/internal/auth"
 	"gitly/internal/git"
+	"gitly/internal/limit"
 	"gitly/internal/protect"
 )
 
@@ -97,6 +99,15 @@ type Handler struct {
 	// BeginShutdown was called.
 	shutdownGrace time.Duration
 
+	// userCommands caps the git processes running at once per signed-in
+	// user.
+	userCommands *limit.Limiter
+	// anonCommands caps the git processes running at once for anonymous
+	// requests, per client address and in total. It is separate from
+	// userCommands, so anonymous traffic cannot use up the slots of
+	// signed-in users.
+	anonCommands *limit.Limiter
+
 	// shutdownCtx is canceled by BeginShutdown.
 	shutdownCtx context.Context
 	shutdown    context.CancelFunc
@@ -136,6 +147,18 @@ const (
 	// down. Git then gets up to 5 more seconds to clean up, so a push ends
 	// within the time the server waits for its requests.
 	defaultShutdownGrace = 5 * time.Second
+
+	// defaultMaxCallerCommands caps the git processes one caller may run at
+	// once. A caller is a signed-in user, or a client address (one /64 for
+	// IPv6) for anonymous requests.
+	defaultMaxCallerCommands = 32
+
+	// defaultMaxAnonCommands caps the git processes running at once for all
+	// anonymous requests together.
+	defaultMaxAnonCommands = 128
+
+	// retryAfterSeconds is the Retry-After value sent when a cap is reached.
+	retryAfterSeconds = 10
 
 	// onPushTimeout bounds the post-push work. It does not depend on the
 	// request, so a client that hangs up cannot cut it short.
@@ -205,6 +228,8 @@ func NewHandler(engine *git.Engine, backend Backend, opts ...Option) *Handler {
 		maxDuration:     defaultMaxDuration,
 		pushGrace:       defaultPushGrace,
 		shutdownGrace:   defaultShutdownGrace,
+		userCommands:    limit.New(0, defaultMaxCallerCommands),
+		anonCommands:    limit.New(defaultMaxAnonCommands, defaultMaxCallerCommands),
 		shutdownCtx:     shutdownCtx,
 		shutdown:        shutdown,
 	}
@@ -293,6 +318,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Held until the handler returns, so git and OnPush are both covered.
+	release, ok := h.acquireSlot(w, r, user)
+	if !ok {
+		return
+	}
+	defer release()
+
 	switch action {
 	case "info/refs":
 		h.serveInfoRefs(w, r, service, repoPath)
@@ -379,6 +411,28 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (*AuthUse
 		return nil, false
 	}
 	return user, true
+}
+
+// acquireSlot takes a git process slot for the caller. When a cap is reached
+// it writes the error response and returns false. The response has no
+// WWW-Authenticate header, so git does not treat the credentials as wrong.
+func (h *Handler) acquireSlot(w http.ResponseWriter, r *http.Request, user *AuthUser) (release func(), ok bool) {
+	var err error
+	if user != nil {
+		release, err = h.userCommands.Acquire("user:" + strconv.FormatInt(user.UserID, 10))
+	} else {
+		release, err = h.anonCommands.Acquire("ip:" + limit.IPKey(auth.ClientIP(r, h.trusted)))
+	}
+	if err == nil {
+		return release, true
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+	if errors.Is(err, limit.ErrTotal) {
+		http.Error(w, "the server is busy, try again later", http.StatusServiceUnavailable)
+	} else {
+		http.Error(w, "too many git requests running, try again later", http.StatusTooManyRequests)
+	}
+	return nil, false
 }
 
 func authorize(w http.ResponseWriter, service string, user *AuthUser, access *RepoAccess) bool {
