@@ -632,9 +632,9 @@ func (s *Server) populateReposCloneURLs(repos []store.Repo) {
 	}
 }
 
-// brand is the instance name and tagline used in emails.
+// brand is the instance name used in emails.
 func (s *Server) brand() mail.Brand {
-	return mail.Brand{Name: s.cfg.InstanceName, Description: s.cfg.InstanceDescription}
+	return mail.Brand{Name: s.cfg.InstanceName}
 }
 
 // userDisplayOrUsername names u, or the instance when u is nil.

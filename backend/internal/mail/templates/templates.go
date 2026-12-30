@@ -15,10 +15,9 @@ import (
 
 // Common holds the fields every email shares.
 type Common struct {
-	// BrandName and BrandDescription are the instance name and tagline.
-	// They appear in the header, body text, and footer.
-	BrandName        string
-	BrandDescription string
+	// BrandName is the instance name. It appears in the header, body text,
+	// and footer.
+	BrandName string
 	// Quote is copied user text shown under the main line. It may be empty.
 	Quote string
 	// ButtonURL is the link behind the button. Empty means no button.

@@ -13,26 +13,23 @@ import (
 // maxQuoteRunes caps how much of an issue body or comment is copied into an email.
 const maxQuoteRunes = 4000
 
-// Brand is the instance name and tagline that every email shows. Its
-// methods build the emails.
+// Brand is the instance name that every email shows. Its methods build the
+// emails.
 type Brand struct {
-	Name        string
-	Description string
+	Name string
 }
 
 // DefaultBrand is the brand used when the operator sets none.
 var DefaultBrand = Brand{
-	Name:        "Gitly",
-	Description: "Self-hosted git server and code collaboration",
+	Name: "Gitly",
 }
 
 // common returns the template fields every email shares.
 func (b Brand) common(buttonURL, quote string) templates.Common {
 	return templates.Common{
-		BrandName:        b.Name,
-		BrandDescription: b.Description,
-		ButtonURL:        buttonURL,
-		Quote:            quote,
+		BrandName: b.Name,
+		ButtonURL: buttonURL,
+		Quote:     quote,
 	}
 }
 

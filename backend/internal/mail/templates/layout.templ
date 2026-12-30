@@ -47,14 +47,6 @@ templ logo(name string) {
 	</table>
 }
 
-// footerTagline is the description after the name in the footer, or nothing.
-func footerTagline(c Common) string {
-	if c.BrandDescription == "" {
-		return ""
-	}
-	return " · " + c.BrandDescription
-}
-
 // layout wraps every HTML email in the shared page frame.
 templ layout(c Common) {
 	<!DOCTYPE html>
@@ -88,7 +80,7 @@ templ layout(c Common) {
 								</td>
 							</tr>
 							<tr>
-								<td align="center" style="padding:20px 4px 0;font-size:12px;color:#7a777b;text-align:center;">Sent by { c.BrandName }{ footerTagline(c) }</td>
+								<td align="center" style="padding:20px 4px 0;font-size:12px;color:#7a777b;text-align:center;">Sent by { c.BrandName }</td>
 							</tr>
 						</table>
 					</td>

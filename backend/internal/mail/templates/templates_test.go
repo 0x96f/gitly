@@ -11,7 +11,7 @@ import (
 func TestHTMLBrandAndNoRemoteResources(t *testing.T) {
 	const btn = "https://gitly.test/btn"
 	const forgot = "https://gitly.test/forgot"
-	common := Common{BrandName: "Gitly", BrandDescription: "Tagline", ButtonURL: btn, Quote: "hello"}
+	common := Common{BrandName: "Gitly", ButtonURL: btn, Quote: "hello"}
 	pages := map[string]string{}
 	pages["invite"], _ = Invite(InviteData{Common: common, Username: "u", ForgotURL: forgot, ValidFor: "7 days"})
 	pages["reset"], _ = Reset(ResetData{Common: common, Username: "u", ValidFor: "1 hour"})
@@ -25,6 +25,9 @@ func TestHTMLBrandAndNoRemoteResources(t *testing.T) {
 	for name, html := range pages {
 		if !strings.Contains(html, `aria-label="Gitly logo"`) {
 			t.Errorf("%s: missing logo", name)
+		}
+		if !strings.Contains(html, `>Sent by Gitly</td>`) {
+			t.Errorf("%s: unexpected footer", name)
 		}
 		for _, c := range []string{"#ff7272", "#ffca58", "#bcdf59", "#49cae4"} {
 			if !strings.Contains(html, c) {
@@ -48,17 +51,18 @@ func TestHTMLBrandAndNoRemoteResources(t *testing.T) {
 // TestBrandNameIsEscapedInHTML checks that a hostile instance name cannot
 // inject markup into the HTML part.
 func TestBrandNameIsEscapedInHTML(t *testing.T) {
-	c := Common{BrandName: `<script>alert(1)</script>`, BrandDescription: `<b>x</b>`}
+	c := Common{BrandName: `<script>alert(1)</script>`}
 	html, text := Invite(InviteData{Common: c, Username: "u", ValidFor: "1 day"})
-	for _, bad := range []string{"<script>", "<b>x</b>"} {
-		if strings.Contains(html, bad) {
-			t.Errorf("HTML contains unescaped %q", bad)
-		}
+	if strings.Contains(html, "<script>") {
+		t.Error("HTML contains unescaped <script>")
 	}
-	if !strings.Contains(html, "&lt;script&gt;") {
-		t.Error("brand name not escaped in HTML")
+	if !strings.Contains(html, ">Sent by &lt;script&gt;alert(1)&lt;/script&gt;</td>") {
+		t.Errorf("HTML footer does not contain escaped brand name:\n%s", html)
 	}
 	if !strings.Contains(text, "Welcome to <script>alert(1)</script>") {
 		t.Errorf("text should keep the name literal:\n%s", text)
+	}
+	if !strings.HasSuffix(text, "\nSent by <script>alert(1)</script>\n") {
+		t.Errorf("text footer unexpected:\n%s", text)
 	}
 }

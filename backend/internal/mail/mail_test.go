@@ -789,10 +789,10 @@ func TestAssignedAndCollaboratorEscapeHTML(t *testing.T) {
 	}
 }
 
-// TestCustomBrandReplacesGitly checks that the instance name and tagline
-// reach every part of every email, and that "Gitly" appears nowhere.
+// TestCustomBrandReplacesGitly checks that the instance name reaches every
+// part of every email, and that "Gitly" appears nowhere.
 func TestCustomBrandReplacesGitly(t *testing.T) {
-	b := Brand{Name: "The Forge", Description: "Our team code"}
+	b := Brand{Name: "The Forge"}
 	to := Recipient{Email: "a@example.com"}
 	ev := ThreadEvent{Kind: IssueOpened, BaseURL: "https://x.test", RepoOwner: "o", RepoName: "r", Number: 1, Title: "T", Actor: "bob"}
 	cases := map[string]struct {
@@ -815,10 +815,11 @@ func TestCustomBrandReplacesGitly(t *testing.T) {
 				t.Errorf("%s %s mentions Gitly:\n%s", name, part, s)
 			}
 		}
-		for part, s := range map[string]string{"html": c.msg.HTML, "text": c.msg.Text} {
-			if !strings.Contains(s, "Sent by The Forge · Our team code") {
-				t.Errorf("%s %s lacks footer brand", name, part)
-			}
+		if !strings.Contains(c.msg.HTML, ">Sent by The Forge</td>") {
+			t.Errorf("%s html lacks footer brand", name)
+		}
+		if !strings.HasSuffix(c.msg.Text, "\nSent by The Forge\n") {
+			t.Errorf("%s text lacks footer brand:\n%s", name, c.msg.Text)
 		}
 		if !strings.Contains(c.msg.HTML, `aria-label="The Forge logo"`) {
 			t.Errorf("%s: logo label not branded", name)
