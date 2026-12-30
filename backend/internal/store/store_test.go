@@ -710,16 +710,24 @@ func TestPullRequestsReviewsInlineCommentsAndMerge(t *testing.T) {
 	assertNoEmailInJSON(t, prInlines)
 
 	// Merge PR
-	merged, err := st.MarkPullRequestMerged(ctx, pr.ID, alice.ID, "9999999", "squash", nil)
-	if err != nil || merged.State != "merged" || merged.MergedBy == nil || merged.MergedBy.ID != alice.ID || merged.MergeCommitSHA == nil || *merged.MergeCommitSHA != "9999999" {
-		t.Fatalf("unexpected merged PR: %+v, %v", merged, err)
+	merged, bypassReason, err := st.MarkPullRequestMerged(ctx, pr.ID, alice.ID, store.PRMergeInput{
+		HeadSHA:  "3333333",
+		MergeSHA: "9999999",
+		Strategy: "squash",
+	})
+	if err != nil || bypassReason != "" || merged.State != "merged" || merged.MergedBy == nil || merged.MergedBy.ID != alice.ID || merged.MergeCommitSHA == nil || *merged.MergeCommitSHA != "9999999" {
+		t.Fatalf("unexpected merged PR: %+v, bypass=%q, %v", merged, bypassReason, err)
 	}
 
 	// Cannot re-open or re-merge a merged PR
 	if _, err := st.UpdatePullRequest(ctx, upstream.ID, pr.Number, nil, nil, strPtr("open")); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("expected ErrConflict reopening merged PR, got %v", err)
 	}
-	if _, err := st.MarkPullRequestMerged(ctx, pr.ID, alice.ID, "8888888", "merge", nil); !errors.Is(err, store.ErrConflict) {
+	if _, _, err := st.MarkPullRequestMerged(ctx, pr.ID, alice.ID, store.PRMergeInput{
+		HeadSHA:  "3333333",
+		MergeSHA: "8888888",
+		Strategy: "merge",
+	}); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("expected ErrConflict double-merging PR, got %v", err)
 	}
 
@@ -970,12 +978,34 @@ func TestPRReviewersAndApprovals(t *testing.T) {
 		t.Fatalf("after downgrade: %+v %v", status, err)
 	}
 
-	// Merge records bypass.
-	merged, err := st.MarkPullRequestMerged(ctx, pr.ID, owner.ID, "9999999", "merge", &owner.ID)
-	if err != nil || merged.ApprovalsBypassedBy == nil || merged.ApprovalsBypassedBy.ID != owner.ID {
-		t.Fatalf("bypass not stored: %+v %v", merged, err)
+	// Satisfied PR merges without bypass.
+	merged, bypassReason, err := st.MarkPullRequestMerged(ctx, pr.ID, owner.ID, store.PRMergeInput{
+		HeadSHA:  "2222222",
+		MergeSHA: "9999999",
+		Strategy: "merge",
+	})
+	if err != nil || bypassReason != "" || merged.ApprovalsBypassedBy != nil {
+		t.Fatalf("satisfied merge: %+v, bypass=%q, %v", merged, bypassReason, err)
 	}
-	assertNoEmailInJSON(t, merged.ApprovalsBypassedBy)
+
+	// Owner bypass on an unmet PR records ApprovalsBypassedBy when enabled.
+	if _, err := st.UpdateRepo(ctx, repo.ID, nil, nil, nil, nil, nil, store.ApprovalSettingsUpdate{RecordApprovalBypass: boolPtr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	unmetPR, err := st.CreatePullRequest(ctx, repo.ID, author.ID, "Unmet", "", "main", repo.ID, "feat-2", "1111111", "3333333", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bypassed, bypassReason, err := st.MarkPullRequestMerged(ctx, unmetPR.ID, owner.ID, store.PRMergeInput{
+		HeadSHA:         "3333333",
+		MergeSHA:        "aaaaaaa",
+		Strategy:        "merge",
+		BypassApprovals: true,
+	})
+	if err != nil || bypassReason != "no reviewers requested" || bypassed.ApprovalsBypassedBy == nil || bypassed.ApprovalsBypassedBy.ID != owner.ID {
+		t.Fatalf("bypass not stored: %+v, bypass=%q, %v", bypassed, bypassReason, err)
+	}
+	assertNoEmailInJSON(t, bypassed.ApprovalsBypassedBy)
 
 	// Closed PR is a conflict.
 	if _, _, err := st.SetPRReviewers(ctx, repo.ID, pr.ID, []int64{owner.ID}, owner.ID); !errors.Is(err, store.ErrConflict) {

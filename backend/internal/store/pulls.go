@@ -848,46 +848,122 @@ func (s *Store) UpdatePullRequest(
 	return s.getPullRequestByID(ctx, prID)
 }
 
-// MarkPullRequestMerged transitions an open PR to 'merged' with merge metadata.
+// PRMergeInput holds the commit metadata and approval options for merging a
+// pull request.
+type PRMergeInput struct {
+	HeadSHA         string
+	MergeSHA        string
+	Strategy        string
+	BypassApprovals bool
+}
+
+// MarkPullRequestMerged transitions an open PR to 'merged' using the same
+// transactional approval gate as MarkPullRequestMergedThen, without an apply
+// hook. The returned string is the unmet approval reason when an owner
+// bypassed required approvals, or "" otherwise.
 func (s *Store) MarkPullRequestMerged(
 	ctx context.Context,
 	prID, mergedByID int64,
-	mergeSHA, strategy string,
-	bypassedByID *int64,
-) (*PullRequest, error) {
-	return s.MarkPullRequestMergedThen(ctx, prID, mergedByID, mergeSHA, strategy, bypassedByID, nil)
+	in PRMergeInput,
+) (*PullRequest, string, error) {
+	return s.MarkPullRequestMergedThen(ctx, prID, mergedByID, in, nil)
 }
 
-// MarkPullRequestMergedThen transitions an open PR to 'merged' like
-// MarkPullRequestMerged, and runs apply inside the same transaction right
-// before the commit. apply is where the caller moves the base branch in Git.
-// apply runs only after the update succeeded, so a missing PR (ErrNotFound) or
-// a PR that is not open (ErrConflict) never reaches Git. If apply fails, the
-// transaction rolls back and the returned error wraps apply's error. If the
-// commit fails after apply succeeded, the error wraps ErrCommitFailed and the
-// caller must undo what apply did. apply must not call the Store: the
-// transaction holds the only database connection.
+// MarkPullRequestMergedThen transitions an open PR to 'merged' and runs apply
+// inside the same transaction right before the commit. apply is where the
+// caller moves the base branch in Git.
+//
+// Inside the transaction, the store re-checks the repository's required
+// approvals against in.HeadSHA before updating the row or running apply.
+// Errors are checked in order:
+//   - Invalid MergeSHA or Strategy returns ErrInvalidInput.
+//   - A missing PR returns ErrNotFound.
+//   - A PR that is not open returns ErrConflict ("pull request is not open").
+//   - Unmet required approvals return ErrConflict with the approval status
+//     reason when BypassApprovals is false, or ErrForbidden when mergedByID
+//     is not the repository owner.
+//
+// When the repository owner merges with BypassApprovals set and required
+// approvals are unmet, the returned bypassReason holds the unmet approval
+// reason (and approvals_bypassed_by_id is recorded when record_approval_bypass
+// is enabled). Otherwise bypassReason is "".
+//
+// apply runs only after the update succeeds, so failed validation or approval
+// checks never reach Git. If apply fails, the transaction rolls back and the
+// returned error wraps apply's error. If the commit fails after apply
+// succeeded, the error wraps ErrCommitFailed and the caller must undo what
+// apply did. apply must not call the Store: the transaction holds the only
+// database connection.
 func (s *Store) MarkPullRequestMergedThen(
 	ctx context.Context,
 	prID, mergedByID int64,
-	mergeSHA, strategy string,
-	bypassedByID *int64,
+	in PRMergeInput,
 	apply func() error,
-) (*PullRequest, error) {
-	strategy = strings.TrimSpace(strings.ToLower(strategy))
-	mergeSHA = strings.TrimSpace(mergeSHA)
+) (*PullRequest, string, error) {
+	strategy := strings.TrimSpace(strings.ToLower(in.Strategy))
+	mergeSHA := strings.TrimSpace(in.MergeSHA)
 	if mergeSHA == "" {
-		return nil, fmt.Errorf("%w: merge commit sha is required", ErrInvalidInput)
+		return nil, "", fmt.Errorf("%w: merge commit sha is required", ErrInvalidInput)
 	}
 	if strategy != "merge" && strategy != "squash" && strategy != "rebase" {
-		return nil, fmt.Errorf("%w: merge strategy must be 'merge', 'squash', or 'rebase'", ErrInvalidInput)
+		return nil, "", fmt.Errorf("%w: merge strategy must be 'merge', 'squash', or 'rebase'", ErrInvalidInput)
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin mark pull request merged: %w", err)
+		return nil, "", fmt.Errorf("begin mark pull request merged: %w", err)
 	}
 	defer tx.Rollback()
+
+	var (
+		repoID, prAuthorID int64
+		state              string
+		cfg                repoApprovalConfig
+		req, allow, recBy  int
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT pr.repo_id, pr.author_id, pr.state,
+		       r.owner_id, r.require_approvals, r.required_approval_pct, r.allow_author_review, r.record_approval_bypass
+		FROM pull_requests pr
+		JOIN repositories r ON r.id = pr.repo_id
+		WHERE pr.id = ?`,
+		prID,
+	).Scan(&repoID, &prAuthorID, &state, &cfg.ownerID, &req, &cfg.pct, &allow, &recBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", ErrNotFound
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("load pr for merge: %w", err)
+	}
+	if state != "open" {
+		return nil, "", fmt.Errorf("%w: pull request is not open", ErrConflict)
+	}
+	cfg.required = intToBool(req)
+	cfg.allowAuthor = intToBool(allow)
+	cfg.recordBypass = intToBool(recBy)
+
+	var (
+		bypassReason string
+		bypassedByID *int64
+	)
+	if cfg.required {
+		status, err := computePRApprovalStatus(ctx, tx, repoID, prID, prAuthorID, in.HeadSHA, cfg)
+		if err != nil {
+			return nil, "", err
+		}
+		if !status.Satisfied {
+			if !in.BypassApprovals {
+				return nil, "", fmt.Errorf("%w: %s", ErrConflict, status.Reason)
+			}
+			if mergedByID != cfg.ownerID {
+				return nil, "", fmt.Errorf("%w: only the repository owner can bypass required approvals", ErrForbidden)
+			}
+			bypassReason = status.Reason
+			if cfg.recordBypass {
+				bypassedByID = &mergedByID
+			}
+		}
+	}
 
 	now := nowUTC()
 	res, err := tx.ExecContext(ctx, `
@@ -904,29 +980,26 @@ func (s *Store) MarkPullRequestMergedThen(
 	)
 	if err != nil {
 		if isForeignKeyErr(err) {
-			return nil, fmt.Errorf("%w: invalid merged_by user id", ErrInvalidInput)
+			return nil, "", fmt.Errorf("%w: invalid merged_by user id", ErrInvalidInput)
 		}
-		return nil, fmt.Errorf("mark pull request merged: %w", err)
+		return nil, "", fmt.Errorf("mark pull request merged: %w", err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return nil, fmt.Errorf("mark pull request merged rows: %w", err)
+		return nil, "", fmt.Errorf("mark pull request merged rows: %w", err)
 	}
 	if affected == 0 {
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pull_requests WHERE id = ?)`, prID).Scan(&exists); err != nil {
-			return nil, fmt.Errorf("check pr exists: %w", err)
-		}
-		if exists == 0 {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("%w: pull request is not open", ErrConflict)
+		return nil, "", fmt.Errorf("%w: pull request is not open", ErrConflict)
 	}
 
 	if err := commitAfterApply(tx, apply); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return s.getPullRequestByID(ctx, prID)
+	pr, err := s.getPullRequestByID(ctx, prID)
+	if err != nil {
+		return nil, "", err
+	}
+	return pr, bypassReason, nil
 }
 
 // ErrCommitFailed means a transaction's commit failed after its apply hook
@@ -1725,6 +1798,24 @@ type queryRower interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// querier is satisfied by *sql.DB and *sql.Tx.
+type querier interface {
+	queryRower
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+type repoApprovalConfig struct {
+	ownerID      int64
+	required     bool
+	pct          int
+	allowAuthor  bool
+	recordBypass bool
+}
+
+func reviewerEligible(userID, ownerID, prAuthorID int64, isWriter, allowAuthor bool) bool {
+	return (userID == ownerID || isWriter) && (userID != prAuthorID || allowAuthor)
+}
+
 // eligibleReviewer reports whether userID may review a PR by prAuthorID in
 // repoID: the owner or a write collaborator, and the PR author only when the
 // repo allows author review.
@@ -1782,6 +1873,137 @@ func (s *Store) IsEligibleReviewer(ctx context.Context, repoID, prAuthorID, user
 	return eligibleReviewer(ctx, s.db, repoID, prAuthorID, userID)
 }
 
+// latestPRReviewVerdicts returns each reviewer's current verdict on prID
+// against headSHA. Reviewers with no active verdict are omitted.
+func latestPRReviewVerdicts(ctx context.Context, q querier, prID int64, headSHA string) (map[int64]string, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT author_id, state, COALESCE(commit_sha, '')
+		FROM pr_reviews
+		WHERE pr_id = ? AND state IN ('approved', 'changes_requested')
+		ORDER BY created_at ASC, id ASC`,
+		prID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load pr review verdicts: %w", err)
+	}
+	defer rows.Close()
+
+	type review struct{ state, commitSHA string }
+	latest := make(map[int64]review)
+	for rows.Next() {
+		var (
+			authorID int64
+			rv       review
+		)
+		if err := rows.Scan(&authorID, &rv.state, &rv.commitSHA); err != nil {
+			return nil, fmt.Errorf("scan pr review verdict: %w", err)
+		}
+		latest[authorID] = rv
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load pr review verdicts rows: %w", err)
+	}
+
+	verdicts := make(map[int64]string, len(latest))
+	for authorID, rv := range latest {
+		if v := currentVerdict(rv.state, rv.commitSHA, headSHA); v != "" {
+			verdicts[authorID] = v
+		}
+	}
+	return verdicts, nil
+}
+
+// repoWriteCollaborators returns the set of user IDs with write permission on repoID.
+func repoWriteCollaborators(ctx context.Context, q querier, repoID int64) (map[int64]bool, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT user_id FROM repo_collaborators
+		WHERE repo_id = ? AND permission = 'write'`,
+		repoID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load repo write collaborators: %w", err)
+	}
+	defer rows.Close()
+
+	writers := make(map[int64]bool)
+	for rows.Next() {
+		var userID int64
+		if err := rows.Scan(&userID); err != nil {
+			return nil, fmt.Errorf("scan repo write collaborator: %w", err)
+		}
+		writers[userID] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load repo write collaborators rows: %w", err)
+	}
+	return writers, nil
+}
+
+// prReviewerUserIDs returns the user IDs currently listed as reviewers on prID.
+func prReviewerUserIDs(ctx context.Context, q querier, prID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT pv.user_id
+		FROM pr_reviewers pv
+		JOIN users u ON u.id = pv.user_id
+		WHERE pv.pr_id = ?
+		ORDER BY pv.user_id ASC`,
+		prID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load pr reviewer ids: %w", err)
+	}
+	defer rows.Close()
+
+	var userIDs []int64
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("scan pr reviewer id: %w", err)
+		}
+		userIDs = append(userIDs, uid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load pr reviewer ids rows: %w", err)
+	}
+	return userIDs, nil
+}
+
+// computePRApprovalStatus evaluates a PR's approval status on q using sequential
+// queries so it can run safely inside a single-connection SQLite transaction.
+func computePRApprovalStatus(
+	ctx context.Context,
+	q querier,
+	repoID, prID, prAuthorID int64,
+	headSHA string,
+	cfg repoApprovalConfig,
+) (ApprovalStatus, error) {
+	verdicts, err := latestPRReviewVerdicts(ctx, q, prID, headSHA)
+	if err != nil {
+		return ApprovalStatus{}, err
+	}
+	writers, err := repoWriteCollaborators(ctx, q, repoID)
+	if err != nil {
+		return ApprovalStatus{}, err
+	}
+	reviewerIDs, err := prReviewerUserIDs(ctx, q, prID)
+	if err != nil {
+		return ApprovalStatus{}, err
+	}
+
+	reviewers := make([]PRReviewer, 0, len(reviewerIDs))
+	for _, uid := range reviewerIDs {
+		state := verdicts[uid]
+		if state == "" {
+			state = "pending"
+		}
+		reviewers = append(reviewers, PRReviewer{
+			State:    state,
+			Eligible: reviewerEligible(uid, cfg.ownerID, prAuthorID, writers[uid], cfg.allowAuthor),
+		})
+	}
+	return ComputeApprovalStatus(cfg.required, cfg.pct, reviewers), nil
+}
+
 // hydratePRApprovals fills Reviewers and ApprovalStatus for pulls. Eligibility
 // is evaluated now, from current ownership and collaborator permissions.
 func (s *Store) hydratePRApprovals(ctx context.Context, pulls []PullRequest, ids []any, ph string, verdicts map[int64]map[int64]string) error {
@@ -1797,13 +2019,7 @@ func (s *Store) hydratePRApprovals(ctx context.Context, pulls []PullRequest, ids
 	}
 	rph := sqlPlaceholders(len(repoIDs))
 
-	type repoCfg struct {
-		ownerID     int64
-		required    bool
-		pct         int
-		allowAuthor bool
-	}
-	cfgs := map[int64]repoCfg{}
+	cfgs := map[int64]repoApprovalConfig{}
 	cRows, err := s.db.QueryContext(ctx, `
 		SELECT id, owner_id, require_approvals, required_approval_pct, allow_author_review
 		FROM repositories WHERE id IN (`+rph+`)`, repoIDs...)
@@ -1814,7 +2030,7 @@ func (s *Store) hydratePRApprovals(ctx context.Context, pulls []PullRequest, ids
 	for cRows.Next() {
 		var (
 			id, req, allow int
-			c              repoCfg
+			c              repoApprovalConfig
 		)
 		if err := cRows.Scan(&id, &c.ownerID, &req, &c.pct, &allow); err != nil {
 			return fmt.Errorf("scan pr approval settings: %w", err)
@@ -1878,7 +2094,7 @@ func (s *Store) hydratePRApprovals(ctx context.Context, pulls []PullRequest, ids
 		if state == "" {
 			state = "pending"
 		}
-		eligible := (u.ID == c.ownerID || writers[pr.RepoID][u.ID]) && (u.ID != pr.AuthorID || c.allowAuthor)
+		eligible := reviewerEligible(u.ID, c.ownerID, pr.AuthorID, writers[pr.RepoID][u.ID], c.allowAuthor)
 		pr.Reviewers = append(pr.Reviewers, PRReviewer{User: u, State: state, AutoAdded: intToBool(auto), Eligible: eligible})
 	}
 	if err := rRows.Err(); err != nil {
@@ -1896,14 +2112,34 @@ func (s *Store) hydratePRApprovals(ctx context.Context, pulls []PullRequest, ids
 // PRApprovalStatus returns a fresh approval status for prID, measured
 // against its stored head_sha.
 func (s *Store) PRApprovalStatus(ctx context.Context, repoID, prID int64) (*ApprovalStatus, error) {
-	pr, err := s.getPullRequestByID(ctx, prID)
+	var (
+		prAuthorID int64
+		headSHA    string
+		cfg        repoApprovalConfig
+		req, allow int
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT pr.author_id, pr.head_sha,
+		       r.owner_id, r.require_approvals, r.required_approval_pct, r.allow_author_review
+		FROM pull_requests pr
+		JOIN repositories r ON r.id = pr.repo_id
+		WHERE pr.id = ? AND pr.repo_id = ?`,
+		prID, repoID,
+	).Scan(&prAuthorID, &headSHA, &cfg.ownerID, &req, &cfg.pct, &allow)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load pr approval status: %w", err)
+	}
+	cfg.required = intToBool(req)
+	cfg.allowAuthor = intToBool(allow)
+
+	st, err := computePRApprovalStatus(ctx, s.db, repoID, prID, prAuthorID, headSHA, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if pr.RepoID != repoID {
-		return nil, ErrNotFound
-	}
-	return pr.ApprovalStatus, nil
+	return &st, nil
 }
 
 // PRApprovalStatusAt returns the approval status of prID as if its head
@@ -1911,19 +2147,33 @@ func (s *Store) PRApprovalStatus(ctx context.Context, repoID, prID int64) (*Appr
 // merge, so only approvals of that commit count, even if the stored head_sha
 // moves while the merge runs.
 func (s *Store) PRApprovalStatusAt(ctx context.Context, repoID, prID int64, headSHA string) (*ApprovalStatus, error) {
-	pr, err := s.scanPullRequestByID(ctx, prID)
+	var (
+		prAuthorID int64
+		cfg        repoApprovalConfig
+		req, allow int
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT pr.author_id,
+		       r.owner_id, r.require_approvals, r.required_approval_pct, r.allow_author_review
+		FROM pull_requests pr
+		JOIN repositories r ON r.id = pr.repo_id
+		WHERE pr.id = ? AND pr.repo_id = ?`,
+		prID, repoID,
+	).Scan(&prAuthorID, &cfg.ownerID, &req, &cfg.pct, &allow)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load pr approval status: %w", err)
+	}
+	cfg.required = intToBool(req)
+	cfg.allowAuthor = intToBool(allow)
+
+	st, err := computePRApprovalStatus(ctx, s.db, repoID, prID, prAuthorID, headSHA, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if pr.RepoID != repoID {
-		return nil, ErrNotFound
-	}
-	pr.HeadSHA = headSHA
-	slice := []PullRequest{*pr}
-	if err := s.hydratePullRequests(ctx, slice); err != nil {
-		return nil, err
-	}
-	return slice[0].ApprovalStatus, nil
+	return &st, nil
 }
 
 // SetPRReviewers replaces the requested reviewers on an open PR. Every newly

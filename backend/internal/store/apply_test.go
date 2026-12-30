@@ -23,7 +23,11 @@ func TestMarkPullRequestMergedThenRunsApplyInsideTransaction(t *testing.T) {
 
 	// apply fails: the PR stays open and the apply error is returned.
 	gitErr := errors.New("update-ref failed")
-	_, err = st.MarkPullRequestMergedThen(ctx, pr.ID, alice.ID, "3333333", "merge", nil, func() error { return gitErr })
+	_, _, err = st.MarkPullRequestMergedThen(ctx, pr.ID, alice.ID, store.PRMergeInput{
+		HeadSHA:  "2222222",
+		MergeSHA: "3333333",
+		Strategy: "merge",
+	}, func() error { return gitErr })
 	if !errors.Is(err, gitErr) {
 		t.Fatalf("MarkPullRequestMergedThen apply error = %v, want wrapping %v", err, gitErr)
 	}
@@ -37,16 +41,24 @@ func TestMarkPullRequestMergedThenRunsApplyInsideTransaction(t *testing.T) {
 
 	// apply succeeds: the PR is merged.
 	calls := 0
-	merged, err := st.MarkPullRequestMergedThen(ctx, pr.ID, alice.ID, "3333333", "merge", nil, func() error {
+	merged, bypassReason, err := st.MarkPullRequestMergedThen(ctx, pr.ID, alice.ID, store.PRMergeInput{
+		HeadSHA:  "2222222",
+		MergeSHA: "3333333",
+		Strategy: "merge",
+	}, func() error {
 		calls++
 		return nil
 	})
-	if err != nil || calls != 1 || merged.State != "merged" {
-		t.Fatalf("MarkPullRequestMergedThen = %+v, %v (apply calls %d)", merged, err, calls)
+	if err != nil || bypassReason != "" || calls != 1 || merged.State != "merged" {
+		t.Fatalf("MarkPullRequestMergedThen = %+v, bypass=%q, %v (apply calls %d)", merged, bypassReason, err, calls)
 	}
 
 	// PR not open: apply never runs.
-	_, err = st.MarkPullRequestMergedThen(ctx, pr.ID, alice.ID, "4444444", "merge", nil, func() error {
+	_, _, err = st.MarkPullRequestMergedThen(ctx, pr.ID, alice.ID, store.PRMergeInput{
+		HeadSHA:  "2222222",
+		MergeSHA: "4444444",
+		Strategy: "merge",
+	}, func() error {
 		t.Fatalf("apply called for a PR that is not open")
 		return nil
 	})
@@ -55,7 +67,11 @@ func TestMarkPullRequestMergedThenRunsApplyInsideTransaction(t *testing.T) {
 	}
 
 	// Missing PR: apply never runs.
-	_, err = st.MarkPullRequestMergedThen(ctx, pr.ID+1000, alice.ID, "4444444", "merge", nil, func() error {
+	_, _, err = st.MarkPullRequestMergedThen(ctx, pr.ID+1000, alice.ID, store.PRMergeInput{
+		HeadSHA:  "2222222",
+		MergeSHA: "4444444",
+		Strategy: "merge",
+	}, func() error {
 		t.Fatalf("apply called for a missing PR")
 		return nil
 	})
@@ -64,7 +80,11 @@ func TestMarkPullRequestMergedThenRunsApplyInsideTransaction(t *testing.T) {
 	}
 
 	// Invalid input: apply never runs.
-	_, err = st.MarkPullRequestMergedThen(ctx, pr.ID, alice.ID, "4444444", "octopus", nil, func() error {
+	_, _, err = st.MarkPullRequestMergedThen(ctx, pr.ID, alice.ID, store.PRMergeInput{
+		HeadSHA:  "2222222",
+		MergeSHA: "4444444",
+		Strategy: "octopus",
+	}, func() error {
 		t.Fatalf("apply called for an invalid strategy")
 		return nil
 	})

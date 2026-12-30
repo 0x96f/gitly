@@ -96,6 +96,10 @@ type Server struct {
 	// bgHook, when set, runs at the start of every background job. Tests
 	// set it to hold jobs back.
 	bgHook func()
+	// mergeHook, when set, runs in handleMergePull after PrepareMerge and before
+	// MarkPullRequestMergedThen. Tests set it to land concurrent reviews or
+	// settings changes during the merge window.
+	mergeHook func()
 }
 
 // Option configures optional Server dependencies.
@@ -557,7 +561,7 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, cleanStoreErrMsg(err, "invalid input"))
 	case errors.Is(err, store.ErrForbidden):
-		writeError(w, http.StatusForbidden, "forbidden")
+		writeError(w, http.StatusForbidden, cleanStoreErrMsg(err, "forbidden"))
 	default:
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}

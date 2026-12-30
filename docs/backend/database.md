@@ -18,7 +18,7 @@
 
 Some writes must match a Git change made in the same step. A PR merge moves the base branch, and a repo update points `HEAD` at a new default branch. `Store.UpdateRepoThen` and `Store.MarkPullRequestMergedThen` take an `apply func() error`. The store runs it inside the transaction, right before `Commit`. The plain methods (`UpdateRepo`, `MarkPullRequestMerged`) call the `...Then` version with a nil `apply`.
 
-- `apply` runs only after the database write succeeds. A missing row, a name conflict, or a PR that is not open never reaches Git.
+- `apply` runs only after the database write succeeds. A missing row, a name conflict, a PR that is not open, or an unmet approval gate or refused bypass in `MarkPullRequestMergedThen` never reaches Git.
 - If `apply` returns an error, the transaction rolls back and the error wraps `apply`'s error. The caller must make sure a failed `apply` leaves Git unchanged.
 - If the commit fails after `apply` succeeded, the error wraps `ErrCommitFailed`. The caller must undo what `apply` did. The API does this: it moves the branch or `HEAD` back, and logs it if that fails (`api/pulls.go`, `api/repos.go`).
 - `apply` must not call the store. The transaction holds the only connection ([single-connection rule](#opening-the-database-dbdbgo)), so the call would wait forever.
@@ -29,7 +29,7 @@ Callers handle the errors like this:
 | --- | --- | --- |
 | `apply` error, from Git | Transaction rolled back, DB unchanged | Merge: the Git error (for example 409). Repo update: 500 `failed to update git HEAD` |
 | `ErrCommitFailed` | Git changed, DB did not. The caller then undoes the Git change | Store error (500). The undo is attempted first, and a failed undo is logged |
-| Store error | Transaction rolled back, Git was not called | Store error (404, 409, and so on) |
+| Store error | Transaction rolled back, Git was not called | Store error (403, 404, 409, and so on) |
 
 ## Cleanup
 
@@ -115,7 +115,7 @@ Delete behavior to remember:
 | `ErrNotFound` | 404 | `not found` |
 | `ErrConflict` | 409 | text after the first `": "` of the error (via `cleanStoreErrMsg`), else `conflict` |
 | `ErrInvalidInput` | 400 | same rule, else `invalid input` |
-| `ErrForbidden` | 403 | `forbidden` (no store method returns this today) |
+| `ErrForbidden` | 403 | text after the first `": "` of the error (via `cleanStoreErrMsg`), else `forbidden` |
 | anything else | 500 | `internal server error` |
 
 So the text after `"%w: "` is shown to API clients. Keep it safe and readable, and do not put internal details there.

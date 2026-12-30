@@ -871,16 +871,16 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		headSHA = pr.HeadSHA
 	}
 
-	// Approval gate, computed for headSHA: only approvals of that commit
-	// count. Only the repo owner may bypass it; site admins get no special
-	// treatment. When the gate is already met, the bypass flag is ignored
-	// for every user and nothing is recorded.
+	// Fast-fail approval check for headSHA before running PrepareMerge, so
+	// blocked merges avoid Git work. Only the repo owner may bypass required
+	// approvals; site admins get no special treatment.
+	// MarkPullRequestMergedThen re-checks approvals inside the merge
+	// transaction and decides whether a bypass occurred.
 	approval, err := s.store.PRApprovalStatusAt(ctx, repo.ID, pr.ID, headSHA)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	var bypassedByID *int64
 	if !approval.Satisfied {
 		if !req.BypassApprovals {
 			writeError(w, http.StatusConflict, approval.Reason)
@@ -889,11 +889,6 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		if !repo.ViewerIsOwner {
 			writeError(w, http.StatusForbidden, "only the repository owner can bypass required approvals")
 			return
-		}
-		log.Printf("merge: %s/%s#%d merged by %s without required approvals (%s)",
-			repo.Owner.Username, repo.Name, pr.Number, user.Username, approval.Reason)
-		if repo.RecordApprovalBypass {
-			bypassedByID = &user.ID
 		}
 	}
 
@@ -939,12 +934,21 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.mergeHook != nil {
+		s.mergeHook()
+	}
+
 	// Mark the PR merged and move the base branch together: the branch moves
 	// inside the database transaction, right before the commit. A client
 	// disconnect must not cancel this part halfway.
 	txCtx := context.WithoutCancel(ctx)
 	var moveErr error
-	mergedPR, err := s.store.MarkPullRequestMergedThen(txCtx, pr.ID, user.ID, mergeSHA, strategy, bypassedByID, func() error {
+	mergedPR, bypassReason, err := s.store.MarkPullRequestMergedThen(txCtx, pr.ID, user.ID, store.PRMergeInput{
+		HeadSHA:         headSHA,
+		MergeSHA:        mergeSHA,
+		Strategy:        strategy,
+		BypassApprovals: req.BypassApprovals,
+	}, func() error {
 		moveErr = s.git.UpdateBranch(txCtx, repo.ID, pr.BaseBranch, mergeSHA, baseSHA)
 		return moveErr
 	})
@@ -965,6 +969,10 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 			writeStoreError(w, err)
 		}
 		return
+	}
+	if bypassReason != "" {
+		log.Printf("merge: %s/%s#%d merged by %s without required approvals (%s)",
+			repo.Owner.Username, repo.Name, pr.Number, user.Username, bypassReason)
 	}
 
 	// Delete the head branch only after the merge is recorded. Best effort.
