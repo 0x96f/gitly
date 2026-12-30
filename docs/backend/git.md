@@ -335,13 +335,15 @@ Stopping `receive-pack` at once could leave a push half done, or leave a ref loc
 - A fetch stops at once when the client goes away.
 - A push that the client sent in full keeps running after the client disconnects, or after the 1 hour cap. It gets up to 5 more minutes (`GraceContext`). Then git gets a graceful stop (`StopGracefully`, see [Running git safely](#running-git-safely)).
 - A push cut off mid-pack ends at once and changes no ref, because git's input ends early.
-- During [shutdown](architecture.md#shutdown), the 5 minutes become 5 seconds.
+- During [shutdown](architecture.md#shutdown), the 5 minutes become 5 seconds. `OnPush` then gets 5 seconds too.
 - Over SSH, output to a client that is gone is dropped (`lossyWriter`), so git does not die of a broken pipe. Over HTTP, the handler drains git's output.
 - `OnPush` runs once in every case.
 
 ### `TransportAdapter` and `OnPush`
 
-`api.TransportAdapter` (`transport_adapter.go`) is built once in `NewServer`. `HTTPBackend()` and `SSHBackend()` return thin wrappers around it. Their `OnPush` methods call `TransportAdapter.OnPush(ctx, repoID, pusherID)`. Both transports pass the authenticated user who pushed, and call it after every `receive-pack` that started, even when the client went away. The `ctx` argument is ignored. `OnPush` creates its own context with a 30 second timeout, so a client disconnect does not cancel the sync.
+`api.TransportAdapter` (`transport_adapter.go`) is built once in `NewServer`. `HTTPBackend()` and `SSHBackend()` return thin wrappers around it. Their `OnPush` methods call `TransportAdapter.OnPush(ctx, repoID, pusherID)`. Both transports pass the authenticated user who pushed, and call it after every `receive-pack` that started, even when the client went away. The `ctx` argument is ignored. `OnPush` creates its own context with a 30 second timeout (`onPushTimeout`), so a client disconnect does not cancel the sync.
+
+[Shutdown](architecture.md#shutdown) does cut `OnPush` short. It ends 5 seconds after shutdown began, or 5 seconds after it started if shutdown had already begun (`defaultOnPushShutdownGrace`). The tradeoff: PR heads that were not synced by then stay behind until the next push to the same head repo, or until the PR is merged, which syncs the head first. One log line says how many: `post-push: repo <id>: stopped early, <n> of <total> open PRs not synced`.
 
 The adapter also loads the pusher's protected branch rules. In `ResolveRepoAccess` (HTTP and SSH), a user with write access gets `PushRules` from `TransportAdapter.PushRules`, which calls `Store.PushRulesForUser`, and `HooksDir` from `SetHooksDir`. Like `PushLimit`, this runs on every request from a writer, fetches included. If the rules cannot be loaded, the request fails: HTTP answers 500, and SSH answers `ERROR: repository not found`. The push never runs without its rules.
 

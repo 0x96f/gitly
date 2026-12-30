@@ -31,9 +31,18 @@ Both share one `store.Store`, one `git.Engine`, and one `api.TransportAdapter`.
 
 ### Shutdown
 
-- On SIGINT or SIGTERM, the HTTP server gets `Shutdown` with a 15 second context, so no new requests start. `Shutdown` also calls `api.Server.BeginShutdown` (registered with `RegisterOnShutdown`), which tells the Git HTTP handler to stop running pushes. Then the SSH server is closed (`Close` closes the listener and all live connections, and waits for handlers). Then `WaitBackground` waits for running background jobs, and the maintenance loop stops (a run in progress is canceled). Then the mailer stops taking email and sends what is queued, within the same 15 seconds. Whatever is still queued after that is dropped.
-- A running push over HTTP or SSH gets 5 seconds, then SIGTERM, then SIGKILL after 5 more seconds ([git.md](git.md#pushes-that-outlive-the-client)). Both compose files set `stop_grace_period: 30s`, so Docker does not kill the backend while git updates refs.
-- If either server returns an error, `cmdServe` closes SSH, shuts down HTTP with a 10 second context, waits for background jobs and the maintenance loop the same way, closes the mailer, and returns the error. So one failing server takes down the other.
+On SIGINT or SIGTERM, or when either server returns an error, `cmdServe` calls `shutdown` (`cmd/gitly/main.go`). After a server error it still returns that error, so one failing server takes down the other. The whole shutdown takes at most 25 seconds (`shutdownTimeout`):
+
+1. The HTTP and SSH servers stop at the same time (`stopServers`). Both take no new requests and wait for running ones, for at most 20 seconds (`serverStopTimeout`). SSH connections are closed at once. The HTTP `Shutdown` also calls `api.Server.BeginShutdown` (registered with `RegisterOnShutdown`), which tells the Git HTTP handler to stop running pushes, and tells `OnPush` to finish soon.
+2. `WaitBackground` waits for running background jobs.
+3. The maintenance loop stops. A run in progress is canceled.
+4. The mailer stops taking email and sends what is queued. Whatever is still queued when the 25 seconds are over is dropped.
+
+Steps 2 to 4 always have at least 5 seconds, because the servers get only 20.
+
+The 20 seconds fit the slowest push over HTTP or SSH: 5 seconds to finish, SIGTERM, 5 more until SIGKILL ([git.md](git.md#pushes-that-outlive-the-client)), 5 for `OnPush` ([git.md](git.md#transportadapter-and-onpush)), and 5 to stop a git command that `OnPush` started. If a server is still not done, the error is logged and shutdown goes on.
+
+Both compose files set `stop_grace_period: 30s`, so Docker does not kill the backend while git updates refs. `shutdownTimeout` must stay below that. A test checks it.
 
 ### Background work
 

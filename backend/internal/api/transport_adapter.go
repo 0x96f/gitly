@@ -17,6 +17,16 @@ import (
 	"gitly/internal/store"
 )
 
+const (
+	// onPushTimeout caps the work OnPush does after one push.
+	onPushTimeout = 30 * time.Second
+
+	// defaultOnPushShutdownGrace is how long OnPush may keep running once
+	// the server shuts down. It is part of the time budget explained at
+	// serverStopTimeout in cmd/gitly.
+	defaultOnPushShutdownGrace = 5 * time.Second
+)
+
 // TransportAdapter connects Git Smart HTTP and Git SSH transports to Store and Git Engine.
 type TransportAdapter struct {
 	store     *store.Store
@@ -36,6 +46,13 @@ type TransportAdapter struct {
 	// symlink. SetHooksDir sets it before serving. While it is empty, a
 	// push that protected branch rules apply to is refused.
 	hooksDir string
+
+	// shutdownCtx is canceled by beginShutdown.
+	shutdownCtx context.Context
+	shutdown    context.CancelFunc
+	// onPushShutdownGrace is how long OnPush may keep running after
+	// beginShutdown was called. Tests lower it.
+	onPushShutdownGrace time.Duration
 }
 
 // SetHooksDir sets the absolute directory that holds the pre-receive hook
@@ -57,10 +74,33 @@ func (t *TransportAdapter) PushRules(ctx context.Context, repoID, userID int64) 
 
 // NewTransportAdapter constructs a TransportAdapter.
 func NewTransportAdapter(st *store.Store, engine *git.Engine) *TransportAdapter {
+	shutdownCtx, shutdown := context.WithCancel(context.Background())
 	return &TransportAdapter{
-		store:     st,
-		git:       engine,
-		passwords: newPasswordLimits(),
+		store:               st,
+		git:                 engine,
+		passwords:           newPasswordLimits(),
+		shutdownCtx:         shutdownCtx,
+		shutdown:            shutdown,
+		onPushShutdownGrace: defaultOnPushShutdownGrace,
+	}
+}
+
+// beginShutdown tells the adapter that the server is shutting down. OnPush
+// calls that are running, and calls that start later, are stopped after
+// onPushShutdownGrace. It returns at once and does not wait for them. It is
+// safe to call more than once and while requests are served.
+func (t *TransportAdapter) beginShutdown() { t.shutdown() }
+
+// onPushContext returns the context OnPush works under. It ends after
+// onPushTimeout, or onPushShutdownGrace after beginShutdown was called,
+// whichever comes first. If shutdown began before this call, the grace starts
+// now. The caller must call the CancelFunc.
+func (t *TransportAdapter) onPushContext() (context.Context, context.CancelFunc) {
+	graceCtx, cancelGrace := git.GraceContext(t.shutdownCtx, t.onPushShutdownGrace)
+	ctx, cancel := context.WithTimeout(graceCtx, onPushTimeout)
+	return ctx, func() {
+		cancel()
+		cancelGrace()
 	}
 }
 
@@ -79,8 +119,14 @@ func (t *TransportAdapter) SSHBackend() gitssh.Backend {
 //   - syncs default_branch if the configured default branch does not yet exist
 //   - syncs refs/pull/<n>/head and head_sha for all open PRs whose head repo is repoID
 //   - emails a PR's watchers and participants when its head commit moved
+//
+// It ignores the caller's context. handleMergePull passes its request
+// context, which ends when the client disconnects, and the refs have moved by
+// then, so the sync must still run. Shutdown does cut it short (see
+// onPushContext). PR heads that were not synced by then stay behind until the
+// next push to their head repo, or until the PR is merged.
 func (t *TransportAdapter) OnPush(_ context.Context, repoID, pusherID int64) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := t.onPushContext()
 	defer cancel()
 
 	if err := t.store.TouchRepoUpdatedAt(ctx, repoID); err != nil {
@@ -101,38 +147,59 @@ func (t *TransportAdapter) OnPush(_ context.Context, repoID, pusherID int64) {
 		log.Printf("post-push: repo %d: list open PRs: %v", repoID, err)
 		return
 	}
-	for _, pr := range openPRs {
-		// Skip PRs whose author can no longer read this repo, so the
-		// base repo stops receiving commits the author may not share.
-		if !t.prHeadAccessible(ctx, &pr) {
-			continue
-		}
-		newHeadSHA, err := t.git.SyncPRHead(ctx, pr.RepoID, pr.HeadRepoID, pr.Number, pr.HeadBranch)
-		if err != nil {
-			// A deleted head branch is expected and not logged. The
-			// fetch error does not say why it failed, so check the
-			// branch only on this error path.
-			if _, rErr := t.git.ResolveRef(ctx, pr.HeadRepoID, "refs/heads/"+pr.HeadBranch); rErr != nil {
-				continue
-			}
-			log.Printf("post-push: repo %d: PR %d: sync head: %v", repoID, pr.ID, err)
-			continue
-		}
-		if newHeadSHA == "" {
-			continue
-		}
-		baseSHA := pr.BaseSHA
-		if resolvedBase, err := t.git.ResolveRef(ctx, pr.RepoID, "refs/heads/"+pr.BaseBranch); err == nil && resolvedBase != "" {
-			baseSHA = resolvedBase
-		}
-		if err := t.store.UpdatePRSHAs(ctx, pr.ID, baseSHA, newHeadSHA); err != nil {
-			log.Printf("post-push: repo %d: PR %d: update SHAs: %v", repoID, pr.ID, err)
-		}
-		if newHeadSHA != pr.HeadSHA && t.notifier != nil {
-			pr.HeadSHA = newHeadSHA
-			t.notifier.prPushed(ctx, pr, pusherID)
+	for i, pr := range openPRs {
+		if err := t.syncOpenPR(ctx, repoID, pusherID, pr); err != nil {
+			// Out of time. Every other PR would fail too, so log one line.
+			log.Printf("post-push: repo %d: stopped early, %d of %d open PRs not synced: %v",
+				repoID, len(openPRs)-i, len(openPRs), err)
+			return
 		}
 	}
+}
+
+// syncOpenPR syncs the head of one open PR after a push to its head repo
+// repoID. It logs its own failures. It returns an error only when ctx ended
+// before the PR was synced.
+func (t *TransportAdapter) syncOpenPR(ctx context.Context, repoID, pusherID int64, pr store.PullRequest) error {
+	// Skip PRs whose author can no longer read this repo, so the base repo
+	// stops receiving commits the author may not share. The check also says
+	// no when ctx has ended, and then the PR was not really skipped.
+	if !t.prHeadAccessible(ctx, &pr) {
+		return ctx.Err()
+	}
+	newHeadSHA, err := t.git.SyncPRHead(ctx, pr.RepoID, pr.HeadRepoID, pr.Number, pr.HeadBranch)
+	if err != nil {
+		// A deleted head branch is expected and not logged. The fetch error
+		// does not say why it failed, so check the branch only on this error
+		// path. The check also fails when ctx has ended, which says nothing
+		// about the branch.
+		_, rErr := t.git.ResolveRef(ctx, pr.HeadRepoID, "refs/heads/"+pr.HeadBranch)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if rErr == nil {
+			log.Printf("post-push: repo %d: PR %d: sync head: %v", repoID, pr.ID, err)
+		}
+		return nil
+	}
+	if newHeadSHA == "" {
+		return nil
+	}
+	baseSHA := pr.BaseSHA
+	if resolvedBase, err := t.git.ResolveRef(ctx, pr.RepoID, "refs/heads/"+pr.BaseBranch); err == nil && resolvedBase != "" {
+		baseSHA = resolvedBase
+	}
+	if err := t.store.UpdatePRSHAs(ctx, pr.ID, baseSHA, newHeadSHA); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		log.Printf("post-push: repo %d: PR %d: update SHAs: %v", repoID, pr.ID, err)
+	}
+	if newHeadSHA != pr.HeadSHA && t.notifier != nil {
+		pr.HeadSHA = newHeadSHA
+		t.notifier.prPushed(ctx, pr, pusherID)
+	}
+	return nil
 }
 
 // adoptPushedDefaultBranch makes the first pushed branch the default branch

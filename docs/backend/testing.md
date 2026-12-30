@@ -49,7 +49,9 @@ cd backend && go test ./internal/git
 | `internal/git/process_test.go` | `GraceContext` and `StopGracefully` (SIGTERM, then SIGKILL, for the whole process group), and no ref lock left after a canceled git |
 | `internal/api/diff_files_cap_test.go` | A tree bomb pull request over the API (diff routes answer 200 with `files_truncated`, merge answers 422), and a pull request over the diff limit that still merges |
 | `internal/api/shutdown_push_test.go` | `BeginShutdown` on the API server stops a Git HTTP push that hangs in a hook |
-| `internal/githttp/push_disconnect_test.go`, `internal/gitssh/push_disconnect_test.go` | A push whose client disconnects still finishes, a push stopped after the grace leaves no ref lock, a disconnect mid-pack changes no ref, and shutdown stops a blocked push |
+| `internal/api/onpush_shutdown_test.go` | `BeginShutdown` cuts a hanging `OnPush` short, whether it began before or during it, leaves no ref lock, and logs the PRs that were not synced |
+| `cmd/gitly/shutdown_test.go` | The HTTP and SSH servers stop at the same time with the same deadline, and `shutdownTimeout` is below `stop_grace_period` in both compose files |
+| `internal/githttp/push_disconnect_test.go`, `internal/gitssh/push_disconnect_test.go` | A push whose client disconnects still finishes, a push stopped after the grace leaves no ref lock, a disconnect mid-pack changes no ref, and shutdown stops a blocked push. Over SSH, `Shutdown` also returns at its deadline when `OnPush` is stuck |
 | `internal/git/trash_test.go` | `TrashRepo`, `RestoreRepo`, `PurgeTrash`, and `SweepTrash` on real directories, and hostile trash paths |
 | `internal/githttp/push_limit_test.go`, `internal/gitssh/push_limit_test.go` | The push limit as `receive.maxInputSize` over each transport, and the body cap on Git HTTP |
 | `internal/protect/protect_test.go` | `IsZeroID`, `Rule.Any`, `ValidateBranch` (including glob characters and hostile names), the `Check` cases for each option and update type, `CheckMerge` (`restrict_updates`, linear history by strategy), rule JSON round trip, and hostile `DecodeRules` input |
@@ -72,6 +74,7 @@ cd backend && go test ./internal/git
 - `env.newClient()` returns an `apiClient` with a cookie jar. `client.do(method, path, body, headers)` sends JSON and adds `X-Gitly-CSRF: 1` on mutating methods (pass a header with an empty value to remove it). `client.login(id, pw)` signs in. Set `client.bearer` for PAT calls.
 - `runGitCmd(t, dir, args...)` runs git with a clean environment and fixed author.
 - `api.WithBackgroundHook(hook)` is an `api.Option`, defined in `background_export_test.go` (package `api`, so only tests see it). Every background job calls `hook` before it starts, so a test can hold jobs back until it closes a channel. `gatedEnv` in `forgot_background_test.go` does this.
+- `transport.SetOnPushShutdownGrace(d)`, defined in `onpush_shutdown_export_test.go`, lowers the 5 seconds `OnPush` gets after shutdown began.
 - `atomic_test.go` and `onpush_errors_test.go` open a second handle with `db.Open(env.cfg.DBPath())` and create a trigger that aborts one write (`RAISE(ABORT, ...)`). A store write then fails while the Git side of the same request runs normally. Use this to make a store step fail partway through a handler.
 - In `security_test.go`: `createUserViaAdmin` (creates the user, then sets the password through the invite email), `generateSSHKeyPair`, `startTestSSHServer`, `validPNGBytes`, `uploadRawFile`.
 

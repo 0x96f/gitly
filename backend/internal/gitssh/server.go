@@ -56,7 +56,7 @@ const (
 	defaultPushGrace = 5 * time.Minute
 
 	// defaultShutdownGrace replaces defaultPushGrace when the server shuts
-	// down, so Close does not wait minutes for a push.
+	// down, so Shutdown and Close do not wait minutes for a push.
 	defaultShutdownGrace = 5 * time.Second
 
 	// onPushTimeout bounds the post-push work. It does not depend on the
@@ -123,8 +123,8 @@ type Server struct {
 	// pushGrace is how long receive-pack may keep running after its
 	// connection ended or commandTimeout passed.
 	pushGrace time.Duration
-	// shutdownGrace is how long receive-pack may keep running after Close
-	// was called.
+	// shutdownGrace is how long receive-pack may keep running after
+	// Shutdown or Close was called.
 	shutdownGrace time.Duration
 }
 
@@ -282,7 +282,8 @@ func (s *Server) Start() error {
 	return s.Serve(ln)
 }
 
-// Serve accepts and serves SSH connections on ln until Close is called or ln fails.
+// Serve accepts and serves SSH connections on ln until Shutdown or Close is
+// called or ln fails.
 func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	if s.closed {
@@ -316,9 +317,18 @@ func (s *Server) Serve(ln net.Listener) error {
 	}
 }
 
-// Close shuts down the listener and active SSH connections and waits for handlers to finish.
-// A push that is still running gets shutdownGrace before it is stopped.
+// Close is Shutdown without a deadline: it waits until every handler has
+// finished.
 func (s *Server) Close() error {
+	return s.Shutdown(context.Background())
+}
+
+// Shutdown shuts down the listener and active SSH connections and waits for
+// handlers to finish. A push that is still running gets shutdownGrace before
+// it is stopped. If ctx ends first, Shutdown returns ctx.Err() and the
+// remaining handlers keep running. It returns nil if the server was already
+// closed.
+func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -341,8 +351,18 @@ func (s *Server) Close() error {
 	for _, c := range active {
 		_ = c.Close()
 	}
-	s.wg.Wait()
-	return err
+
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Addr returns the listener's bound network address, or the configured address if not yet listening.
@@ -657,8 +677,8 @@ func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd stri
 }
 
 // pushContext returns the context receive-pack runs under. It ends pushGrace
-// after ctx does, or shutdownGrace after Close was called, whichever comes
-// first. The caller must call the CancelFunc.
+// after ctx does, or shutdownGrace after Shutdown or Close was called,
+// whichever comes first. The caller must call the CancelFunc.
 func (s *Server) pushContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	pushCtx, cancelPush := git.GraceContext(ctx, s.pushGrace)
 	shutdownCtx, cancelShutdown := git.GraceContext(s.ctx, s.shutdownGrace)

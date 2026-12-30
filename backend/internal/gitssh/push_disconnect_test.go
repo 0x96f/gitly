@@ -2,6 +2,7 @@ package gitssh
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -416,6 +417,79 @@ func TestSSHCloseStopsBlockedPush(t *testing.T) {
 				t.Fatalf("main = %q after a stopped push, want %s", got, oldID)
 			}
 			d.wantOnePush(t)
+		})
+	}
+}
+
+// slowOnPushBackend is a backend whose OnPush blocks until release is closed.
+type slowOnPushBackend struct {
+	Backend
+	started chan struct{} // closed when OnPush starts
+	release chan struct{}
+}
+
+func (b *slowOnPushBackend) OnPush(ctx context.Context, repoID, pusherID int64) {
+	close(b.started)
+	<-b.release
+	b.Backend.OnPush(ctx, repoID, pusherID)
+}
+
+// TestSSHShutdownDeadline: Shutdown does not wait longer than its context
+// for a handler that is stuck in OnPush, and returns nil when the handler
+// finishes in time.
+func TestSSHShutdownDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stuck   bool // OnPush does not return before the deadline
+		timeout time.Duration
+		want    error
+	}{
+		{"stuck handler", true, 200 * time.Millisecond, context.DeadlineExceeded},
+		{"handler finishes", false, waitDeadline, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slow := &slowOnPushBackend{started: make(chan struct{}), release: make(chan struct{})}
+			d := newDisconnectEnv(t, "", func(s *Server) {
+				slow.Backend = s.backend
+				s.backend = slow
+			})
+			release := sync.OnceFunc(func() { close(slow.release) })
+			t.Cleanup(func() {
+				release()
+				d.waitHandlersDone(t)
+			})
+			d.commit(t, "push with slow work after it")
+			_, _, commands, pack := d.buildPush(t, sideBand)
+			d.startPush(t, append(commands, pack...))
+			select {
+			case <-slow.started:
+			case <-time.After(waitDeadline):
+				t.Fatal("OnPush did not start")
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- d.srv.Shutdown(ctx) }()
+			if !tc.stuck {
+				select {
+				case err := <-result:
+					t.Fatalf("Shutdown returned %v while OnPush still ran", err)
+				case <-time.After(100 * time.Millisecond):
+				}
+				release()
+			}
+			select {
+			case err := <-result:
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("Shutdown = %v, want %v", err, tc.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Shutdown still waits for the handler")
+			}
+			if err := d.srv.Shutdown(context.Background()); err != nil {
+				t.Fatalf("second Shutdown = %v, want nil", err)
+			}
 		})
 	}
 }

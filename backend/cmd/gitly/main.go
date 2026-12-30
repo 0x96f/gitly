@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -377,6 +378,69 @@ func checkSecretKey(cfg config.Config) error {
 // records and leftover repository trash.
 const maintenanceInterval = time.Hour
 
+const (
+	// shutdownTimeout caps the whole shutdown. It must stay below
+	// stop_grace_period in docker-compose.yml and
+	// deploy/docker-compose.r2.yml. Docker kills the process when that is
+	// over, and a git that is killed can leave a ref lock behind.
+	shutdownTimeout = 25 * time.Second
+
+	// serverStopTimeout is the part of shutdownTimeout in which the HTTP and
+	// SSH servers must stop. The rest is left for background jobs,
+	// maintenance, and queued email. It fits the slowest push: 5 seconds of
+	// grace, 5 more until git gets SIGKILL, 5 for the work after the push,
+	// and 5 to stop a git command which that work started.
+	serverStopTimeout = 20 * time.Second
+)
+
+// stoppable is a server that stops taking requests and waits for running
+// ones until ctx ends. *http.Server and *gitssh.Server implement it.
+type stoppable interface {
+	Shutdown(ctx context.Context) error
+}
+
+// stopServers stops both servers at the same time and waits for both, for at
+// most serverStopTimeout. One after the other, a slow push on each could take
+// twice as long.
+func stopServers(ctx context.Context, httpServer, sshServer stoppable) {
+	ctx, cancel := context.WithTimeout(ctx, serverStopTimeout)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := httpServer.Shutdown(ctx); err != nil {
+			log.Printf("http shutdown error: %v", err)
+		}
+	})
+	wg.Go(func() {
+		if err := sshServer.Shutdown(ctx); err != nil {
+			log.Printf("ssh shutdown error: %v", err)
+		}
+	})
+	wg.Wait()
+}
+
+// shutdown stops the servers and then the background work, within
+// shutdownTimeout. It logs errors, because the process exits anyway.
+func shutdown(httpServer, sshServer stoppable, apiServer *api.Server, maintenance *api.Maintenance, mailer *mail.Mailer) {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	stopServers(ctx, httpServer, sshServer)
+	// No new requests arrive now. Let jobs that requests started, such as
+	// forgot-password lookups, finish before email stops.
+	if err := apiServer.WaitBackground(ctx); err != nil {
+		log.Printf("background jobs shutdown: %v", err)
+	}
+	if err := maintenance.Stop(ctx); err != nil {
+		log.Printf("maintenance shutdown: %v", err)
+	}
+	// Send what is still queued, within the shutdown deadline.
+	if err := mailer.Close(ctx); err != nil {
+		log.Printf("mail shutdown: unsent email dropped: %v", err)
+	}
+}
+
 func cmdServe() error {
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
@@ -456,8 +520,9 @@ func cmdServe() error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	// Without this, a push that hangs in a hook would use up the whole
-	// shutdown time, and git could be killed while it holds a ref lock.
+	// Without this, a push that hangs in a hook, or slow work after a push,
+	// would use up the whole shutdown time, and git could be killed while it
+	// holds a ref lock.
 	httpServer.RegisterOnShutdown(apiServer.BeginShutdown)
 
 	// Maintenance deletes expired sign-in records and leftover repository
@@ -487,40 +552,13 @@ func cmdServe() error {
 	select {
 	case sig := <-sigCh:
 		log.Printf("received signal %s, shutting down...", sig)
+		shutdown(httpServer, sshServer, apiServer, maintenance, mailer)
+		return nil
 	case err := <-errCh:
 		log.Printf("server error: %v, shutting down...", err)
-		_ = sshServer.Close()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-		_ = apiServer.WaitBackground(shutdownCtx)
-		_ = maintenance.Stop(shutdownCtx)
-		_ = mailer.Close(shutdownCtx)
+		shutdown(httpServer, sshServer, apiServer, maintenance, mailer)
 		return err
 	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		log.Printf("http shutdown error: %v", err)
-	}
-	if err := sshServer.Close(); err != nil {
-		log.Printf("ssh shutdown error: %v", err)
-	}
-	// No new requests arrive now. Let jobs that requests started, such as
-	// forgot-password lookups, finish before email stops.
-	if err := apiServer.WaitBackground(shutdownCtx); err != nil {
-		log.Printf("background jobs shutdown: %v", err)
-	}
-	if err := maintenance.Stop(shutdownCtx); err != nil {
-		log.Printf("maintenance shutdown: %v", err)
-	}
-	// Send what is still queued, within the shutdown deadline.
-	if err := mailer.Close(shutdownCtx); err != nil {
-		log.Printf("mail shutdown: unsent email dropped: %v", err)
-	}
-	return nil
 }
 
 // newMailer builds the mailer for the selected provider. Email is off when

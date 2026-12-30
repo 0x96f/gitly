@@ -159,8 +159,9 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
-    # The backend takes up to 15 seconds or more to finish pushes on shutdown.
-    # Docker's default of 10 seconds would kill git while it updates refs.
+    # The backend takes up to 25 seconds to finish pushes and other work on
+    # shutdown. Docker's default of 10 seconds would kill git while it updates
+    # refs. Keep this above shutdownTimeout in backend/cmd/gitly/main.go.
     stop_grace_period: 30s
     restart: unless-stopped
 
