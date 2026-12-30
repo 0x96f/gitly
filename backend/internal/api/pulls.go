@@ -147,7 +147,7 @@ func (s *Server) handleCreatePull(w http.ResponseWriter, r *http.Request) {
 
 // computePRDiff compares a pull request's base and head. authorAccessLost is
 // true when the PR is open and its head is no longer accessible to the author.
-func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (result *git.CompareResult, authorAccessLost bool, err error) {
+func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest, opts ...git.DiffOption) (result *git.CompareResult, authorAccessLost bool, err error) {
 	prRef := fmt.Sprintf("refs/pull/%d/head", pr.Number)
 
 	if pr.State == "open" {
@@ -170,7 +170,7 @@ func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (resu
 		if _, err := s.git.ResolveRef(ctx, pr.RepoID, headRef); err != nil {
 			headRef = pr.HeadSHA
 		}
-		cmp, err := s.git.Compare(ctx, pr.RepoID, baseRef, pr.RepoID, headRef)
+		cmp, err := s.git.Compare(ctx, pr.RepoID, baseRef, pr.RepoID, headRef, opts...)
 		if err == nil && cmp != nil && !headAccessible {
 			// handleMergePull refuses such a PR, so do not report it as mergeable.
 			cmp.Mergeable = false
@@ -183,7 +183,7 @@ func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (resu
 	if _, err := s.git.ResolveRef(ctx, pr.RepoID, headRef); err != nil {
 		headRef = prRef
 	}
-	result, err = s.git.Compare(ctx, pr.RepoID, pr.BaseSHA, pr.RepoID, headRef)
+	result, err = s.git.Compare(ctx, pr.RepoID, pr.BaseSHA, pr.RepoID, headRef, opts...)
 	return result, false, err
 }
 
@@ -206,7 +206,9 @@ func (s *Server) handleGetPull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	commits := []git.CommitSummary{}
-	if cmp, _, err := s.computePRDiff(r.Context(), pr); err == nil && cmp != nil {
+	// Only the commits and mergeability are used here. A 1 byte patch cap
+	// stops git early, so it does not build a patch that is thrown away.
+	if cmp, _, err := s.computePRDiff(r.Context(), pr, git.WithPatchLimit(1)); err == nil && cmp != nil {
 		if cmp.Commits != nil {
 			commits = cmp.Commits
 		}
@@ -279,7 +281,7 @@ func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmp, authorAccessLost, err := s.computePRDiff(r.Context(), pr)
+	cmp, authorAccessLost, err := s.computePRDiff(r.Context(), pr, requestedPatchLimit(r))
 	if err != nil {
 		writeDiffError(w, err)
 		return
@@ -370,7 +372,9 @@ func (s *Server) handleUpdatePull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if updated.State == "open" {
-		if cmp, _, err := s.computePRDiff(r.Context(), updated); err == nil && cmp != nil {
+		// Only mergeability is used here, so stop git early instead of
+		// building a patch that is thrown away.
+		if cmp, _, err := s.computePRDiff(r.Context(), updated, git.WithPatchLimit(1)); err == nil && cmp != nil {
 			updated.Mergeable = cmp.Mergeable
 		}
 	}

@@ -137,6 +137,7 @@ The count (`countChangedFiles` in `changecount.go`) reads the two trees level by
 - When the changed paths add up to more than the file list cap below, the call fails with `ErrOutputTooLarge`.
 
 - The patch is capped at `DefaultPatchLimit` (10 MiB). Over the cap, the result still has every file with its stats (unless `files_truncated` is true), but `Patch` is empty and `PatchTruncated` (JSON `patch_truncated`) is true. Under the cap, `patch_truncated` is false.
+- `WithPatchLimit(n)` is an option of `GetCommitDiff` and `Compare` that lowers the patch cap for one call. The effective cap is the lower of `n` and the engine's cap. Zero or less keeps the engine's cap. The commit and PR diff routes pass the `max_patch_bytes` query parameter to it. The PR detail and update routes use only the commits and mergeability, so they pass 1 byte to stop git early.
 - The name-status and numstat outputs have a backstop cap of `DefaultDiffListLimit` (64 MiB). Over it, the call fails with `ErrOutputTooLarge`, which the API returns as 422.
 - `Engine.SetDiffLimits(patchBytes, listBytes)` changes the byte caps. Tests use it to get small caps. `Engine.SetMaxDiffFiles` sets the file limit at startup.
 

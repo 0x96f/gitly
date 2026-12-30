@@ -2,7 +2,11 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { api } from "./api";
 import { ApiError } from "./api/client";
-import { preloadHighlightedFile, preloadHighlightedPatch } from "./diffs";
+import {
+  MAX_SSR_PRELOAD_BYTES,
+  preloadHighlightedFile,
+  preloadHighlightedPatch,
+} from "./diffs";
 import { getThemeMode } from "./theme";
 import type { CommitDetail, CommitsResponse, RepoOverview, TreeResponse } from "./types/api";
 import type { BlobResponse, BranchInfo, TagInfo } from "./types/git";
@@ -409,9 +413,14 @@ export const getRepoCommitDetailFn = createServerFn({ method: "GET" })
     const cookie = getCookieHeader();
     const theme = getThemeMode(cookie);
     try {
-      const detail = await api.git.commit(data.owner, data.repo, data.sha, {
-        cookie,
-      });
+      // A larger patch comes back empty, and the browser fetches it.
+      const detail = await api.git.commit(
+        data.owner,
+        data.repo,
+        data.sha,
+        { maxPatchBytes: MAX_SSR_PRELOAD_BYTES },
+        { cookie },
+      );
       const preloaded = detail.patch
         ? await preloadHighlightedPatch({
             patch: detail.patch,
@@ -419,7 +428,7 @@ export const getRepoCommitDetailFn = createServerFn({ method: "GET" })
             diffStyle: "unified",
             disableFileHeader: true,
           })
-        : { files: [], prerenderedByFile: {} };
+        : { prerenderedByFile: {} };
 
       return {
         detail,

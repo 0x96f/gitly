@@ -449,7 +449,7 @@ func (s *Server) handleRepoCommitDetail(w http.ResponseWriter, r *http.Request) 
 	}
 
 	sha := strings.TrimSpace(r.PathValue("sha"))
-	detail, err := s.git.GetCommitDiff(r.Context(), repo.ID, sha)
+	detail, err := s.git.GetCommitDiff(r.Context(), repo.ID, sha, requestedPatchLimit(r))
 	if err != nil {
 		writeDiffError(w, err)
 		return
@@ -465,6 +465,13 @@ func (s *Server) handleRepoCommitDetail(w http.ResponseWriter, r *http.Request) 
 		FilesTruncated: detail.FilesTruncated,
 		Files:          detail.Files,
 	})
+}
+
+// requestedPatchLimit reads max_patch_bytes, which lets a client ask for a
+// smaller patch cap. A missing or invalid value keeps the default cap, and
+// the engine never raises its cap.
+func requestedPatchLimit(r *http.Request) git.DiffOption {
+	return git.WithPatchLimit(int64(parseQueryInt(r, "max_patch_bytes", 0)))
 }
 
 // writeTreeError is writeGitError for the overview and tree routes. A

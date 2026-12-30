@@ -1,4 +1,5 @@
 export { CodeFileViewer, type CodeFileViewerProps } from "./CodeFileViewer";
+export { DiffLoadCard, type DiffLoadCardProps } from "./DiffLoadCard";
 export {
   DiffViewer,
   type CreateInlineCommentInput,

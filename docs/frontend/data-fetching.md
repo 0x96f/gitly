@@ -44,6 +44,7 @@ Patterns to copy:
 - Independent calls run with `Promise.all`.
 - The issue and PR server functions fetch the current user and repo again (`fetchCurrentUser`, `fetchRepoSafe`) and return them in the loader data, even though the root and layout routes already did.
 - Blob, commit and PR loaders also pre-highlight code ([code-and-diffs.md](code-and-diffs.md)).
+- Commit and PR loaders ask for a patch only if it is at most 400 KB (`max_patch_bytes`). The browser fetches a larger one with `useFullDiff` ([code-and-diffs.md](code-and-diffs.md#ssr-flow)).
 
 Only the `Cookie` header goes to the backend. The backend's `Set-Cookie` is never relayed by a server function. Login and logout run in the browser against the same-origin `/api` proxy, so the browser stores the cookie.
 

@@ -60,9 +60,17 @@ export const pulls = {
       opts,
     );
   },
-  diff(owner: string, repo: string, number: number, opts?: ApiRequestOptions) {
+  diff(
+    owner: string,
+    repo: string,
+    number: number,
+    params?: { maxPatchBytes?: number },
+    opts?: ApiRequestOptions,
+  ) {
     return apiFetch<PRDiffResponse>(
-      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/diff`,
+      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/pulls/${number}/diff${buildQuery({
+        max_patch_bytes: params?.maxPatchBytes,
+      })}`,
       opts,
     );
   },

@@ -92,9 +92,17 @@ export const git = {
       opts,
     );
   },
-  commit(owner: string, repo: string, sha: string, opts?: ApiRequestOptions) {
+  commit(
+    owner: string,
+    repo: string,
+    sha: string,
+    params?: { maxPatchBytes?: number },
+    opts?: ApiRequestOptions,
+  ) {
     return apiFetch<CommitDetail>(
-      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/commits/${encodeSeg(sha)}`,
+      `/repos/${encodeSeg(owner)}/${encodeSeg(repo)}/commits/${encodeSeg(sha)}${buildQuery({
+        max_patch_bytes: params?.maxPatchBytes,
+      })}`,
       opts,
     );
   },

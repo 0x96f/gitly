@@ -8,12 +8,14 @@ import {
   Copy,
   GitCommitHorizontal,
 } from "lucide-react";
-import { DiffViewer } from "~/components/code";
+import { DiffLoadCard, DiffViewer } from "~/components/code";
 import { encodeRefSplat } from "~/components/repo";
 import { Avatar, buttonVariants, RelativeTime } from "~/components/ui";
+import { api } from "~/lib/api";
 import { getTruncatedDiffMessage, TOO_MANY_FILES_LABEL } from "~/lib/diffs";
 import { getRepoCommitDetailFn } from "~/lib/repo-server";
 import { useTheme } from "~/lib/theme";
+import { useFullDiff } from "~/lib/use-full-diff";
 
 export const Route = createFileRoute("/$owner/$repo/commit/$sha")({
   loader: async ({ params }) => {
@@ -33,6 +35,10 @@ function RepoCommitDetailPage() {
   const { detail, prerenderedByFile, notFound, error } = Route.useLoaderData();
   const { mode: themeMode } = useTheme();
   const [copiedSha, setCopiedSha] = useState(false);
+  // Fetch by the resolved SHA: the URL may name a ref that has since moved.
+  const fullDiff = useFullDiff(detail, true, (signal) =>
+    api.git.commit(owner, repoName, detail!.commit.sha, undefined, { signal }),
+  );
 
   const stats = useMemo(() => {
     if (!detail) return { files: 0, additions: 0, deletions: 0 };
@@ -203,15 +209,20 @@ function RepoCommitDetailPage() {
       </section>
 
       {/* Diff Viewer */}
-      <DiffViewer
-        patch={detail.patch}
-        theme={themeMode}
-        prerenderedByFile={prerenderedByFile}
-        showFileTree
-        emptyMessage={
-          getTruncatedDiffMessage(detail) ?? "No file changes in this commit."
-        }
-      />
+      {fullDiff.loading || fullDiff.error ? (
+        <DiffLoadCard error={fullDiff.error} onRetry={fullDiff.retry} />
+      ) : (
+        <DiffViewer
+          patch={fullDiff.diff?.patch ?? ""}
+          theme={themeMode}
+          prerenderedByFile={prerenderedByFile}
+          showFileTree
+          emptyMessage={
+            getTruncatedDiffMessage(fullDiff.diff) ??
+            "No file changes in this commit."
+          }
+        />
+      )}
     </div>
   );
 }

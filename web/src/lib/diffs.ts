@@ -274,7 +274,6 @@ export function getTruncatedDiffMessage(
 }
 
 export interface PreloadedPatchResult {
-  files: FileDiffMetadata[];
   prerenderedByFile: Record<string, string>;
 }
 
@@ -292,9 +291,13 @@ export async function preloadHighlightedPatch({
   maxBytes = MAX_SSR_PRELOAD_BYTES,
   maxFiles = 25,
 }: PreloadHighlightedPatchInput): Promise<PreloadedPatchResult> {
+  // Check the size first, so a large patch is never parsed.
+  if (getUtf8ByteLength(patch) > maxBytes) {
+    return { prerenderedByFile: {} };
+  }
   const files = parseUnifiedPatch(patch);
-  if (files.length === 0 || getUtf8ByteLength(patch) > maxBytes) {
-    return { files, prerenderedByFile: {} };
+  if (files.length === 0) {
+    return { prerenderedByFile: {} };
   }
 
   try {
@@ -319,9 +322,9 @@ export async function preloadHighlightedPatch({
         prerenderedByFile[entry[0]] = entry[1];
       }
     }
-    return { files, prerenderedByFile };
+    return { prerenderedByFile };
   } catch {
-    return { files, prerenderedByFile: {} };
+    return { prerenderedByFile: {} };
   }
 }
 

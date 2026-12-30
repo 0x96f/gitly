@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -76,6 +77,56 @@ func TestDiffPatchCapTruncatesPatchButKeepsFiles(t *testing.T) {
 	if cmp.PatchTruncated || !strings.Contains(cmp.Patch, "+tiny too") || len(cmp.Files) != 1 {
 		t.Fatalf("small compare: PatchTruncated=%v patch=%q", cmp.PatchTruncated, cmp.Patch)
 	}
+}
+
+func TestWithPatchLimitOnlyLowersTheCap(t *testing.T) {
+	ctx := context.Background()
+	e := NewEngine(t.TempDir())
+	if err := e.InitWithReadme(ctx, 1, "main", "cap", "", "Alice", "alice@example.com"); err != nil {
+		t.Fatalf("InitWithReadme: %v", err)
+	}
+	sha := commitFilesToRepo(t, e, 1, "big", map[string][]byte{
+		"big.txt": bigText(200), // about 8 KB of patch
+	}, "Add big file")
+
+	check := func(name string, limit int64, wantTruncated bool) {
+		t.Helper()
+		detail, err := e.GetCommitDiff(ctx, 1, sha, WithPatchLimit(limit))
+		if err != nil {
+			t.Fatalf("%s: GetCommitDiff: %v", name, err)
+		}
+		cmp, err := e.Compare(ctx, 1, "main", 1, "big", WithPatchLimit(limit))
+		if err != nil {
+			t.Fatalf("%s: Compare: %v", name, err)
+		}
+		for _, got := range []struct {
+			patch     string
+			truncated bool
+			files     []DiffFile
+		}{
+			{detail.Patch, detail.PatchTruncated, detail.Files},
+			{cmp.Patch, cmp.PatchTruncated, cmp.Files},
+		} {
+			if got.truncated != wantTruncated || (got.patch == "") != wantTruncated {
+				t.Fatalf("%s: PatchTruncated=%v len(Patch)=%d, want truncated %v", name, got.truncated, len(got.patch), wantTruncated)
+			}
+			if len(got.files) != 1 || got.files[0].Path != "big.txt" || got.files[0].Additions != 200 {
+				t.Fatalf("%s: files = %+v", name, got.files)
+			}
+		}
+		if len(cmp.Commits) != 1 || !cmp.Mergeable {
+			t.Fatalf("%s: commits=%d mergeable=%v", name, len(cmp.Commits), cmp.Mergeable)
+		}
+	}
+
+	check("over the requested limit", 4096, true)
+	check("under the requested limit", 1<<20, false)
+	check("zero keeps the engine cap", 0, false)
+	check("negative keeps the engine cap", -1, false)
+
+	e.SetDiffLimits(4096, 0)
+	check("cannot raise the engine cap", math.MaxInt64, true)
+	check("zero cannot raise the engine cap", 0, true)
 }
 
 func TestDiffFileListCapReturnsError(t *testing.T) {

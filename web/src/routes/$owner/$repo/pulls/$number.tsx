@@ -20,7 +20,11 @@ import {
   Pencil,
   RotateCcw,
 } from "lucide-react";
-import { DiffViewer, type CreateInlineCommentInput } from "~/components/code";
+import {
+  DiffLoadCard,
+  DiffViewer,
+  type CreateInlineCommentInput,
+} from "~/components/code";
 import {
   AppLink,
   CommentCard,
@@ -51,9 +55,11 @@ import {
   DiffWorkerProvider,
   getFileDiffAnchorId,
   getTruncatedDiffMessage,
+  parseUnifiedPatch,
   TOO_MANY_FILES_LABEL,
 } from "~/lib/diffs";
 import { useTheme } from "~/lib/theme";
+import { useFullDiff } from "~/lib/use-full-diff";
 import type { PRComment, PRInlineComment, PRReview, PRReviewState, PullRequest } from "~/lib/types/pull";
 import type { User } from "~/lib/types/user";
 
@@ -136,13 +142,21 @@ function PullDetailPage() {
   const { mode: themeMode } = useTheme();
 
   const {
-    diff,
+    diff: loaderDiff,
     prerenderedByFile,
     labels: availableLabels,
     collaborators,
   } = loaderData;
 
   const activeTab: PullTab = search.tab ?? "conversation";
+
+  // Use `diff` below, not `loaderDiff`, so two versions are never mixed.
+  const fullDiff = useFullDiff(loaderDiff, activeTab === "files", (signal) =>
+    api.pulls.diff(owner, repo, loaderData.detail!.pull.number, undefined, {
+      signal,
+    }),
+  );
+  const { diff } = fullDiff;
 
   const [pull, setPull] = useState<PullRequest | null>(
     loaderData.detail?.pull ?? null,
@@ -157,9 +171,11 @@ function PullDetailPage() {
     loaderData.detail?.mentioned_users,
   );
   const [inlineComments, setInlineComments] = useState<PRInlineComment[]>(
-    loaderData.detail?.inline_comments ?? diff?.inline_comments ?? [],
+    loaderData.detail?.inline_comments ?? loaderDiff?.inline_comments ?? [],
   );
   const commits = loaderData.detail?.commits ?? [];
+  // A file to scroll to once the Files tab shows the diff.
+  const [pendingJump, setPendingJump] = useState<string | null>(null);
 
   useEffect(() => {
     setPull(loaderData.detail?.pull ?? null);
@@ -175,6 +191,7 @@ function PullDetailPage() {
     setCommentError(null);
     setActionError(null);
     setReviewNotice(null);
+    setPendingJump(null);
   }, [loaderData.detail, loaderData.diff]);
 
   const [editingTitle, setEditingTitle] = useState(false);
@@ -261,6 +278,35 @@ function PullDetailPage() {
     [inlineComments],
   );
 
+  // Runs only when the tab changes, so it keeps a jump that was requested
+  // while the switch to the Files tab is still on its way.
+  useEffect(() => {
+    if (activeTab !== "files") setPendingJump(null);
+  }, [activeTab]);
+
+  const diffShown =
+    activeTab === "files" && !fullDiff.loading && !fullDiff.error;
+
+  useEffect(() => {
+    if (pendingJump === null || !diffShown) return;
+    // Give the viewer time to lay out before scrolling.
+    const timer = window.setTimeout(() => {
+      // Take the path and index from the parsed patch, as DiffViewer does for
+      // its anchors. A renamed file may be requested by its old path.
+      const files = parseUnifiedPatch(diff?.patch ?? "");
+      const idx = files.findIndex(
+        (f) => f.name === pendingJump || f.prevName === pendingJump,
+      );
+      if (idx >= 0) {
+        const path = files[idx].name || files[idx].prevName || "";
+        const el = document.getElementById(getFileDiffAnchorId(path, idx));
+        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      setPendingJump(null);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [pendingJump, diffShown, diff]);
+
   if (!pull) {
     return (
       <NotFoundCard
@@ -323,17 +369,8 @@ function PullDetailPage() {
   };
 
   const jumpToFileDiff = (filePath: string) => {
-    const idx = diffFiles.findIndex(
-      (f) => f.path === filePath || f.old_path === filePath,
-    );
+    setPendingJump(filePath);
     setTab("files");
-    if (idx >= 0) {
-      const anchorId = getFileDiffAnchorId(filePath, idx);
-      window.setTimeout(() => {
-        const el = document.getElementById(anchorId);
-        el?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 120);
-    }
   };
 
   const handleStartEditTitle = () => {
@@ -525,7 +562,8 @@ function PullDetailPage() {
       side: input.side,
       line: input.line,
       body: input.body,
-      commit_sha: pull.head_sha,
+      // The head of the diff the user is commenting on.
+      commit_sha: diff?.head_sha || pull.head_sha,
       reply_to_id: input.reply_to_id,
     });
     setInlineComments((prev) => [...prev, res.inline_comment]);
@@ -1212,24 +1250,28 @@ function PullDetailPage() {
               )}
             </div>
 
-            <DiffWorkerProvider>
-              <DiffViewer
-                patch={diff?.patch ?? ""}
-                theme={themeMode}
-                showFileTree
-                prerenderedByFile={prerenderedByFile}
-                inlineComments={inlineComments}
-                canComment={Boolean(currentUser)}
-                currentUserId={currentUser?.id}
-                onCreateInlineComment={handleCreateInlineComment}
-                onToggleResolve={handleToggleResolveInline}
-                onDeleteInlineComment={handleDeleteInlineComment}
-                emptyMessage={
-                  getTruncatedDiffMessage(diff) ??
-                  "No file changes in this pull request."
-                }
-              />
-            </DiffWorkerProvider>
+            {fullDiff.loading || fullDiff.error ? (
+              <DiffLoadCard error={fullDiff.error} onRetry={fullDiff.retry} />
+            ) : (
+              <DiffWorkerProvider>
+                <DiffViewer
+                  patch={diff?.patch ?? ""}
+                  theme={themeMode}
+                  showFileTree
+                  prerenderedByFile={prerenderedByFile}
+                  inlineComments={inlineComments}
+                  canComment={Boolean(currentUser)}
+                  currentUserId={currentUser?.id}
+                  onCreateInlineComment={handleCreateInlineComment}
+                  onToggleResolve={handleToggleResolveInline}
+                  onDeleteInlineComment={handleDeleteInlineComment}
+                  emptyMessage={
+                    getTruncatedDiffMessage(diff) ??
+                    "No file changes in this pull request."
+                  }
+                />
+              </DiffWorkerProvider>
+            )}
           </div>
         ) : null}
       </div>

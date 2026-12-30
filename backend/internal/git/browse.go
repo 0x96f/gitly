@@ -845,8 +845,21 @@ func (e *Engine) ListCommits(ctx context.Context, repoID int64, ref, relPath str
 	return commits, hasMore, nil
 }
 
+// DiffOption changes how GetCommitDiff and Compare build a diff.
+type DiffOption func(*diffOptions)
+
+type diffOptions struct {
+	patchLimit int64
+}
+
+// WithPatchLimit lowers the patch cap, in bytes, for one call. It cannot
+// raise the engine's cap. Zero or less keeps the engine's cap.
+func WithPatchLimit(n int64) DiffOption {
+	return func(o *diffOptions) { o.patchLimit = n }
+}
+
 // GetCommitDiff returns a commit's metadata, unified diff patch, and per-file stats.
-func (e *Engine) GetCommitDiff(ctx context.Context, repoID int64, sha string) (*CommitDetail, error) {
+func (e *Engine) GetCommitDiff(ctx context.Context, repoID int64, sha string, opts ...DiffOption) (*CommitDetail, error) {
 	resolved, err := e.ResolveRef(ctx, repoID, sha)
 	if err != nil {
 		return nil, err
@@ -869,7 +882,7 @@ func (e *Engine) GetCommitDiff(ctx context.Context, repoID int64, sha string) (*
 	// "-m --first-parent" does not do that: git diff-tree then lists the
 	// changes against every parent, and only the first one was counted.
 	diff, err := e.cappedDiff(ctx, dir, oldTree, newTree,
-		[]string{"diff-tree", "--root", "--no-commit-id", "-r", "-M", "--diff-merges=first-parent"}, resolved)
+		[]string{"diff-tree", "--root", "--no-commit-id", "-r", "-M", "--diff-merges=first-parent"}, []string{resolved}, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -926,10 +939,19 @@ type diffOutput struct {
 // has no files and no patch, with filesTruncated and patchTruncated set.
 //
 // The file lists are capped at listLimit, and going over it is an error that
-// wraps ErrOutputTooLarge. The patch is capped at patchLimit. Going over
-// that is not an error: the files are still returned, with an empty patch
-// and patchTruncated set.
-func (e *Engine) cappedDiff(ctx context.Context, dir, oldTree, newTree string, cmd []string, revs ...string) (diffOutput, error) {
+// wraps ErrOutputTooLarge. The patch is capped at patchLimit, or at the
+// lower limit set by WithPatchLimit. Going over that is not an error: the
+// files are still returned, with an empty patch and patchTruncated set.
+func (e *Engine) cappedDiff(ctx context.Context, dir, oldTree, newTree string, cmd, revs []string, opts ...DiffOption) (diffOutput, error) {
+	var o diffOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	patchLimit := e.patchLimit
+	if o.patchLimit > 0 {
+		patchLimit = min(patchLimit, o.patchLimit)
+	}
+
 	_, tooMany, err := e.countChangedFiles(ctx, dir, oldTree, newTree, e.maxDiffFiles)
 	if err != nil {
 		return diffOutput{}, err
@@ -951,7 +973,7 @@ func (e *Engine) cappedDiff(ctx context.Context, dir, oldTree, newTree string, c
 		return diffOutput{}, fmt.Errorf("diff numstat: %w", err)
 	}
 	files := parseDiffFiles(nameStatusOut, numstatOut)
-	patchOut, err := run(e.patchLimit, "-p")
+	patchOut, err := run(patchLimit, "-p")
 	if errors.Is(err, ErrOutputTooLarge) {
 		return diffOutput{files: files, patchTruncated: true}, nil
 	}

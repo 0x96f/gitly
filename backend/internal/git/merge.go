@@ -130,7 +130,7 @@ func parseMergeTreeConflicts(stdout []byte) []string {
 }
 
 // Compare compares baseRef in baseRepoID against headRef in headRepoID (same repo or cross-fork).
-func (e *Engine) Compare(ctx context.Context, baseRepoID int64, baseRef string, headRepoID int64, headRef string) (*CompareResult, error) {
+func (e *Engine) Compare(ctx context.Context, baseRepoID int64, baseRef string, headRepoID int64, headRef string, opts ...DiffOption) (*CompareResult, error) {
 	if err := ValidateRef(baseRef); err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func (e *Engine) Compare(ctx context.Context, baseRepoID int64, baseRef string, 
 		if err != nil {
 			return nil, err
 		}
-		return e.compareIn(ctx, e.RepoPath(baseRepoID), baseSHA, headSHA)
+		return e.compareIn(ctx, e.RepoPath(baseRepoID), baseSHA, headSHA, opts...)
 	}
 
 	// Cross-repo: never fetch into the base repo. A fetch would copy the head
@@ -164,12 +164,12 @@ func (e *Engine) Compare(ctx context.Context, baseRepoID int64, baseRef string, 
 		return nil, err
 	}
 	defer cleanup()
-	return e.compareIn(ctx, tmpRepo, baseSHA, headSHA)
+	return e.compareIn(ctx, tmpRepo, baseSHA, headSHA, opts...)
 }
 
 // compareIn does the work of Compare in the bare repo at dir, which must
 // contain both commits.
-func (e *Engine) compareIn(ctx context.Context, dir, baseSHA, headSHA string) (*CompareResult, error) {
+func (e *Engine) compareIn(ctx context.Context, dir, baseSHA, headSHA string, opts ...DiffOption) (*CompareResult, error) {
 	// List commits in baseSHA..headSHA (up to 250 commits).
 	// A push controls the messages, so the log is streamed and capped. Over
 	// the cap, the result has the commits read so far.
@@ -192,7 +192,7 @@ func (e *Engine) compareIn(ctx context.Context, dir, baseSHA, headSHA string) (*
 	if err != nil {
 		return nil, fmt.Errorf("compare: %w", err)
 	}
-	diff, err := e.cappedDiff(ctx, dir, trees[diffBase], trees[headSHA], []string{"diff", "-M"}, diffBase, headSHA)
+	diff, err := e.cappedDiff(ctx, dir, trees[diffBase], trees[headSHA], []string{"diff", "-M"}, []string{diffBase, headSHA}, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("compare: %w", err)
 	}

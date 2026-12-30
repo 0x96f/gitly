@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { api } from "~/lib/api";
 import { ApiError } from "~/lib/api/client";
-import { preloadHighlightedPatch } from "~/lib/diffs";
+import { MAX_SSR_PRELOAD_BYTES, preloadHighlightedPatch } from "~/lib/diffs";
 import { getThemeMode } from "~/lib/theme";
 import type { BranchesResponse, ForksResponse, IssueDetailResponse, IssuesListResponse, PRDiffResponse, PullDetailResponse, PullsListResponse } from "~/lib/types/api";
 import type { BranchInfo } from "~/lib/types/git";
@@ -274,8 +274,15 @@ export const loadPullDetailFn = createServerFn({ method: "GET" })
     }
 
     const [diff, labels, collaborators] = await Promise.all([
+      // A larger patch comes back empty, and the browser fetches it.
       api.pulls
-        .diff(data.owner, data.repo, data.number, { cookie })
+        .diff(
+          data.owner,
+          data.repo,
+          data.number,
+          { maxPatchBytes: MAX_SSR_PRELOAD_BYTES },
+          { cookie },
+        )
         .catch(() => null),
       fetchLabelsSafe(data.owner, data.repo, cookie),
       fetchCollaboratorsSafe(data.owner, data.repo, cookie),
