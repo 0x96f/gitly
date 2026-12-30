@@ -2,12 +2,6 @@
 
 Work that is planned but not built yet.
 
-## Required approvals: remaining gaps
-
-Required approvals work, but these edges are known and not handled yet. See [docs/backend/issues-and-pulls.md](docs/backend/issues-and-pulls.md#required-approvals).
-
-- **Race when removing a reviewer.** Only users with write access may remove a reviewer who has already approved or requested changes. `handleSetPRReviewers` checks this against reviewer states it read before calling `SetPRReviewers`. If a review lands between the read and the save, an author without write access can remove that reviewer. Fix: move the check into the `SetPRReviewers` transaction, and pass in whether the caller can write.
-
 ## Backlog
 
 - **Replace refs can bypass protected branches** (security, fix first). The pre-receive hook in `backend/internal/protect/hook.go` runs `git merge-base --is-ancestor` and `git rev-list --merges`, and both follow `refs/replace/*`. Anyone with push access can push a replace ref that makes a rewritten commit look like a descendant of the branch, and then force-push past `block_force_pushes`. This was reproduced with the same `merge-base` command in a stand-in hook, not with Gitly's own hook. `require_linear_history` probably has the same gap, but that is not tested. Fix: set `GIT_NO_REPLACE_OBJECTS=1` on both hook commands, as `baseGitEnv` in `backend/internal/git/engine.go` does, and add a test for each rule.
