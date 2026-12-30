@@ -47,6 +47,10 @@ type BaseBranchRules struct {
 	RequireLinearHistory bool `json:"require_linear_history"`
 }
 
+// MergeBlockedAuthorAccessLost is the merge_blocked_reason of an open pull
+// request whose author can no longer read the head or base repository.
+const MergeBlockedAuthorAccessLost = "author_access_lost"
+
 // PRDiffResponse is the diff, mergeability, and inline comments of a pull request.
 type PRDiffResponse struct {
 	BaseSHA        string   `json:"base_sha"`
@@ -61,6 +65,9 @@ type PRDiffResponse struct {
 	FilesTruncated bool                    `json:"files_truncated"`
 	Files          []git.DiffFile          `json:"files"`
 	InlineComments []store.PRInlineComment `json:"inline_comments"`
+	// MergeBlockedReason says why Gitly refuses to merge. It is "" when there
+	// is no such reason, and for viewers without write access.
+	MergeBlockedReason string `json:"merge_blocked_reason"`
 }
 
 // PullUpdatedResponse is an updated pull request with the users mentioned in its body.

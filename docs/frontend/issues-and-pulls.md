@@ -44,7 +44,8 @@ The page computes `mergeable = diff?.mergeable ?? pull.mergeable` and takes `con
 - closed: a closed notice.
 - open: the approval progress when the repo requires approvals. Merge is disabled while approvals are unmet.
 - open and mergeable: a "no conflicts" message.
-- open and not mergeable: "Merge conflicts detected" with the conflicting file names. When the diff loaded and `conflict_files` is empty, the title is "Can't be merged here" instead, because the branches may share no history or the change may be too large ([backend git.md](../backend/git.md#merge-size-limit)). The merge button is disabled in both cases. The new PR page makes the same choice for its badge.
+- open and not mergeable: "Merge conflicts detected" with the conflicting file names. When the diff loaded and `conflict_files` is empty, the title is "Can't be merged here" instead, because the branches may share no history or the change may be too large ([backend git.md](../backend/git.md#merge-size-limit)). Users without `canWrite` are not told to merge locally. The merge button is disabled in both cases. The new PR page makes the same choice for its badge.
+- open, not mergeable, and `merge_blocked_reason` is `author_access_lost`: "Can't be merged here". The text says the author can no longer read the head repository or the base repository, so Gitly will not merge it. It gives no advice to merge locally and lists no conflicting files. The backend sends this reason only to writers.
 
 The merge form shows only when `canWrite` (`repo.viewer_can_write`) is true. Strategies are `merge`, `squash` and `rebase`. The default commit title is `<title> (#<number>)`, and an optional message can be added. "Delete branch" is offered only when the head branch is in the same repo. The call is `api.pulls.merge`. On success the updated PR goes to `onMerged`. Errors show inline.
 

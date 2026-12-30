@@ -145,7 +145,9 @@ func (s *Server) handleCreatePull(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, types.PullResponse{Pull: pr})
 }
 
-func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (*git.CompareResult, error) {
+// computePRDiff compares a pull request's base and head. authorAccessLost is
+// true when the PR is open and its head is no longer accessible to the author.
+func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (result *git.CompareResult, authorAccessLost bool, err error) {
 	prRef := fmt.Sprintf("refs/pull/%d/head", pr.Number)
 
 	if pr.State == "open" {
@@ -173,7 +175,7 @@ func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (*git
 			// handleMergePull refuses such a PR, so do not report it as mergeable.
 			cmp.Mergeable = false
 		}
-		return cmp, err
+		return cmp, !headAccessible, err
 	}
 
 	// Merged or closed PR: compare stored snapshot SHAs (prefer refs/pull/<n>/head if HeadSHA isn't found directly).
@@ -181,7 +183,8 @@ func (s *Server) computePRDiff(ctx context.Context, pr *store.PullRequest) (*git
 	if _, err := s.git.ResolveRef(ctx, pr.RepoID, headRef); err != nil {
 		headRef = prRef
 	}
-	return s.git.Compare(ctx, pr.RepoID, pr.BaseSHA, pr.RepoID, headRef)
+	result, err = s.git.Compare(ctx, pr.RepoID, pr.BaseSHA, pr.RepoID, headRef)
+	return result, false, err
 }
 
 func (s *Server) handleGetPull(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +206,7 @@ func (s *Server) handleGetPull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	commits := []git.CommitSummary{}
-	if cmp, err := s.computePRDiff(r.Context(), pr); err == nil && cmp != nil {
+	if cmp, _, err := s.computePRDiff(r.Context(), pr); err == nil && cmp != nil {
 		if cmp.Commits != nil {
 			commits = cmp.Commits
 		}
@@ -276,7 +279,7 @@ func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmp, err := s.computePRDiff(r.Context(), pr)
+	cmp, authorAccessLost, err := s.computePRDiff(r.Context(), pr)
 	if err != nil {
 		writeDiffError(w, err)
 		return
@@ -294,6 +297,12 @@ func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
 	if files == nil {
 		files = []git.DiffFile{}
 	}
+	// Only writers learn why a merge is blocked. Other readers should not
+	// learn about the author's repo access.
+	blockedReason := ""
+	if authorAccessLost && currentUser(r) != nil && repo.ViewerCanWrite {
+		blockedReason = types.MergeBlockedAuthorAccessLost
+	}
 
 	writeJSON(w, http.StatusOK, types.PRDiffResponse{
 		BaseSHA:        cmp.BaseSHA,
@@ -305,6 +314,8 @@ func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
 		FilesTruncated: cmp.FilesTruncated,
 		Files:          files,
 		InlineComments: inlineComments,
+
+		MergeBlockedReason: blockedReason,
 	})
 }
 
@@ -359,7 +370,7 @@ func (s *Server) handleUpdatePull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if updated.State == "open" {
-		if cmp, err := s.computePRDiff(r.Context(), updated); err == nil && cmp != nil {
+		if cmp, _, err := s.computePRDiff(r.Context(), updated); err == nil && cmp != nil {
 			updated.Mergeable = cmp.Mergeable
 		}
 	}

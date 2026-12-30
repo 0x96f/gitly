@@ -269,6 +269,8 @@ export interface PRDiffResponse {
   files_truncated: boolean;
   files: DiffFileStat[];
   inline_comments: PRInlineComment[];
+  /** "" when there is no reason, and for viewers without write access. */
+  merge_blocked_reason: "" | "author_access_lost";
 }
 
 export interface PullUpdatedResponse {

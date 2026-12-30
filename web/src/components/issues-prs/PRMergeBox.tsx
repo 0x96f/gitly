@@ -18,7 +18,7 @@ import {
 } from "~/components/ui";
 import { api } from "~/lib/api";
 import { ApiError } from "~/lib/api/client";
-import type { BaseBranchRules } from "~/lib/types/api";
+import type { BaseBranchRules, PRDiffResponse } from "~/lib/types/api";
 import type { MergeStrategy, PullRequest } from "~/lib/types/pull";
 import { AppLink } from "./AppLink";
 
@@ -29,6 +29,7 @@ export interface PRMergeBoxProps {
   mergeable: boolean;
   /** Undefined when the diff did not load, so the list is unknown. */
   conflictFiles?: string[];
+  mergeBlockedReason?: PRDiffResponse["merge_blocked_reason"];
   canWrite: boolean;
   viewerIsOwner?: boolean;
   baseBranchRules?: BaseBranchRules;
@@ -64,6 +65,7 @@ export function PRMergeBox({
   pull,
   mergeable,
   conflictFiles,
+  mergeBlockedReason,
   canWrite,
   viewerIsOwner = false,
   baseBranchRules,
@@ -231,6 +233,37 @@ export function PRMergeBox({
   // No conflict files on a branch that cannot merge means the server cannot
   // merge it at all, for example without shared history.
   const cannotMergeHere = !mergeable && conflictFiles?.length === 0;
+  // Gitly refuses this merge on purpose, so resolving conflicts would not help.
+  const authorAccessLost =
+    !mergeable && mergeBlockedReason === "author_access_lost";
+
+  const baseBranch = (
+    <code className="font-mono text-foreground-target-branch">
+      {pull.base_branch}
+    </code>
+  );
+  let blockedTitle = "Merge conflicts detected";
+  let blockedBody = (
+    <>Resolve conflicts in the head branch before merging into {baseBranch}.</>
+  );
+  if (authorAccessLost) {
+    blockedTitle = "Can't be merged here";
+    blockedBody = (
+      <>
+        The pull request author can no longer read the head repository or the
+        base repository, so Gitly will not merge it.
+      </>
+    );
+  } else if (cannotMergeHere) {
+    blockedTitle = "Can't be merged here";
+    blockedBody = (
+      <>
+        Gitly can't merge this branch into {baseBranch}. The branches may share
+        no history, or the change may be too large.
+        {canWrite ? " Merge it locally and push the result." : null}
+      </>
+    );
+  }
 
   const activeStrategy =
     STRATEGIES.find((s) => s.value === strategy) ?? STRATEGIES[0];
@@ -264,22 +297,10 @@ export function PRMergeBox({
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-semibold text-foreground-danger">
-                {cannotMergeHere
-                  ? "Can't be merged here"
-                  : "Merge conflicts detected"}
+                {blockedTitle}
               </div>
-              <p className="text-xs text-foreground-muted">
-                {cannotMergeHere
-                  ? "Gitly can't merge this branch into "
-                  : "Resolve conflicts in the head branch before merging into "}
-                <code className="font-mono text-foreground-target-branch">
-                  {pull.base_branch}
-                </code>
-                {cannotMergeHere
-                  ? ". The branches may share no history, or the change may be too large. Merge it locally and push the result."
-                  : "."}
-              </p>
-              {conflictFiles && conflictFiles.length > 0 ? (
+              <p className="text-xs text-foreground-muted">{blockedBody}</p>
+              {!authorAccessLost && conflictFiles && conflictFiles.length > 0 ? (
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {conflictFiles.map((file) => (
                     <span

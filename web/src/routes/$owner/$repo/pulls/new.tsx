@@ -31,10 +31,13 @@ import {
 } from "~/components/ui";
 import { api } from "~/lib/api";
 import { ApiError } from "~/lib/api/client";
-import { DiffWorkerProvider } from "~/lib/diffs";
+import {
+  DiffWorkerProvider,
+  getTruncatedDiffMessage,
+  TOO_MANY_FILES_LABEL,
+} from "~/lib/diffs";
 import { useTheme } from "~/lib/theme";
 import type { CompareResponse } from "~/lib/types/api";
-import { getTruncatedDiffMessage, TOO_MANY_FILES_LABEL } from "~/lib/diffs";
 import type { BranchInfo } from "~/lib/types/git";
 import type { Repo } from "~/lib/types/repo";
 import type { User } from "~/lib/types/user";

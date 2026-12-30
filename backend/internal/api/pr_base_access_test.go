@@ -82,6 +82,27 @@ func TestCrossForkPRStopsSyncingAfterAuthorLosesBaseAccess(t *testing.T) {
 		return decodeMap(t, data)["pull"].(map[string]any)["head_sha"].(string)
 	}
 
+	// Dana can read b but not write to it.
+	createUserViaAdmin(t, boss, "dana", "dana@example.com", "Password123!", "user")
+	dana := env.newClient()
+	dana.login("dana", "Password123!")
+	resp, data = olivia.do(http.MethodPost, "/api/v1/repos/olivia/b/collaborators", map[string]string{"username": "dana", "permission": "read"}, nil)
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		t.Fatalf("add reader: %d %s", resp.StatusCode, data)
+	}
+	checkBlocked := func(step string, viewer *apiClient, mergeable bool, reason string) {
+		t.Helper()
+		resp, data := viewer.do(http.MethodGet, fmt.Sprintf("/api/v1/repos/olivia/b/pulls/%d/diff", number), nil, nil)
+		expectStatus(t, step, resp, data, http.StatusOK, "")
+		body := decodeMap(t, data)
+		if got, ok := body["merge_blocked_reason"].(string); !ok || got != reason {
+			t.Fatalf("%s: merge_blocked_reason = %#v, want %q", step, body["merge_blocked_reason"], reason)
+		}
+		if got := body["mergeable"]; got != mergeable {
+			t.Fatalf("%s: mergeable = %v, want %v", step, got, mergeable)
+		}
+	}
+
 	// Control: while carl can read b, a push to the fork syncs the PR.
 	allowed := prBaseCommit(t, fDir, "feat", "first\nallowed\n", "Allowed commit")
 	if got := pullRef(); got != allowed {
@@ -90,6 +111,8 @@ func TestCrossForkPRStopsSyncingAfterAuthorLosesBaseAccess(t *testing.T) {
 	if got := pullHeadSHA("get PR before removal"); got != allowed {
 		t.Fatalf("PR head_sha did not sync while author had access: got %s, want %s", got, allowed)
 	}
+
+	checkBlocked("writer diff of ordinary PR", olivia, true, "")
 
 	// Olivia removes carl. Carl keeps his fork and pushes another commit.
 	resp, data = olivia.do(http.MethodDelete, "/api/v1/repos/olivia/b/collaborators/carl", nil, nil)
@@ -104,6 +127,10 @@ func TestCrossForkPRStopsSyncingAfterAuthorLosesBaseAccess(t *testing.T) {
 	if got := pullHeadSHA("get PR after removal"); got != allowed {
 		t.Fatalf("PR head_sha moved after author lost base access: got %s, want %s (late %s)", got, allowed, late)
 	}
+
+	// Only writers learn why the PR cannot be merged.
+	checkBlocked("writer diff after removal", olivia, false, "author_access_lost")
+	checkBlocked("reader diff after removal", dana, false, "")
 
 	// The owner's merge is refused before any sync.
 	resp, data = olivia.do(http.MethodPost, fmt.Sprintf("/api/v1/repos/olivia/b/pulls/%d/merge", number), map[string]any{"strategy": "merge"}, nil)

@@ -944,6 +944,7 @@ function PullDetailPage() {
                 pull={pull}
                 mergeable={mergeable}
                 conflictFiles={conflictFiles}
+                mergeBlockedReason={diff?.merge_blocked_reason}
                 canWrite={repoData.viewer_can_write}
                 viewerIsOwner={repoData.viewer_is_owner}
                 baseBranchRules={loaderData.detail?.base_branch_rules}
