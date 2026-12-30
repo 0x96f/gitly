@@ -32,12 +32,18 @@ type sshPushEnv struct {
 	work    string
 }
 
-func newSSHPushEnv(t *testing.T, rules []protect.Rule, hooksDir string) *sshPushEnv {
+// newSSHPushEnv starts the server and clones the repo. A tweak can change the
+// server before it serves.
+func newSSHPushEnv(t *testing.T, rules []protect.Rule, hooksDir string, tweak ...func(*Server)) *sshPushEnv {
 	t.Helper()
 	keyPath, _, fp := generateTestClientKey(t)
 	backend := newMockSSHBackend()
 	backend.addKey(fp, 1)
-	addr := startRevocationTestServer(t, backend, nil)
+	addr := startRevocationTestServer(t, backend, func(s *Server) {
+		for _, f := range tweak {
+			f(s)
+		}
+	})
 	setSSHRepoPushRules(backend, rules, hooksDir)
 	_, portStr, _ := net.SplitHostPort(addr)
 	port, _ := strconv.Atoi(portStr)

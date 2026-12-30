@@ -302,6 +302,7 @@ func (s *Server) handleGetPullDiff(w http.ResponseWriter, r *http.Request) {
 		ConflictFiles:  conflictFiles,
 		Patch:          cmp.Patch,
 		PatchTruncated: cmp.PatchTruncated,
+		FilesTruncated: cmp.FilesTruncated,
 		Files:          files,
 		InlineComments: inlineComments,
 	})
@@ -917,6 +918,11 @@ func (s *Server) handleMergePull(w http.ResponseWriter, r *http.Request) {
 		0,
 		"",
 	)
+	if errors.Is(err, git.ErrMergeTooLarge) {
+		// No branch has moved, and the pull request stays open.
+		writeError(w, http.StatusUnprocessableEntity, "this pull request has too many changed files to merge here; merge it locally and push the result")
+		return
+	}
 	if err != nil {
 		writeGitError(w, err)
 		return

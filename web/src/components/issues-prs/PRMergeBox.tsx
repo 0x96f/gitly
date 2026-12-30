@@ -27,7 +27,8 @@ export interface PRMergeBoxProps {
   repo: string;
   pull: PullRequest;
   mergeable: boolean;
-  conflictFiles: string[];
+  /** Undefined when the diff did not load, so the list is unknown. */
+  conflictFiles?: string[];
   canWrite: boolean;
   viewerIsOwner?: boolean;
   baseBranchRules?: BaseBranchRules;
@@ -227,6 +228,10 @@ export function PRMergeBox({
     }
   };
 
+  // No conflict files on a branch that cannot merge means the server cannot
+  // merge it at all, for example without shared history.
+  const cannotMergeHere = !mergeable && conflictFiles?.length === 0;
+
   const activeStrategy =
     STRATEGIES.find((s) => s.value === strategy) ?? STRATEGIES[0];
 
@@ -259,16 +264,22 @@ export function PRMergeBox({
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-semibold text-foreground-danger">
-                Merge conflicts detected
+                {cannotMergeHere
+                  ? "Can't be merged here"
+                  : "Merge conflicts detected"}
               </div>
               <p className="text-xs text-foreground-muted">
-                Resolve conflicts in the head branch before merging into{" "}
+                {cannotMergeHere
+                  ? "Gitly can't merge this branch into "
+                  : "Resolve conflicts in the head branch before merging into "}
                 <code className="font-mono text-foreground-target-branch">
                   {pull.base_branch}
                 </code>
-                .
+                {cannotMergeHere
+                  ? ". The branches may share no history, or the change may be too large. Merge it locally and push the result."
+                  : "."}
               </p>
-              {conflictFiles.length > 0 ? (
+              {conflictFiles && conflictFiles.length > 0 ? (
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {conflictFiles.map((file) => (
                     <span

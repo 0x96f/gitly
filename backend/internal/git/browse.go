@@ -140,17 +140,23 @@ var (
 	treeRecords = recordFormat{fieldSep: 0, recordSep: 0, maxFields: 1}
 )
 
-// scanRecords streams git output from the repo, reads at most limit bytes,
-// and calls fn with the fields of each record. Each field keeps at most
-// maxLogField bytes (or f.maxField when set). If fn returns false, git is
-// stopped. When the output goes over limit, fn gets the cut record with cut
-// set to true, and scanRecords returns truncated true and no error.
+// scanRecords is scanRecordsIn for a repo ID.
 func (e *Engine) scanRecords(ctx context.Context, repoID int64, limit int64, f recordFormat, fn func(fields [][]byte, cut bool) bool, args ...string) (truncated bool, err error) {
+	return scanRecordsIn(ctx, e.RepoPath(repoID), limit, f, fn, args...)
+}
+
+// scanRecordsIn streams git output from the bare repo at dir, reads at most
+// limit bytes, and calls fn with the fields of each record. Each field keeps
+// at most maxLogField bytes (or f.maxField when set). If fn returns false,
+// git is stopped. When the output goes over limit, fn gets the cut record
+// with cut set to true, and scanRecordsIn returns truncated true and no
+// error.
+func scanRecordsIn(ctx context.Context, dir string, limit int64, f recordFormat, fn func(fields [][]byte, cut bool) bool, args ...string) (truncated bool, err error) {
 	maxField := f.maxField
 	if maxField <= 0 {
 		maxField = maxLogField
 	}
-	err = e.streamRepo(ctx, repoID, limit, func(r io.Reader) error {
+	err = streamGit(ctx, "", nil, nil, limit, func(r io.Reader) error {
 		sc := &recordScanner{
 			r:         bufio.NewReaderSize(r, streamBufferSize),
 			fieldSep:  f.fieldSep,
@@ -171,7 +177,7 @@ func (e *Engine) scanRecords(ctx context.Context, repoID int64, limit int64, f r
 				return errStopReading
 			}
 		}
-	}, args...)
+	}, append([]string{"--git-dir=" + dir}, args...)...)
 	if errors.Is(err, ErrOutputTooLarge) {
 		return true, nil
 	}
@@ -256,14 +262,19 @@ func indexSep(buf []byte, a, b byte) int {
 	return i
 }
 
-// logCommits runs git log with commitLogFormat or commitSummaryFormat and
-// parses the commits as they stream. Output over limit is not an error:
-// the commits read so far are returned with truncated set to true. With
-// keepCut, the commit that was cut is returned too if its SHA was read. Its
-// fields after the cut, including its parents, are empty.
+// logCommits is logCommitsIn for a repo ID.
 func (e *Engine) logCommits(ctx context.Context, repoID int64, limit int64, keepCut bool, args ...string) (commits []CommitSummary, truncated bool, err error) {
+	return logCommitsIn(ctx, e.RepoPath(repoID), limit, keepCut, args...)
+}
+
+// logCommitsIn runs git log in the bare repo at dir with commitLogFormat or
+// commitSummaryFormat and parses the commits as they stream. Output over
+// limit is not an error: the commits read so far are returned with truncated
+// set to true. With keepCut, the commit that was cut is returned too if its
+// SHA was read. Its fields after the cut, including its parents, are empty.
+func logCommitsIn(ctx context.Context, dir string, limit int64, keepCut bool, args ...string) (commits []CommitSummary, truncated bool, err error) {
 	commits = []CommitSummary{}
-	truncated, err = e.scanRecords(ctx, repoID, limit, commitRecords, func(fields [][]byte, cut bool) bool {
+	truncated, err = scanRecordsIn(ctx, dir, limit, commitRecords, func(fields [][]byte, cut bool) bool {
 		if cut && !keepCut {
 			return false
 		}
@@ -849,47 +860,105 @@ func (e *Engine) GetCommitDiff(ctx context.Context, repoID int64, sha string) (*
 		return nil, ErrNotFound
 	}
 
-	files, patch, truncated, err := e.cappedDiff(ctx, e.RepoPath(repoID),
-		[]string{"diff-tree", "--root", "--no-commit-id", "-r", "-M", "-m", "--first-parent"}, resolved)
+	dir := e.RepoPath(repoID)
+	oldTree, newTree, err := firstParentTrees(ctx, dir, resolved)
+	if err != nil {
+		return nil, err
+	}
+	// A merge commit is diffed against its first parent only. The older
+	// "-m --first-parent" does not do that: git diff-tree then lists the
+	// changes against every parent, and only the first one was counted.
+	diff, err := e.cappedDiff(ctx, dir, oldTree, newTree,
+		[]string{"diff-tree", "--root", "--no-commit-id", "-r", "-M", "--diff-merges=first-parent"}, resolved)
 	if err != nil {
 		return nil, err
 	}
 	return &CommitDetail{
 		Commit:         commits[0],
-		Patch:          patch,
-		PatchTruncated: truncated,
-		Files:          files,
+		Patch:          diff.patch,
+		PatchTruncated: diff.patchTruncated,
+		FilesTruncated: diff.filesTruncated,
+		Files:          diff.files,
 	}, nil
 }
 
+// maxParentListOutput caps the parent list of one commit, about 25k parents.
+const maxParentListOutput = 1 << 20
+
+// firstParentTrees returns the trees that git diff-tree --root
+// --diff-merges=first-parent compares for a commit: its first parent's and
+// its own. parentTree is "" for a root commit. The parent comes from its own
+// git log and not from a parsed commit record, because a record that was cut
+// by the log cap has no parents and would look like a root commit.
+func firstParentTrees(ctx context.Context, dir, sha string) (parentTree, tree string, err error) {
+	out, err := gitDirCapped(ctx, dir, maxParentListOutput, "log", "-1", "--format=%T %P", sha)
+	if err != nil {
+		return "", "", fmt.Errorf("read parents of %s: %w", sha, err)
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) == 0 {
+		return "", "", fmt.Errorf("commit %s has no tree", sha)
+	}
+	if len(ids) == 1 {
+		return "", ids[0], nil
+	}
+	trees, err := commitTrees(ctx, dir, ids[1])
+	if err != nil {
+		return "", "", err
+	}
+	return trees[ids[1]], ids[0], nil
+}
+
+// diffOutput is the result of cappedDiff.
+type diffOutput struct {
+	files          []DiffFile
+	patch          string
+	patchTruncated bool
+	filesTruncated bool
+}
+
 // cappedDiff runs a diff command (cmd, then a mode, then revs) against the
-// bare repo at dir three times: name-status, numstat, and patch. The file
-// lists are capped at listLimit, and going over it is an error that wraps
-// ErrOutputTooLarge. The patch is capped at patchLimit. Going over that is
-// not an error: the files are still returned, with an empty patch and
-// truncated set to true.
-func (e *Engine) cappedDiff(ctx context.Context, dir string, cmd []string, revs ...string) (files []DiffFile, patch string, truncated bool, err error) {
+// bare repo at dir three times: name-status, numstat, and patch. oldTree and
+// newTree are the trees that the command compares.
+//
+// The changed files are counted first. Over maxDiffFiles, git diff does not
+// run, because it would hold every changed path in memory. The result then
+// has no files and no patch, with filesTruncated and patchTruncated set.
+//
+// The file lists are capped at listLimit, and going over it is an error that
+// wraps ErrOutputTooLarge. The patch is capped at patchLimit. Going over
+// that is not an error: the files are still returned, with an empty patch
+// and patchTruncated set.
+func (e *Engine) cappedDiff(ctx context.Context, dir, oldTree, newTree string, cmd []string, revs ...string) (diffOutput, error) {
+	_, tooMany, err := e.countChangedFiles(ctx, dir, oldTree, newTree, e.maxDiffFiles)
+	if err != nil {
+		return diffOutput{}, err
+	}
+	if tooMany {
+		return diffOutput{files: []DiffFile{}, patchTruncated: true, filesTruncated: true}, nil
+	}
+
 	run := func(limit int64, mode ...string) ([]byte, error) {
 		args := append(append(append([]string{}, cmd...), mode...), revs...)
 		return gitDirCapped(ctx, dir, limit, args...)
 	}
 	nameStatusOut, err := run(e.listLimit, "--name-status", "-z")
 	if err != nil {
-		return nil, "", false, fmt.Errorf("diff name-status: %w", err)
+		return diffOutput{}, fmt.Errorf("diff name-status: %w", err)
 	}
 	numstatOut, err := run(e.listLimit, "--numstat", "-z")
 	if err != nil {
-		return nil, "", false, fmt.Errorf("diff numstat: %w", err)
+		return diffOutput{}, fmt.Errorf("diff numstat: %w", err)
 	}
-	files = parseDiffFiles(nameStatusOut, numstatOut)
+	files := parseDiffFiles(nameStatusOut, numstatOut)
 	patchOut, err := run(e.patchLimit, "-p")
 	if errors.Is(err, ErrOutputTooLarge) {
-		return files, "", true, nil
+		return diffOutput{files: files, patchTruncated: true}, nil
 	}
 	if err != nil {
-		return nil, "", false, fmt.Errorf("diff patch: %w", err)
+		return diffOutput{}, fmt.Errorf("diff patch: %w", err)
 	}
-	return files, string(patchOut), false, nil
+	return diffOutput{files: files, patch: string(patchOut)}, nil
 }
 
 // WriteArchive streams a tar.gz or zip archive of ref to w.
@@ -954,20 +1023,6 @@ func (e *Engine) checkArchiveFileCount(ctx context.Context, repoID int64, sha st
 		return fmt.Errorf("archive has more than %d files: %w", maxArchiveEntries, ErrOutputTooLarge)
 	}
 	return nil
-}
-
-func parseCommitLog(raw []byte) []CommitSummary {
-	commits := []CommitSummary{}
-	for _, rec := range bytes.Split(raw, []byte{0x1e}) {
-		trimmed := bytes.TrimSpace(rec)
-		if len(trimmed) == 0 {
-			continue
-		}
-		if c, ok := commitFromFields(bytes.Split(rec, []byte{0x1f}), false); ok {
-			commits = append(commits, c)
-		}
-	}
-	return commits
 }
 
 // commitFromFields builds a commit from the fields of one commitLogFormat

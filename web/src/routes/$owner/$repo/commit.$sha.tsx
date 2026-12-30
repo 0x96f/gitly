@@ -4,6 +4,7 @@ import { Check, Code2, Copy, GitCommitHorizontal } from "lucide-react";
 import { DiffViewer } from "~/components/code";
 import { encodeRefSplat } from "~/components/repo";
 import { Avatar, buttonVariants, RelativeTime } from "~/components/ui";
+import { getTruncatedDiffMessage, TOO_MANY_FILES_LABEL } from "~/lib/diffs";
 import { getRepoCommitDetailFn } from "~/lib/repo-server";
 import { useTheme } from "~/lib/theme";
 
@@ -137,15 +138,23 @@ function RepoCommitDetailPage() {
             <RelativeTime date={commit.authored_at} />
 
             <span className="text-border-strong">·</span>
-            <span className="tabular-nums text-foreground-default">
-              {stats.files} {stats.files === 1 ? "file" : "files"} changed
-            </span>
-            <span className="font-mono font-medium text-foreground-success tabular-nums">
-              +{stats.additions}
-            </span>
-            <span className="font-mono font-medium text-foreground-danger tabular-nums">
-              -{stats.deletions}
-            </span>
+            {detail.files_truncated ? (
+              <span className="text-foreground-default">
+                {TOO_MANY_FILES_LABEL}
+              </span>
+            ) : (
+              <>
+                <span className="tabular-nums text-foreground-default">
+                  {stats.files} {stats.files === 1 ? "file" : "files"} changed
+                </span>
+                <span className="font-mono font-medium text-foreground-success tabular-nums">
+                  +{stats.additions}
+                </span>
+                <span className="font-mono font-medium text-foreground-danger tabular-nums">
+                  -{stats.deletions}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-foreground-subtle">
@@ -194,9 +203,7 @@ function RepoCommitDetailPage() {
         prerenderedByFile={prerenderedByFile}
         showFileTree
         emptyMessage={
-          detail.patch_truncated
-            ? "This diff is too large to display."
-            : "No file changes in this commit."
+          getTruncatedDiffMessage(detail) ?? "No file changes in this commit."
         }
       />
     </div>

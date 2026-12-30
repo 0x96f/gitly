@@ -34,6 +34,7 @@ import { ApiError } from "~/lib/api/client";
 import { DiffWorkerProvider } from "~/lib/diffs";
 import { useTheme } from "~/lib/theme";
 import type { CompareResponse } from "~/lib/types/api";
+import { getTruncatedDiffMessage, TOO_MANY_FILES_LABEL } from "~/lib/diffs";
 import type { BranchInfo } from "~/lib/types/git";
 import type { Repo } from "~/lib/types/repo";
 import type { User } from "~/lib/types/user";
@@ -521,7 +522,9 @@ function NewPullPage() {
                 ) : (
                   <Badge variant="danger">
                     <AlertTriangle className="size-3" />
-                    Merge conflicts
+                    {compare.conflict_files.length === 0
+                      ? "Can't be merged here"
+                      : "Merge conflicts"}
                   </Badge>
                 )
               ) : null}
@@ -544,21 +547,30 @@ function NewPullPage() {
                 </strong>{" "}
                 {compare.commits.length === 1 ? "commit" : "commits"}
               </span>
-              <span className="inline-flex items-center gap-1">
-                <FileDiff className="size-3.5 text-foreground-subtle" />
-                <strong className="font-mono text-foreground-default">
-                  {compare.files.length}
-                </strong>{" "}
-                {compare.files.length === 1 ? "file" : "files"} changed
-              </span>
-              <span className="font-mono">
-                <span className="text-foreground-success">
-                  +{diffTotals.additions}
-                </span>{" "}
-                <span className="text-foreground-danger">
-                  -{diffTotals.deletions}
+              {compare.files_truncated ? (
+                <span className="inline-flex items-center gap-1">
+                  <FileDiff className="size-3.5 text-foreground-subtle" />
+                  {TOO_MANY_FILES_LABEL}
                 </span>
-              </span>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1">
+                    <FileDiff className="size-3.5 text-foreground-subtle" />
+                    <strong className="font-mono text-foreground-default">
+                      {compare.files.length}
+                    </strong>{" "}
+                    {compare.files.length === 1 ? "file" : "files"} changed
+                  </span>
+                  <span className="font-mono">
+                    <span className="text-foreground-success">
+                      +{diffTotals.additions}
+                    </span>{" "}
+                    <span className="text-foreground-danger">
+                      -{diffTotals.deletions}
+                    </span>
+                  </span>
+                </>
+              )}
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-foreground-subtle sm:ml-auto">
                 <span className="text-foreground-pull-branch">
                   {isCrossFork
@@ -696,9 +708,11 @@ function NewPullPage() {
             >
               <FileDiff className="size-3.5" />
               <span>Files changed</span>
-              <span className="font-mono text-[11px] text-foreground-subtle">
-                {compare.files.length}
-              </span>
+              {compare.files_truncated ? null : (
+                <span className="font-mono text-[11px] text-foreground-subtle">
+                  {compare.files.length}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -751,9 +765,8 @@ function NewPullPage() {
                 theme={themeMode}
                 showFileTree={compare.files.length > 1}
                 emptyMessage={
-                  compare.patch_truncated
-                    ? "This diff is too large to display."
-                    : "No textual diff between the selected branches."
+                  getTruncatedDiffMessage(compare) ??
+                  "No textual diff between the selected branches."
                 }
               />
             </DiffWorkerProvider>

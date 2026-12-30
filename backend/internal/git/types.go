@@ -96,8 +96,13 @@ type CommitDetail struct {
 	Commit CommitSummary `json:"commit"`
 	Patch  string        `json:"patch"`
 	// PatchTruncated is true when the patch was over the patch cap. Patch is
-	// then empty, but Files still lists every file with its stats.
-	PatchTruncated bool       `json:"patch_truncated"`
+	// then empty, but Files still lists every file with its stats, unless
+	// FilesTruncated is also true.
+	PatchTruncated bool `json:"patch_truncated"`
+	// FilesTruncated is true when the diff changed more files than the
+	// server's limit. Files and Patch are then empty, and PatchTruncated is
+	// also true.
+	FilesTruncated bool       `json:"files_truncated"`
 	Files          []DiffFile `json:"files"`
 }
 
@@ -110,7 +115,12 @@ type CompareResult struct {
 	Commits       []CommitSummary `json:"commits"`
 	Patch         string          `json:"patch"`
 	// PatchTruncated is true when the patch was over the patch cap. Patch is
-	// then empty, but Files still lists every file with its stats.
-	PatchTruncated bool       `json:"patch_truncated"`
+	// then empty, but Files still lists every file with its stats, unless
+	// FilesTruncated is also true.
+	PatchTruncated bool `json:"patch_truncated"`
+	// FilesTruncated is true when the diff changed more files than the
+	// server's limit. Files and Patch are then empty, and PatchTruncated is
+	// also true.
+	FilesTruncated bool       `json:"files_truncated"`
 	Files          []DiffFile `json:"files"`
 }

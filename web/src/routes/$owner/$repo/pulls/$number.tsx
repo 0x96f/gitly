@@ -47,7 +47,12 @@ import {
 } from "~/components/ui";
 import { api } from "~/lib/api";
 import { ApiError } from "~/lib/api/client";
-import { DiffWorkerProvider, getFileDiffAnchorId } from "~/lib/diffs";
+import {
+  DiffWorkerProvider,
+  getFileDiffAnchorId,
+  getTruncatedDiffMessage,
+  TOO_MANY_FILES_LABEL,
+} from "~/lib/diffs";
 import { useTheme } from "~/lib/theme";
 import type { PRComment, PRInlineComment, PRReview, PRReviewState, PullRequest } from "~/lib/types/pull";
 import type { User } from "~/lib/types/user";
@@ -305,7 +310,8 @@ function PullDetailPage() {
     ? `${pull.head_repo_owner}:${pull.head_branch}`
     : pull.head_branch;
   const mergeable = diff?.mergeable ?? pull.mergeable;
-  const conflictFiles = diff?.conflict_files ?? [];
+  // Stays undefined when the diff did not load.
+  const conflictFiles = diff?.conflict_files;
 
   const setTab = (nextTab: PullTab) => {
     void navigate({
@@ -780,9 +786,11 @@ function PullDetailPage() {
             >
               <FileDiff className="size-3.5" />
               <span>Files changed</span>
-              <span className="rounded-full bg-background-inset leading-none px-1.5 py-0.2 font-mono text-[11px] text-foreground-subtle">
-                {diffFiles.length}
-              </span>
+              {diff?.files_truncated ? null : (
+                <span className="rounded-full bg-background-inset leading-none px-1.5 py-0.2 font-mono text-[11px] text-foreground-subtle">
+                  {diffFiles.length}
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -1145,18 +1153,26 @@ function PullDetailPage() {
             {/* Top review action bar */}
             <div className="tngl-card flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
               <div className="flex flex-wrap items-center gap-3 text-xs">
-                <span className="font-semibold text-foreground-default">
-                  {diffFiles.length} {diffFiles.length === 1 ? "file" : "files"}{" "}
-                  changed
-                </span>
-                <span className="font-mono">
-                  <span className="font-medium text-foreground-success">
-                    +{diffStats.additions}
-                  </span>{" "}
-                  <span className="font-medium text-foreground-danger">
-                    -{diffStats.deletions}
+                {diff?.files_truncated ? (
+                  <span className="font-semibold text-foreground-default">
+                    {TOO_MANY_FILES_LABEL}
                   </span>
-                </span>
+                ) : (
+                  <>
+                    <span className="font-semibold text-foreground-default">
+                      {diffFiles.length}{" "}
+                      {diffFiles.length === 1 ? "file" : "files"} changed
+                    </span>
+                    <span className="font-mono">
+                      <span className="font-medium text-foreground-success">
+                        +{diffStats.additions}
+                      </span>{" "}
+                      <span className="font-medium text-foreground-danger">
+                        -{diffStats.deletions}
+                      </span>
+                    </span>
+                  </>
+                )}
                 {inlineComments.length > 0 ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-background-inset px-2 py-0.5 text-[11px] font-medium text-foreground-muted">
                     <MessageSquare className="size-3" />
@@ -1208,9 +1224,8 @@ function PullDetailPage() {
                 onToggleResolve={handleToggleResolveInline}
                 onDeleteInlineComment={handleDeleteInlineComment}
                 emptyMessage={
-                  diff?.patch_truncated
-                    ? "This diff is too large to display."
-                    : "No file changes in this pull request."
+                  getTruncatedDiffMessage(diff) ??
+                  "No file changes in this pull request."
                 }
               />
             </DiffWorkerProvider>

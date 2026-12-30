@@ -462,6 +462,7 @@ func (s *Server) handleRepoCommitDetail(w http.ResponseWriter, r *http.Request) 
 		Commit:         detail.Commit,
 		Patch:          detail.Patch,
 		PatchTruncated: detail.PatchTruncated,
+		FilesTruncated: detail.FilesTruncated,
 		Files:          detail.Files,
 	})
 }
@@ -634,6 +635,7 @@ func (s *Server) handleRepoCompare(w http.ResponseWriter, r *http.Request) {
 		Commits:        cmp.Commits,
 		Patch:          cmp.Patch,
 		PatchTruncated: cmp.PatchTruncated,
+		FilesTruncated: cmp.FilesTruncated,
 		Files:          cmp.Files,
 	})
 }

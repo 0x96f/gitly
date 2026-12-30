@@ -140,6 +140,11 @@ export interface CommitDetail {
   patch: string;
   /** True when the patch was over the server's size cap; patch is then "". */
   patch_truncated: boolean;
+  /**
+   * True when the diff changes more files than the server's limit. files is
+   * then [], patch is "", and patch_truncated is also true.
+   */
+  files_truncated: boolean;
   files: DiffFileStat[];
 }
 
@@ -160,6 +165,11 @@ export interface CompareResponse {
   patch: string;
   /** True when the patch was over the server's size cap; patch is then "". */
   patch_truncated: boolean;
+  /**
+   * True when the diff changes more files than the server's limit. files is
+   * then [], patch is "", and patch_truncated is also true.
+   */
+  files_truncated: boolean;
   files: DiffFileStat[];
 }
 
@@ -252,6 +262,11 @@ export interface PRDiffResponse {
   patch: string;
   /** True when the patch was over the server's size cap; patch is then "". */
   patch_truncated: boolean;
+  /**
+   * True when the diff changes more files than the server's limit. files is
+   * then [], patch is "", and patch_truncated is also true.
+   */
+  files_truncated: boolean;
   files: DiffFileStat[];
   inline_comments: PRInlineComment[];
 }

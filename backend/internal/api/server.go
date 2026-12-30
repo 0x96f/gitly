@@ -242,6 +242,14 @@ func (s *Server) WaitBackground(ctx context.Context) error {
 	}
 }
 
+// BeginShutdown gives running and new Git HTTP pushes a few seconds to
+// finish before they are stopped. It returns at once. Register it with
+// http.Server.RegisterOnShutdown, because Shutdown waits for a slow push but
+// does not stop it.
+func (s *Server) BeginShutdown() {
+	s.gitHTTP.BeginShutdown()
+}
+
 // Transport returns the shared Git HTTP/SSH backend adapter.
 func (s *Server) Transport() *TransportAdapter {
 	return s.transport

@@ -49,24 +49,63 @@ func (e *Engine) CheckMergeable(ctx context.Context, repoID int64, baseSHA, head
 		return false, nil, err
 	}
 
-	return checkMergeableIn(ctx, e.RepoPath(repoID), baseSHA, headSHA)
+	// Resolve refs once, so the merge that runs is the merge that was
+	// checked, even when a push moves the ref in between.
+	base, err := e.ResolveRef(ctx, repoID, baseSHA)
+	if err != nil {
+		return false, nil, err
+	}
+	head, err := e.ResolveRef(ctx, repoID, headSHA)
+	if err != nil {
+		return false, nil, err
+	}
+	return e.checkMergeableIn(ctx, e.RepoPath(repoID), base, head)
 }
 
 // checkMergeableIn runs the CheckMergeable test against the bare repo at
-// dir. merge-tree --write-tree writes the merged trees and blobs into dir.
-func checkMergeableIn(ctx context.Context, dir, baseSHA, headSHA string) (bool, []string, error) {
-	out, err := gitDir(ctx, dir, "merge-tree", "--write-tree", "--name-only", baseSHA, headSHA)
-	if err == nil {
-		return true, []string{}, nil
+// dir. Both commits must be full SHAs. merge-tree --write-tree writes the
+// merged trees and blobs into dir.
+func (e *Engine) checkMergeableIn(ctx context.Context, dir, baseSHA, headSHA string) (bool, []string, error) {
+	if err := e.checkMergeSize(ctx, dir, baseSHA, headSHA); err != nil {
+		return false, []string{}, err
 	}
-
-	var ge *gitError
-	if errors.As(err, &ge) && ge.exitCode == 1 {
-		conflicts := parseMergeTreeConflicts(out)
+	_, conflicts, err := mergeTree(ctx, dir, baseSHA, headSHA)
+	if errors.Is(err, ErrConflict) {
 		return false, conflicts, nil
 	}
+	if err != nil {
+		return false, []string{}, err
+	}
+	return true, []string{}, nil
+}
 
-	return false, []string{}, fmt.Errorf("merge-tree failed: %w", err)
+// maxMergeTreeOutput caps the output of one git merge-tree, which lists the
+// conflicting files.
+const maxMergeTreeOutput = 64 << 20
+
+// mergeTree runs git merge-tree --write-tree in the bare repo at dir and
+// returns the merged tree. On a conflict it returns ErrConflict and the
+// conflicting files. Git holds every changed path of the merge in memory, so
+// the caller must first check the size with checkMergeSize or
+// checkMergeSides.
+func mergeTree(ctx context.Context, dir string, args ...string) (tree string, conflicts []string, err error) {
+	args = append([]string{"merge-tree", "--write-tree", "--name-only", "--no-messages"}, args...)
+	out, err := gitDirCapped(ctx, dir, maxMergeTreeOutput, args...)
+	if errors.Is(err, ErrOutputTooLarge) {
+		return "", nil, ErrMergeTooLarge
+	}
+	var ge *gitError
+	if errors.As(err, &ge) && ge.exitCode == 1 {
+		return "", parseMergeTreeConflicts(out), ErrConflict
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("merge-tree: %w", err)
+	}
+	tree = strings.TrimSpace(string(out))
+	if !isFullSHA(tree) {
+		return "", nil, errors.New("merge-tree returned invalid tree SHA")
+	}
+	return tree, nil, nil
 }
 
 func parseMergeTreeConflicts(stdout []byte) []string {
@@ -132,26 +171,36 @@ func (e *Engine) Compare(ctx context.Context, baseRepoID int64, baseRef string, 
 // contain both commits.
 func (e *Engine) compareIn(ctx context.Context, dir, baseSHA, headSHA string) (*CompareResult, error) {
 	// List commits in baseSHA..headSHA (up to 250 commits).
-	logOut, err := gitDir(ctx, dir, "log", "-n250", "--format="+commitLogFormat, baseSHA+".."+headSHA)
+	// A push controls the messages, so the log is streamed and capped. Over
+	// the cap, the result has the commits read so far.
+	commits, _, err := logCommitsIn(ctx, dir, maxLogOutput, true, "-n250", "--format="+commitLogFormat, baseSHA+".."+headSHA)
 	if err != nil {
 		return nil, fmt.Errorf("compare log: %w", err)
 	}
-	commits := parseCommitLog(logOut)
 
-	// Prefer three-dot diff (PR view against merge-base); fall back to two-dot for unrelated histories.
-	diffRange := baseSHA + "..." + headSHA
-	if _, mbErr := gitDir(ctx, dir, "merge-base", baseSHA, headSHA); mbErr != nil {
-		diffRange = baseSHA + ".." + headSHA
+	// Diff the head against the merge base, as git diff base...head does.
+	// Naming the merge base makes sure that the trees that are counted are
+	// the trees that are diffed. Unrelated histories have no merge base, so
+	// they are diffed against the base itself.
+	diffBase := baseSHA
+	if out, mbErr := gitDir(ctx, dir, "merge-base", baseSHA, headSHA); mbErr == nil {
+		if diffBase = strings.TrimSpace(string(out)); !isFullSHA(diffBase) {
+			return nil, fmt.Errorf("compare: invalid merge base %q", diffBase)
+		}
 	}
-
-	files, patch, truncated, err := e.cappedDiff(ctx, dir, []string{"diff", "-M"}, diffRange)
+	trees, err := commitTrees(ctx, dir, diffBase, headSHA)
+	if err != nil {
+		return nil, fmt.Errorf("compare: %w", err)
+	}
+	diff, err := e.cappedDiff(ctx, dir, trees[diffBase], trees[headSHA], []string{"diff", "-M"}, diffBase, headSHA)
 	if err != nil {
 		return nil, fmt.Errorf("compare: %w", err)
 	}
 
-	mergeable, conflictFiles, mergeErr := checkMergeableIn(ctx, dir, baseSHA, headSHA)
+	mergeable, conflictFiles, mergeErr := e.checkMergeableIn(ctx, dir, baseSHA, headSHA)
 	if mergeErr != nil {
-		// Unrelated histories or non-mergeable edge case.
+		// Unrelated histories, too many changed files (ErrMergeTooLarge), or
+		// another case that cannot be merged here.
 		mergeable = false
 		conflictFiles = []string{}
 	}
@@ -162,9 +211,10 @@ func (e *Engine) compareIn(ctx context.Context, dir, baseSHA, headSHA string) (*
 		Mergeable:      mergeable,
 		ConflictFiles:  conflictFiles,
 		Commits:        commits,
-		Patch:          patch,
-		PatchTruncated: truncated,
-		Files:          files,
+		Patch:          diff.patch,
+		PatchTruncated: diff.patchTruncated,
+		FilesTruncated: diff.filesTruncated,
+		Files:          diff.files,
 	}, nil
 }
 
@@ -259,9 +309,10 @@ func (e *Engine) MergePR(
 // branch. It returns the new commit SHA and the base branch SHA the commit was
 // built on; pass both to UpdateBranch to move the base branch. Temporary refs
 // are removed before it returns, and no files are checked out. A rebase
-// fails with ErrTooManyRebaseCommits over maxRebaseCommits commits. The new
-// commit objects stay in the object store, unreferenced, until a branch
-// points at them or git gc prunes them.
+// fails with ErrTooManyRebaseCommits over maxRebaseCommits commits, and any
+// strategy fails with ErrMergeTooLarge when a merge would change more than
+// maxMergeFiles files on one side. The new commit objects stay in the object
+// store, unreferenced, until a branch points at them or git gc prunes them.
 func (e *Engine) PrepareMerge(
 	ctx context.Context,
 	repoID int64,
@@ -407,19 +458,13 @@ func (e *Engine) prepareMergeLocked(
 	var newSHA string
 	switch strategy {
 	case "merge", "squash":
-		treeOut, err := e.gitRepo(ctx, repoID, "merge-tree", "--write-tree", baseSHA, headSHA)
+		if err := e.checkMergeSize(ctx, e.RepoPath(repoID), baseSHA, headSHA); err != nil {
+			return "", "", err
+		}
+		treeSHA, _, err := mergeTree(ctx, e.RepoPath(repoID), baseSHA, headSHA)
 		if err != nil {
-			var ge *gitError
-			if errors.As(err, &ge) && ge.exitCode == 1 {
-				return "", "", ErrConflict
-			}
-			return "", "", fmt.Errorf("merge-tree: %w", err)
+			return "", "", err
 		}
-		treeLines := strings.Split(strings.TrimSpace(string(treeOut)), "\n")
-		if len(treeLines) == 0 || len(strings.TrimSpace(treeLines[0])) != 40 {
-			return "", "", errors.New("merge-tree returned invalid tree SHA")
-		}
-		treeSHA := strings.TrimSpace(treeLines[0])
 
 		commitArgs := []string{"commit-tree", treeSHA, "-p", baseSHA}
 		if strategy == "merge" {
@@ -523,18 +568,12 @@ func (e *Engine) rebaseCommits(ctx context.Context, repoID int64, baseSHA, headS
 			return "", err
 		}
 
-		treeOut, err := e.gitRepo(ctx, repoID, "merge-tree", "--write-tree", "--merge-base="+mergeBase, tip, c)
-		if err != nil {
-			var ge *gitError
-			if errors.As(err, &ge) && ge.exitCode == 1 {
-				return "", ErrConflict
-			}
-			return "", fmt.Errorf("merge-tree: %w", err)
+		if err := e.checkMergeSides(ctx, e.RepoPath(repoID), parentTree, tipTree, info.tree); err != nil {
+			return "", err
 		}
-		tree, _, _ := strings.Cut(string(treeOut), "\n")
-		tree = strings.TrimSpace(tree)
-		if !isFullSHA(tree) {
-			return "", errors.New("merge-tree returned invalid tree SHA")
+		tree, _, err := mergeTree(ctx, e.RepoPath(repoID), "--merge-base="+mergeBase, tip, c)
+		if err != nil {
+			return "", err
 		}
 
 		// git rebase drops a commit that becomes empty, but keeps one that
@@ -639,11 +678,11 @@ func isEncodingName(s string) bool {
 
 // treeOf returns the tree SHA of commit sha.
 func (e *Engine) treeOf(ctx context.Context, repoID int64, sha string) (string, error) {
-	out, err := e.gitRepo(ctx, repoID, "rev-parse", "--verify", "--end-of-options", sha+"^{tree}")
+	trees, err := commitTrees(ctx, e.RepoPath(repoID), sha)
 	if err != nil {
-		return "", fmt.Errorf("resolve tree of %s: %w", sha, err)
+		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	return trees[sha], nil
 }
 
 // emptyRootCommit writes a parentless commit of the empty tree and returns

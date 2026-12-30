@@ -43,7 +43,11 @@ type CommitDetail struct {
 	Commit         git.CommitSummary `json:"commit"`
 	Patch          string            `json:"patch"`
 	PatchTruncated bool              `json:"patch_truncated"`
-	Files          []git.DiffFile    `json:"files"`
+	// FilesTruncated is true when the diff changed more files than the
+	// server's limit. Files and Patch are then empty, and PatchTruncated is
+	// also true.
+	FilesTruncated bool           `json:"files_truncated"`
+	Files          []git.DiffFile `json:"files"`
 }
 
 // BranchesResponse wraps the branches of a repository.
@@ -65,5 +69,9 @@ type CompareResponse struct {
 	Commits        []git.CommitSummary `json:"commits"`
 	Patch          string              `json:"patch"`
 	PatchTruncated bool                `json:"patch_truncated"`
-	Files          []git.DiffFile      `json:"files"`
+	// FilesTruncated is true when the diff changed more files than the
+	// server's limit. Files and Patch are then empty, and PatchTruncated is
+	// also true.
+	FilesTruncated bool           `json:"files_truncated"`
+	Files          []git.DiffFile `json:"files"`
 }

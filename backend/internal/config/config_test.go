@@ -503,6 +503,54 @@ func TestMaxPushSizeInvalid(t *testing.T) {
 	}
 }
 
+func TestMaxDiffFilesDefault(t *testing.T) {
+	for _, raw := range []string{"", "   "} {
+		cfg := LoadFromEnv(envOf(map[string]string{"GITLY_MAX_DIFF_FILES": raw}))
+		if cfg.MaxDiffFiles != 5000 {
+			t.Fatalf("%q: MaxDiffFiles = %d, want 5000", raw, cfg.MaxDiffFiles)
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("%q: Validate() = %v, want nil", raw, err)
+		}
+	}
+}
+
+func TestMaxDiffFilesParse(t *testing.T) {
+	cases := map[string]int{
+		"1":        1,
+		" 250 ":    250,
+		"5000":     5000,
+		"10000":    10000,
+		"\t9999\n": 9999,
+	}
+	for raw, want := range cases {
+		cfg := LoadFromEnv(envOf(map[string]string{"GITLY_MAX_DIFF_FILES": raw}))
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("%q: Validate() = %v", raw, err)
+		}
+		if cfg.MaxDiffFiles != want {
+			t.Fatalf("%q: MaxDiffFiles = %d, want %d", raw, cfg.MaxDiffFiles, want)
+		}
+	}
+}
+
+func TestMaxDiffFilesInvalid(t *testing.T) {
+	for _, raw := range []string{
+		"0", "-1", "10001", "abc", "5e3", "5000.0", "5k", "5 000", "0x10",
+		"99999999999999999999", // overflows an int
+	} {
+		cfg := LoadFromEnv(envOf(map[string]string{"GITLY_MAX_DIFF_FILES": raw}))
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "GITLY_MAX_DIFF_FILES") {
+			t.Fatalf("%q: Validate() = %v, want a GITLY_MAX_DIFF_FILES error", raw, err)
+		}
+		// A caller that skips Validate still gets a safe limit.
+		if cfg.MaxDiffFiles != DefaultMaxDiffFiles {
+			t.Fatalf("%q: MaxDiffFiles = %d, want %d", raw, cfg.MaxDiffFiles, DefaultMaxDiffFiles)
+		}
+	}
+}
+
 func envOf(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
 }

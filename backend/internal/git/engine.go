@@ -35,6 +35,10 @@ type Engine struct {
 	patchLimit int64
 	listLimit  int64
 
+	// maxDiffFiles is the most changed files a diff may list. See
+	// SetMaxDiffFiles.
+	maxDiffFiles int
+
 	mu    sync.Mutex
 	locks map[int64]*sync.Mutex
 
@@ -50,12 +54,13 @@ type Engine struct {
 // NewEngine creates a new Git Engine rooted at reposDir.
 func NewEngine(reposDir string) *Engine {
 	return &Engine{
-		reposDir:   reposDir,
-		patchLimit: DefaultPatchLimit,
-		listLimit:  DefaultDiffListLimit,
-		locks:      make(map[int64]*sync.Mutex),
-		langCache:  make(map[langCacheKey]langCacheEntry),
-		trashInUse: make(map[string]bool),
+		reposDir:     reposDir,
+		patchLimit:   DefaultPatchLimit,
+		listLimit:    DefaultDiffListLimit,
+		maxDiffFiles: DefaultMaxDiffFiles,
+		locks:        make(map[int64]*sync.Mutex),
+		langCache:    make(map[langCacheKey]langCacheEntry),
+		trashInUse:   make(map[string]bool),
 	}
 }
 
@@ -67,6 +72,12 @@ const (
 	// DefaultDiffListLimit is a backstop for the name-status and numstat
 	// outputs of the same diffs. Going over it is an ErrOutputTooLarge error.
 	DefaultDiffListLimit = 64 << 20
+	// DefaultMaxDiffFiles is the most files a commit, compare, or PR diff may
+	// change by default. A diff over it comes back without files or patch,
+	// and the result reports FilesTruncated.
+	DefaultMaxDiffFiles = 5000
+	// MaxDiffFilesCeiling is the highest value SetMaxDiffFiles accepts.
+	MaxDiffFilesCeiling = 10000
 )
 
 // SetDiffLimits changes the patch cap and the file list cap, in bytes.
@@ -79,6 +90,16 @@ func (e *Engine) SetDiffLimits(patchBytes, listBytes int64) {
 	if listBytes > 0 {
 		e.listLimit = listBytes
 	}
+}
+
+// SetMaxDiffFiles changes how many changed files a diff may have. Zero or
+// less keeps the current value, and a value above MaxDiffFilesCeiling is
+// lowered to it. It must be called before the engine is used concurrently.
+func (e *Engine) SetMaxDiffFiles(n int) {
+	if n <= 0 {
+		return
+	}
+	e.maxDiffFiles = min(n, MaxDiffFilesCeiling)
 }
 
 // RepoPath returns the on-disk bare repository path for repoID.
@@ -209,6 +230,8 @@ func cleanRelPath(p string) (string, error) {
 	return strings.TrimSuffix(p, "/"), nil
 }
 
+// baseGitEnv is the environment of every git command the engine runs. extra
+// is added to it.
 func baseGitEnv(extra ...string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -216,6 +239,12 @@ func baseGitEnv(extra ...string) []string {
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
+		// Anyone who can push can push refs/replace/*, which makes git read
+		// another object in place of the real one. Ignore those refs.
+		// Otherwise a page could show content that is not in the commit, and
+		// a push between a size check and the diff or merge after it could
+		// swap in a tree that was never checked.
+		"GIT_NO_REPLACE_OBJECTS=1",
 		"LC_ALL=C",
 	}
 	return append(env, extra...)
@@ -247,7 +276,7 @@ func (g *gitError) Unwrap() error {
 // call is fully unbounded.
 const maxGitOutput = 256 << 20
 
-// runGit runs git and returns its stdout. Output over maxGitOutput kills git
+// runGit runs git and returns its stdout. Output over maxGitOutput stops git
 // and returns an error that wraps ErrOutputTooLarge.
 func runGit(ctx context.Context, dir string, stdin io.Reader, extraEnv []string, args ...string) ([]byte, error) {
 	return runGitLimited(ctx, dir, stdin, extraEnv, maxGitOutput, args...)
@@ -275,7 +304,7 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 
 // runGitCapped is runGit for commands whose output size an untrusted push
 // controls, such as diffs. It reads at most limit bytes of stdout. If git
-// writes more, it kills git and returns an error that wraps
+// writes more, it stops git and returns an error that wraps
 // ErrOutputTooLarge, so one huge diff cannot exhaust the server's memory.
 func runGitCapped(ctx context.Context, limit int64, args ...string) ([]byte, error) {
 	return runGitLimited(ctx, "", nil, nil, limit, args...)
@@ -304,9 +333,10 @@ var errStopReading = errors.New("stop reading git output")
 // streamGit runs git and passes its stdout to read as it arrives, so the
 // caller can parse records without holding the whole output in memory.
 // The reader returns an error that wraps ErrOutputTooLarge once git has
-// written more than limit bytes. If read returns an error, git is killed
+// written more than limit bytes. If read returns an error, git is stopped
 // and the error is returned, except errStopReading, which means success.
-// If read returns nil, it must have read to EOF.
+// If read returns nil, it must have read to EOF. Git is stopped with SIGTERM,
+// also when ctx is canceled, so it can remove its lock files.
 func streamGit(ctx context.Context, dir string, stdin io.Reader, extraEnv []string, limit int64, read func(io.Reader) error, args ...string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -321,6 +351,8 @@ func streamGit(ctx context.Context, dir string, stdin io.Reader, extraEnv []stri
 	}
 	stderr := &cappedWriter{max: maxStderr}
 	cmd.Stderr = stderr
+	release := StopGracefully(cmd)
+	defer release()
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -331,8 +363,11 @@ func streamGit(ctx context.Context, dir string, stdin io.Reader, extraEnv []stri
 
 	readErr := read(&capReader{r: pipe, left: limit, limit: limit, args: args})
 	if readErr != nil {
-		// Stop git now instead of letting it run to the end.
+		// Stop git now instead of letting it run to the end. Nobody reads
+		// the pipe anymore, so close it too: a process that is blocked on
+		// writing to it then fails right away.
 		cancel()
+		_ = pipe.Close()
 		_ = cmd.Wait()
 		switch {
 		case errors.Is(readErr, errStopReading):
@@ -398,11 +433,6 @@ func gitDirCapped(ctx context.Context, dir string, limit int64, args ...string) 
 // command whose output size a push controls.
 func (e *Engine) gitRepoCapped(ctx context.Context, repoID int64, limit int64, args ...string) ([]byte, error) {
 	return gitDirCapped(ctx, e.RepoPath(repoID), limit, args...)
-}
-
-// streamRepo runs git against the repo through streamGit.
-func (e *Engine) streamRepo(ctx context.Context, repoID int64, limit int64, read func(io.Reader) error, args ...string) error {
-	return streamGit(ctx, "", nil, nil, limit, read, append([]string{"--git-dir=" + e.RepoPath(repoID)}, args...)...)
 }
 
 func (e *Engine) gitRepo(ctx context.Context, repoID int64, args ...string) ([]byte, error) {

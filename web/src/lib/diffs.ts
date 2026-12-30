@@ -259,6 +259,20 @@ export interface PreloadHighlightedPatchInput {
   maxFiles?: number;
 }
 
+/** Shown in place of file and line counts when `files_truncated` is true. */
+export const TOO_MANY_FILES_LABEL = "Too many files";
+
+/** Why the server left a diff out, or undefined when it did not. */
+export function getTruncatedDiffMessage(
+  diff?: { patch_truncated: boolean; files_truncated: boolean } | null,
+): string | undefined {
+  if (diff?.files_truncated) {
+    return "This diff changes too many files to display.";
+  }
+  if (diff?.patch_truncated) return "This diff is too large to display.";
+  return undefined;
+}
+
 export interface PreloadedPatchResult {
   files: FileDiffMetadata[];
   prerenderedByFile: Record<string, string>;

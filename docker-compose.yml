@@ -150,6 +150,7 @@ services:
       GITLY_TRUSTED_PROXIES: ${GITLY_TRUSTED_PROXIES:-}
       GITLY_ATTACHMENT_QUOTA: ${GITLY_ATTACHMENT_QUOTA:-}
       GITLY_MAX_PUSH_SIZE: ${GITLY_MAX_PUSH_SIZE:-}
+      GITLY_MAX_DIFF_FILES: ${GITLY_MAX_DIFF_FILES:-}
       GITLY_MAX_REPO_SIZE: ${GITLY_MAX_REPO_SIZE:-}
       GITLY_REPO_QUOTA: ${GITLY_REPO_QUOTA:-}
     healthcheck:
@@ -158,6 +159,9 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
+    # The backend takes up to 15 seconds or more to finish pushes on shutdown.
+    # Docker's default of 10 seconds would kill git while it updates refs.
+    stop_grace_period: 30s
     restart: unless-stopped
 
   web:

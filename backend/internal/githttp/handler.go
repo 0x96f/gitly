@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gitly/internal/auth"
@@ -89,6 +90,16 @@ type Handler struct {
 	idleTimeout time.Duration
 	// maxDuration caps a whole request, however much data flows.
 	maxDuration time.Duration
+	// pushGrace is how long receive-pack may keep running after its client
+	// disconnected or maxDuration passed.
+	pushGrace time.Duration
+	// shutdownGrace is how long receive-pack may keep running after
+	// BeginShutdown was called.
+	shutdownGrace time.Duration
+
+	// shutdownCtx is canceled by BeginShutdown.
+	shutdownCtx context.Context
+	shutdown    context.CancelFunc
 }
 
 const (
@@ -114,6 +125,17 @@ const (
 	// defaultMaxDuration caps one Git HTTP request, even one that keeps
 	// making progress.
 	defaultMaxDuration = time.Hour
+
+	// defaultPushGrace is how long a push may keep running once its request
+	// is over. Stopping git at once could leave the push half done. The
+	// request body has ended by then, so git only has its hooks and ref
+	// updates left.
+	defaultPushGrace = 5 * time.Minute
+
+	// defaultShutdownGrace replaces defaultPushGrace when the server shuts
+	// down. Git then gets up to 5 more seconds to clean up, so a push ends
+	// within the time the server waits for its requests.
+	defaultShutdownGrace = 5 * time.Second
 
 	// onPushTimeout bounds the post-push work. It does not depend on the
 	// request, so a client that hangs up cannot cut it short.
@@ -173,6 +195,7 @@ func WithTrustedProxies(tp auth.TrustedProxies) Option {
 
 // NewHandler creates a new Git Smart HTTP handler.
 func NewHandler(engine *git.Engine, backend Backend, opts ...Option) *Handler {
+	shutdownCtx, shutdown := context.WithCancel(context.Background())
 	h := &Handler{
 		engine:          engine,
 		backend:         backend,
@@ -180,6 +203,10 @@ func NewHandler(engine *git.Engine, backend Backend, opts ...Option) *Handler {
 		uploadPackLimit: defaultUploadPackLimit,
 		idleTimeout:     defaultIdleTimeout,
 		maxDuration:     defaultMaxDuration,
+		pushGrace:       defaultPushGrace,
+		shutdownGrace:   defaultShutdownGrace,
+		shutdownCtx:     shutdownCtx,
+		shutdown:        shutdown,
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -187,11 +214,34 @@ func NewHandler(engine *git.Engine, backend Backend, opts ...Option) *Handler {
 	return h
 }
 
+// BeginShutdown tells the handler that the server is shutting down. Pushes
+// that are running, and pushes that start later, are stopped after
+// shutdownGrace. It returns at once and does not wait for them. It is safe to
+// call more than once and while requests are served.
+//
+// http.Server.Shutdown waits for running requests but does not cancel them,
+// so without this call a slow push could still run when the process exits.
+func (h *Handler) BeginShutdown() { h.shutdown() }
+
+// pushContext returns the context receive-pack runs under. It ends pushGrace
+// after ctx does, or shutdownGrace after BeginShutdown was called, whichever
+// comes first. The caller must call the CancelFunc.
+func (h *Handler) pushContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	pushCtx, cancelPush := git.GraceContext(ctx, h.pushGrace)
+	shutdownCtx, cancelShutdown := git.GraceContext(h.shutdownCtx, h.shutdownGrace)
+	stop := context.AfterFunc(shutdownCtx, cancelPush)
+	return pushCtx, func() {
+		stop()
+		cancelShutdown()
+		cancelPush()
+	}
+}
+
 // ServeHTTP handles Git Smart HTTP discovery (GET /info/refs) and RPC (POST /git-*-pack).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Bound the request in time: it is cut off after idleTimeout without
 	// progress, and after maxDuration in any case. Git runs under the same
-	// overall deadline.
+	// overall deadline, except that a push gets pushGrace on top.
 	end := time.Now().Add(h.maxDuration)
 	ctx, cancel := context.WithDeadline(r.Context(), end)
 	defer cancel()
@@ -253,7 +303,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// access comes from this request, so a receive-pack POST uses the
 		// PushLimit and PushRules the backend worked out for this push.
-		h.serveRPC(w, r, service, repoPath, pusherID, access)
+		h.serveRPC(w, r, pd, service, repoPath, pusherID, access)
 	default:
 		http.Error(w, "not found", http.StatusNotFound)
 	}
@@ -416,8 +466,8 @@ func (h *Handler) serveInfoRefs(w http.ResponseWriter, r *http.Request, service,
 }
 
 // serveRPC runs upload-pack or receive-pack for one POST. access is the
-// repo access resolved for this request.
-func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repoPath string, pusherID int64, access *RepoAccess) {
+// repo access resolved for this request, and pd holds its deadlines.
+func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, pd *progressDeadline, service, repoPath string, pusherID int64, access *RepoAccess) {
 	pushLimit := h.pushLimit(access)
 	env := gitEnv(r.Header.Get("Git-Protocol"))
 	var hookArgs []string
@@ -430,6 +480,24 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repo
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
+	}
+
+	// A fetch stops at once when the client goes away. A push gets
+	// pushGrace to finish, and then a graceful stop, so it leaves no ref
+	// lock behind. A push that was cut off mid-pack does not use the grace:
+	// reading the body fails, which closes git's stdin, and git gives up
+	// before it changes a ref.
+	ctx := r.Context()
+	stopCut := func() bool { return true }
+	if service == serviceReceivePack {
+		pushCtx, cancel := h.pushContext(ctx)
+		defer cancel()
+		ctx = pushCtx
+		// Stopping git is not enough when the client is still connected.
+		// Wait also waits for the copy of the body to git's stdin, and that
+		// would hang on a silent client until the idle timeout.
+		stopCut = context.AfterFunc(pushCtx, pd.cut)
+		defer stopCut()
 	}
 
 	// Cap the body both as sent and after gzip decoding. The first cap
@@ -458,7 +526,11 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repo
 		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", pushLimit)}, args...)
 		args = append(hookArgs, args...)
 	}
-	cmd := exec.CommandContext(r.Context(), "git", args...)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	release := func() {}
+	if service == serviceReceivePack {
+		release = git.StopGracefully(cmd)
+	}
 	cmd.Env = env
 	cmd.Stdin = body
 
@@ -486,6 +558,9 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, service, repo
 		_, _ = io.Copy(io.Discard, stdout)
 	}
 	_ = cmd.Wait()
+	release()
+	// Git is done, so the reply may still go out while OnPush runs.
+	stopCut()
 
 	// Once receive-pack has started, refs may have moved even if the reply
 	// could not be written or git failed. Run OnPush in every case, under a
@@ -527,9 +602,17 @@ type progressDeadline struct {
 	rc   *http.ResponseController
 	idle time.Duration
 	end  time.Time
+
+	mu    sync.Mutex
+	isCut bool // set by cut
 }
 
 func (p *progressDeadline) extend() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.isCut {
+		return
+	}
 	d := time.Now().Add(p.idle)
 	if d.After(p.end) {
 		d = p.end
@@ -538,6 +621,17 @@ func (p *progressDeadline) extend() {
 	// recorder. The context deadline still applies.
 	_ = p.rc.SetReadDeadline(d)
 	_ = p.rc.SetWriteDeadline(d)
+}
+
+// cut makes every read and write on the connection fail from now on, also
+// one that is already waiting. Later calls to extend do nothing.
+func (p *progressDeadline) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.isCut = true
+	now := time.Now()
+	_ = p.rc.SetReadDeadline(now)
+	_ = p.rc.SetWriteDeadline(now)
 }
 
 // progressBody extends the deadlines before each read of the request body.

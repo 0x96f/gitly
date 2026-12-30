@@ -49,12 +49,16 @@ type BaseBranchRules struct {
 
 // PRDiffResponse is the diff, mergeability, and inline comments of a pull request.
 type PRDiffResponse struct {
-	BaseSHA        string                  `json:"base_sha"`
-	HeadSHA        string                  `json:"head_sha"`
-	Mergeable      bool                    `json:"mergeable"`
-	ConflictFiles  []string                `json:"conflict_files"`
-	Patch          string                  `json:"patch"`
-	PatchTruncated bool                    `json:"patch_truncated"`
+	BaseSHA        string   `json:"base_sha"`
+	HeadSHA        string   `json:"head_sha"`
+	Mergeable      bool     `json:"mergeable"`
+	ConflictFiles  []string `json:"conflict_files"`
+	Patch          string   `json:"patch"`
+	PatchTruncated bool     `json:"patch_truncated"`
+	// FilesTruncated is true when the diff changed more files than the
+	// server's limit. Files and Patch are then empty, and PatchTruncated is
+	// also true.
+	FilesTruncated bool                    `json:"files_truncated"`
 	Files          []git.DiffFile          `json:"files"`
 	InlineComments []store.PRInlineComment `json:"inline_comments"`
 }

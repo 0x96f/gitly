@@ -31,7 +31,8 @@ Both share one `store.Store`, one `git.Engine`, and one `api.TransportAdapter`.
 
 ### Shutdown
 
-- On SIGINT or SIGTERM, the HTTP server gets `Shutdown` with a 15 second context, so no new requests start. Then the SSH server is closed (`Close` closes the listener and all live connections, and waits for handlers). Then `WaitBackground` waits for running background jobs, and the maintenance loop stops (a run in progress is canceled). Then the mailer stops taking email and sends what is queued, within the same 15 seconds. Whatever is still queued after that is dropped.
+- On SIGINT or SIGTERM, the HTTP server gets `Shutdown` with a 15 second context, so no new requests start. `Shutdown` also calls `api.Server.BeginShutdown` (registered with `RegisterOnShutdown`), which tells the Git HTTP handler to stop running pushes. Then the SSH server is closed (`Close` closes the listener and all live connections, and waits for handlers). Then `WaitBackground` waits for running background jobs, and the maintenance loop stops (a run in progress is canceled). Then the mailer stops taking email and sends what is queued, within the same 15 seconds. Whatever is still queued after that is dropped.
+- A running push over HTTP or SSH gets 5 seconds, then SIGTERM, then SIGKILL after 5 more seconds ([git.md](git.md#pushes-that-outlive-the-client)). Both compose files set `stop_grace_period: 30s`, so Docker does not kill the backend while git updates refs.
 - If either server returns an error, `cmdServe` closes SSH, shuts down HTTP with a 10 second context, waits for background jobs and the maintenance loop the same way, closes the mailer, and returns the error. So one failing server takes down the other.
 
 ### Background work

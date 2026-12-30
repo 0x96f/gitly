@@ -99,6 +99,11 @@ type Config struct {
 	// what the zero value of Config gives.
 	RepoQuota int64
 
+	// MaxDiffFiles is the most changed files a commit, compare, or pull
+	// request diff may have and still be shown. It comes from
+	// GITLY_MAX_DIFF_FILES (default 5000, from 1 to 10000).
+	MaxDiffFiles int
+
 	// TrustedProxies lists the proxies whose X-Forwarded-For entries are
 	// believed when working out a client's IP for rate limits. It comes from
 	// GITLY_TRUSTED_PROXIES. The default is loopback and private ranges.
@@ -131,6 +136,10 @@ type Config struct {
 	// repoQuotaErr is set when GITLY_REPO_QUOTA does not parse. Validate
 	// returns it.
 	repoQuotaErr error
+
+	// maxDiffFilesErr is set when GITLY_MAX_DIFF_FILES is not a whole number
+	// or is out of range. Validate returns it.
+	maxDiffFilesErr error
 
 	// sessionIdleTimeoutErr is set when GITLY_SESSION_IDLE_TIMEOUT does not
 	// parse or is out of range. Validate returns it.
@@ -194,6 +203,14 @@ const DefaultMaxRepoSize int64 = 3 << 30
 // DefaultRepoQuota is the per-user total repository size used when
 // GITLY_REPO_QUOTA is not set: 10 GiB.
 const DefaultRepoQuota int64 = 10 << 30
+
+// DefaultMaxDiffFiles is the diff file limit used when GITLY_MAX_DIFF_FILES
+// is not set. MaxMaxDiffFiles is the largest value allowed. Git uses memory
+// for every changed path, so the limit cannot be turned off.
+const (
+	DefaultMaxDiffFiles = 5000
+	MaxMaxDiffFiles     = 10000
+)
 
 // ParseByteSize parses a size such as "1048576", "512KiB", "250 MiB", or
 // "2gib". The suffixes KiB, MiB, and GiB are case-insensitive and may follow
@@ -312,6 +329,23 @@ func LoadFromEnv(getenv func(string) string) Config {
 		// does not start.
 	}
 
+	maxDiffFiles := DefaultMaxDiffFiles
+	var maxDiffFilesErr error
+	if raw := strings.TrimSpace(getenv("GITLY_MAX_DIFF_FILES")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		switch {
+		case err != nil:
+			maxDiffFilesErr = fmt.Errorf("GITLY_MAX_DIFF_FILES: %q is not a whole number", raw)
+		case n < 1:
+			maxDiffFilesErr = fmt.Errorf("GITLY_MAX_DIFF_FILES: %q must be at least 1", raw)
+		case n > MaxMaxDiffFiles:
+			maxDiffFilesErr = fmt.Errorf("GITLY_MAX_DIFF_FILES: %q is above the %d maximum", raw, MaxMaxDiffFiles)
+		default:
+			maxDiffFiles = n
+		}
+		// On error the default stays, as for GITLY_MAX_PUSH_SIZE.
+	}
+
 	// On a parse error the default stays, so a caller that skips Validate
 	// still has a limit. Validate reports the error so the server does not
 	// start.
@@ -391,6 +425,9 @@ func LoadFromEnv(getenv func(string) string) Config {
 		MaxPushSize:    maxPushSize,
 		maxPushSizeErr: maxPushSizeErr,
 
+		MaxDiffFiles:    maxDiffFiles,
+		maxDiffFilesErr: maxDiffFilesErr,
+
 		MaxRepoSize:    maxRepoSize,
 		maxRepoSizeErr: maxRepoSizeErr,
 
@@ -435,7 +472,7 @@ func parseSizeEnv(getenv func(string) string, key string, fallback int64) (int64
 // Validate returns an error for settings that were set but could not be
 // parsed. The serve command refuses to start when it fails.
 func (c Config) Validate() error {
-	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr, c.maxRepoSizeErr, c.repoQuotaErr, c.mailProviderErr, c.instanceErr, c.mailFromNameErr, c.sessionIdleTimeoutErr)
+	return errors.Join(c.trustedProxiesErr, c.attachmentQuotaErr, c.maxPushSizeErr, c.maxDiffFilesErr, c.maxRepoSizeErr, c.repoQuotaErr, c.mailProviderErr, c.instanceErr, c.mailFromNameErr, c.sessionIdleTimeoutErr)
 }
 
 // MailConfigured reports whether every setting the selected provider needs

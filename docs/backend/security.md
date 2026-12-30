@@ -270,7 +270,9 @@ Anything else gets 404 before storage is opened. The response sets `Content-Type
 | Repository size and owner quota | `GITLY_MAX_REPO_SIZE` (3 GiB per repo), `GITLY_REPO_QUOTA` (10 GiB per owner) | Caps each push's pack to the room left. Forks over the limits get 413. Approximate. See [git.md](git.md#repository-size-limits). |
 | Git HTTP push request body | Push size limit + 16 MiB | `githttp` caps the body as sent and after gzip decoding. A larger `Content-Length` gets 413. |
 | Git HTTP fetch request body | 64 MiB | Same caps, for `git-upload-pack` |
-| Git output read by the server | 64 MiB per log, ref, or directory listing, 1 MiB per commit field, 256 MiB for any other buffered call | A pushed tree bomb or huge commit message cannot fill the server's memory. Language stats stop at 500,000 files and archives at 1,000,000 files. See [git.md](git.md#output-caps). |
+| Changed files in a diff | `GITLY_MAX_DIFF_FILES`, default 5000, maximum 10000 | Over it, `git diff` does not run and the diff is marked truncated. See [git.md](git.md#diff-size-caps). |
+| Changed files in a merge | 100,000 per side, fixed | Checked before every `git merge-tree`. The merge route gives 422. See [git.md](git.md#merge-size-limit). |
+| Git output read by the server | 64 MiB per log, ref, or directory listing, 64 MiB per `merge-tree`, 1 MiB per commit field, 256 MiB for any other buffered call | A pushed tree bomb or huge commit message cannot fill the server's memory. Language stats stop at 500,000 files and archives at 1,000,000 files. See [git.md](git.md#output-caps). |
 
 See [git.md](git.md#smart-http-backendinternalgithttphandlergo) for how the Git limits behave.
 
@@ -283,7 +285,7 @@ The `http.Server` in `cmd/gitly/main.go` sets `ReadHeaderTimeout` (10s) and `Idl
 | REST API (`/api/v1/*`) | Body read within 30s of the start, response written within 60s | `restDeadlines` in `api/middleware.go`, applied in `serveAPI` |
 | Attachment and avatar uploads | Body read within 5 minutes (12 MiB at about 42 KB/s), response within 6 minutes | `uploadDeadlines` |
 | Raw file, archive, attachment, and avatar downloads | Cut off after 60s with no write. Up to 1 hour in total | `downloadDeadlines` |
-| Git Smart HTTP | Cut off after 60s with no read or write. Up to 1 hour in total | `githttp` ([git.md](git.md#smart-http-backendinternalgithttphandlergo)) |
-| Git SSH | Handshake 15s. Then closed after 5 minutes with no traffic. Each command up to 1 hour. At most 10 open sessions per connection | `gitssh` ([git.md](git.md#ssh-backendinternalgitsshservergo)) |
+| Git Smart HTTP | Cut off after 60s with no read or write. Up to 1 hour in total. A push gets [extra time](git.md#pushes-that-outlive-the-client) | `githttp` ([git.md](git.md#smart-http-backendinternalgithttphandlergo)) |
+| Git SSH | Handshake 15s. Then closed after 5 minutes with no traffic. Each command up to 1 hour, and a push gets [extra time](git.md#pushes-that-outlive-the-client). At most 10 open sessions per connection | `gitssh` ([git.md](git.md#ssh-backendinternalgitsshservergo)) |
 
 Routes get the upload or download deadlines through `handleWithDeadlines` in `registerRoutes`. Every other `/api/v1` route gets the REST default. Once a request body is read to the end, the read deadline moves to the write deadline. net/http keeps a read pending after the body, and if it times out, the request context is canceled.

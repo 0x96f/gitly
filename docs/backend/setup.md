@@ -144,6 +144,7 @@ The variable names, defaults, and meanings are in the [root README](../../README
   - `GITLY_TRUSTED_PROXIES` that is not a comma-separated list of IPs or CIDRs, or `none`.
   - `GITLY_ATTACHMENT_QUOTA` that is not a byte count or a number with `KiB`, `MiB`, or `GiB`. `0` is allowed and means no limit.
   - `GITLY_MAX_PUSH_SIZE` that is not a valid size, is `0`, or is above `1GiB`.
+  - `GITLY_MAX_DIFF_FILES` that is not a whole number from `1` to `10000`.
   - `GITLY_MAX_REPO_SIZE` and `GITLY_REPO_QUOTA` that are not a byte count or a number with `KiB`, `MiB`, or `GiB`. `0` is allowed and means no limit.
   - `GITLY_SESSION_IDLE_TIMEOUT` that is not a Go duration such as `24h` or `90m`, or is outside `5m` to `720h`. Only `serve` checks it. `migrate` and `admin` do not.
 - `GITLY_INSTANCE_NAME` and `GITLY_INSTANCE_DESCRIPTION` are trimmed. Empty means the default (`Gitly` and `Self-hosted git server and code collaboration`). A value that is not valid UTF-8, has a control or format character (CR, LF, tab, U+2028, bidi overrides), or is over 64 characters (name) or 200 (description) stops startup, because these values go into email headers. `GITLY_MAIL_FROM_NAME` defaults to the instance name and has the same character check. The web server reads the same two variables for the UI, so set them on both; the compose files and the SST deploy pass them to both. The name is also the authenticator app issuer; a `:` in it is shown as a space there.

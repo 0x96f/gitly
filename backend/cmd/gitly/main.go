@@ -417,6 +417,7 @@ func cmdServe() error {
 	}
 
 	engine := git.NewEngine(cfg.ReposDir())
+	engine.SetMaxDiffFiles(cfg.MaxDiffFiles)
 	mailer, err := newMailer(cfg)
 	if err != nil {
 		return err
@@ -455,6 +456,9 @@ func cmdServe() error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
+	// Without this, a push that hangs in a hook would use up the whole
+	// shutdown time, and git could be killed while it holds a ref lock.
+	httpServer.RegisterOnShutdown(apiServer.BeginShutdown)
 
 	// Maintenance deletes expired sign-in records and leftover repository
 	// trash now and every hour, and records repository sizes once at

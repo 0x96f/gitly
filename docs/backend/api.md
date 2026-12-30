@@ -127,13 +127,13 @@ All are GET and public (subject to visibility). `ref` is a branch, tag, or commi
 | `/repos/{o}/{r}/blob` | `ref`, `path` | `BlobContent`: `{ref, path, name, size, lines, is_binary, content, truncated, last_commit}`. Binary files have no content. |
 | `/repos/{o}/{r}/raw` | `ref`, `path` | Streams the file with `X-Content-Type-Options: nosniff`. `.svg` files whose content starts with an `<svg` root element are served as `image/svg+xml` with `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`. `.avif` files with a valid ISO BMFF AVIF header are served as `image/avif` with `Content-Security-Policy: sandbox`. All other files use `http.DetectContentType`, with HTML and non-SVG XML downgraded to `text/plain; charset=utf-8` and `Content-Security-Policy: sandbox`. |
 | `/repos/{o}/{r}/commits` | `ref`, `path`, `page`, `per_page` | `{ref, commits, has_more}` |
-| `/repos/{o}/{r}/commits/{sha}` | | `{commit, patch, patch_truncated, files}`. See the diff size limit below. |
+| `/repos/{o}/{r}/commits/{sha}` | | `{commit, patch, patch_truncated, files_truncated, files}`. See the diff size limit below. |
 | `/repos/{o}/{r}/branches` | | `{"branches": [{name, sha, is_default, updated_at, subject}]}`, newest first |
 | `/repos/{o}/{r}/tags` | | `{"tags": [{name, sha, message, created_at}]}`, newest first |
 | `/repos/{o}/{r}/archive/{ref...}` | `format` = `tar.gz` (default) or `zip` | Streams the archive as an attachment. `ref` may contain slashes. The download name is `<repo>-<sanitized ref>.<format>`. A tree with over 1,000,000 files gives 422 `repository has too many files to archive`. |
-| `/repos/{o}/{r}/compare` | `base` (default: default branch), `head` (required), `head_repo` (`owner/repo`, optional) | `{base_sha, head_sha, mergeable, conflict_files, commits, patch, patch_truncated, files}`. `head_repo` allows cross-fork compare and must be readable by the viewer. |
+| `/repos/{o}/{r}/compare` | `base` (default: default branch), `head` (required), `head_repo` (`owner/repo`, optional) | `{base_sha, head_sha, mergeable, conflict_files, commits, patch, patch_truncated, files_truncated, files}`. `head_repo` allows cross-fork compare and must be readable by the viewer. |
 
-**Diff size limit.** The commit, compare, and PR diff responses include `patch_truncated` (bool). When the patch is over 10 MiB, `patch` is `""`, `patch_truncated` is `true`, and `files` still lists every file with its stats. If the file list is over 64 MiB, the route returns 422 `diff is too large to display`.
+**Diff size limit.** The commit, compare, and PR diff responses include `patch_truncated` and `files_truncated` (bool). When the patch is over 10 MiB, `patch` is `""`, `patch_truncated` is `true`, and `files` still lists every file with its stats. When the diff changes more files than the server's limit, the response is still 200, with both flags `true` and empty `files` and `patch`. If the file list is over 64 MiB, the route returns 422 `diff is too large to display`. The limits are described in [git.md](git.md#diff-size-caps).
 
 `DiffFile` is `{path, old_path, status, additions, deletions}` with status `added`, `modified`, `deleted`, `renamed`, or `copied`.
 
@@ -170,7 +170,7 @@ The archive handler writes headers and the 200 status before it starts `git arch
 | GET | `/repos/{o}/{r}/pulls` | public | Query `q`, `page`, `per_page`. `{pulls, counts: {open, merged, closed}, total}` |
 | POST | `/repos/{o}/{r}/pulls` | reader | Body `{title, body, base_branch, head_branch, head_repo?, label_ids, assignee_ids}`. `head_repo` is `owner/repo` (default: same repo). The viewer must be able to read the head repo. Same-repo PRs need different base and head branches. Both branches must exist. A non-empty `assignee_ids` needs write access (403 otherwise) and eligible assignees (400 otherwise). 201 `{"pull"}` |
 | GET | `/repos/{o}/{r}/pulls/{number}` | public | `{pull, comments, reviews, inline_comments, commits, mentioned_users}`. `pull.mergeable` is computed live for open PRs. `pull` also has `reviewers`, `approval_status`, and `approvals_bypassed_by` ([issues-and-pulls.md](issues-and-pulls.md#required-approvals)). Signed-in viewers with write access also get `base_branch_rules: {restrict_updates, require_linear_history}`, the protected branch options on the base branch that they do not bypass. It is omitted for everyone else. |
-| GET | `.../pulls/{number}/diff` | public | `{base_sha, head_sha, mergeable, conflict_files, patch, patch_truncated, files, inline_comments}`. See the diff size limit under Git browsing. |
+| GET | `.../pulls/{number}/diff` | public | `{base_sha, head_sha, mergeable, conflict_files, patch, patch_truncated, files_truncated, files, inline_comments}`. See the diff size limit under Git browsing. |
 | PATCH | `.../pulls/{number}` | author or writer | Any of `title`, `body`, `state` (`open` or `closed`). A merged PR cannot change state (409). Returns `{pull, mentioned_users}`. |
 | POST | `.../pulls/{number}/comments` | reader | Body `{body}`. 201 `{comment, mentioned_users}` |
 | PATCH / DELETE | `.../pulls/{number}/comments/{commentId}` | comment author or writer | PATCH returns `{comment, mentioned_users}`. |
@@ -185,7 +185,7 @@ The archive handler writes headers and the 200 status before it starts `git arch
 | PUT | `.../pulls/{number}/assignees` | write | Body `{user_ids}`. Same rules as issue assignees. `{"assignees"}`. Emails newly added assignees. |
 | PUT | `.../pulls/{number}/reviewers` | write | Body `{user_ids}`. Replaces the set and returns `{reviewers}`. 400 if a newly requested ID is not an active owner or write collaborator, or is the PR author. Existing reviewers are not checked again, so an ineligible one can always be kept or removed. 409 if the PR is not open. Emails newly added reviewers. |
 
-Merge errors: 403 `branch "main" is protected: updating this branch is not allowed` (`restrict_updates`) or `... merge commits are not allowed; use squash or rebase` (`require_linear_history` with the `merge` strategy, which is also the default) ([git.md](git.md#protected-branches)), 500 if the rules cannot be loaded, 409 `pull request is not open`, 409 `merge conflict`, 409 `ref changed concurrently, please retry`, 400 for an invalid strategy.
+Merge errors: 403 `branch "main" is protected: updating this branch is not allowed` (`restrict_updates`) or `... merge commits are not allowed; use squash or rebase` (`require_linear_history` with the `merge` strategy, which is also the default) ([git.md](git.md#protected-branches)), 500 if the rules cannot be loaded, 409 `pull request is not open`, 409 `merge conflict`, 409 `ref changed concurrently, please retry`, 422 `this pull request has too many changed files to merge here; merge it locally and push the result` ([merge size limit](git.md#merge-size-limit); no branch moves and the PR stays open), 400 for an invalid strategy.
 
 ## Protected branches
 

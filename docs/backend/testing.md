@@ -45,6 +45,11 @@ cd backend && go test ./internal/git
 | `internal/store/apply_test.go` | `...Then` methods run `apply` inside the transaction, and roll back when `apply` fails |
 | `internal/store/repo_size_test.go` | Saving and reading `disk_size`, listing repo IDs for the size backfill, and `RepoExists` |
 | `internal/git/size_test.go` | `RepoSize` on a real repo and the `git count-objects -v` parser |
+| `internal/git/changecount_test.go` | The changed file count against `git diff-tree`, the diff and merge file limits, tree bombs and empty folder bombs, malformed and missing trees, merge commit diffs against the first parent, criss-cross merge bases, and ignored replace refs |
+| `internal/git/process_test.go` | `GraceContext` and `StopGracefully` (SIGTERM, then SIGKILL, for the whole process group), and no ref lock left after a canceled git |
+| `internal/api/diff_files_cap_test.go` | A tree bomb pull request over the API (diff routes answer 200 with `files_truncated`, merge answers 422), and a pull request over the diff limit that still merges |
+| `internal/api/shutdown_push_test.go` | `BeginShutdown` on the API server stops a Git HTTP push that hangs in a hook |
+| `internal/githttp/push_disconnect_test.go`, `internal/gitssh/push_disconnect_test.go` | A push whose client disconnects still finishes, a push stopped after the grace leaves no ref lock, a disconnect mid-pack changes no ref, and shutdown stops a blocked push |
 | `internal/git/trash_test.go` | `TrashRepo`, `RestoreRepo`, `PurgeTrash`, and `SweepTrash` on real directories, and hostile trash paths |
 | `internal/githttp/push_limit_test.go`, `internal/gitssh/push_limit_test.go` | The push limit as `receive.maxInputSize` over each transport, and the body cap on Git HTTP |
 | `internal/protect/protect_test.go` | `IsZeroID`, `Rule.Any`, `ValidateBranch` (including glob characters and hostile names), the `Check` cases for each option and update type, `CheckMerge` (`restrict_updates`, linear history by strategy), rule JSON round trip, and hostile `DecodeRules` input |

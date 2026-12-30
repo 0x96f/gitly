@@ -249,6 +249,10 @@ export default $config({
       "GITLY_MAX_PUSH_SIZE",
       optionalEnv("GITLY_MAX_PUSH_SIZE"),
     );
+    const backendMaxDiffFiles = assertNoControlChars(
+      "GITLY_MAX_DIFF_FILES",
+      optionalEnv("GITLY_MAX_DIFF_FILES"),
+    );
     const backendMaxRepoSize = assertNoControlChars(
       "GITLY_MAX_REPO_SIZE",
       optionalEnv("GITLY_MAX_REPO_SIZE"),
@@ -678,6 +682,7 @@ runcmd:
         backendTrustedProxies,
         backendAttachmentQuota,
         backendMaxPushSize,
+        backendMaxDiffFiles,
         backendMaxRepoSize,
         backendRepoQuota,
         forceDeploy:
@@ -730,6 +735,7 @@ runcmd:
           GITLY_TRUSTED_PROXIES: backendTrustedProxies,
           GITLY_ATTACHMENT_QUOTA: backendAttachmentQuota,
           GITLY_MAX_PUSH_SIZE: backendMaxPushSize,
+          GITLY_MAX_DIFF_FILES: backendMaxDiffFiles,
           GITLY_MAX_REPO_SIZE: backendMaxRepoSize,
           GITLY_REPO_QUOTA: backendRepoQuota,
           BACKUP_RETENTION_DAYS: String(backupRetentionDays),

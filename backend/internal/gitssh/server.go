@@ -50,6 +50,15 @@ const (
 	// even one that keeps making progress.
 	defaultCommandTimeout = time.Hour
 
+	// defaultPushGrace is how long a push may keep running once its
+	// connection is gone or the command timeout passed. Stopping git at once
+	// could leave the push half done.
+	defaultPushGrace = 5 * time.Minute
+
+	// defaultShutdownGrace replaces defaultPushGrace when the server shuts
+	// down, so Close does not wait minutes for a push.
+	defaultShutdownGrace = 5 * time.Second
+
 	// onPushTimeout bounds the post-push work. It does not depend on the
 	// connection, so a client that hangs up cannot cut it short.
 	onPushTimeout = time.Minute
@@ -108,8 +117,15 @@ type Server struct {
 	maxSessions int
 	// idleTimeout closes a connection with no traffic, after the handshake.
 	idleTimeout time.Duration
-	// commandTimeout caps how long one git command may run.
+	// commandTimeout caps how long one git command may run. A push gets
+	// pushGrace on top.
 	commandTimeout time.Duration
+	// pushGrace is how long receive-pack may keep running after its
+	// connection ended or commandTimeout passed.
+	pushGrace time.Duration
+	// shutdownGrace is how long receive-pack may keep running after Close
+	// was called.
+	shutdownGrace time.Duration
 }
 
 // Option configures a Server.
@@ -223,6 +239,8 @@ func NewServer(addr, hostKeyPath string, engine *git.Engine, backend Backend, op
 		maxSessions:    defaultMaxSessions,
 		idleTimeout:    defaultIdleTimeout,
 		commandTimeout: defaultCommandTimeout,
+		pushGrace:      defaultPushGrace,
+		shutdownGrace:  defaultShutdownGrace,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -299,6 +317,7 @@ func (s *Server) Serve(ln net.Listener) error {
 }
 
 // Close shuts down the listener and active SSH connections and waits for handlers to finish.
+// A push that is still running gets shutdownGrace before it is stopped.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -384,8 +403,8 @@ func (s *Server) handleConn(rawConn net.Conn) {
 
 	go ssh.DiscardRequests(reqs)
 
-	// connCtx is canceled when the connection ends, which stops any git
-	// command still running for it.
+	// connCtx is canceled when the connection ends. That stops a fetch at
+	// once, while a push gets some time to finish (see pushContext).
 	connCtx, cancelConn := context.WithCancel(s.ctx)
 	defer cancelConn()
 
@@ -576,10 +595,22 @@ func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd stri
 		args = append([]string{"-c", fmt.Sprintf("receive.maxInputSize=%d", s.pushLimit(access))}, args...)
 		args = append(hookArgs, args...)
 	}
-	cmd := exec.CommandContext(ctx, "git", args...)
+	runCtx := ctx
+	var stdout, stderr io.Writer = ch, ch.Stderr()
+	if cmdName == cmdReceivePack {
+		pushCtx, cancelPush := s.pushContext(ctx)
+		defer cancelPush()
+		runCtx = pushCtx
+		stdout, stderr = &lossyWriter{w: stdout}, &lossyWriter{w: stderr}
+	}
+	cmd := exec.CommandContext(runCtx, "git", args...)
+	release := func() {}
+	if cmdName == cmdReceivePack {
+		release = git.StopGracefully(cmd)
+	}
 	cmd.Env = env
-	cmd.Stdout = ch
-	cmd.Stderr = ch.Stderr()
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -595,20 +626,20 @@ func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd stri
 
 	// Copy SSH channel stdin to git asynchronously so cmd.Wait() never deadlocks
 	// waiting for the client to close stdin after git has already exited.
+	// The read also ends when the connection drops. That closes git's stdin,
+	// so a push cut off mid-pack gives up at once and changes no ref.
 	go func() {
 		_, _ = io.Copy(stdinPipe, ch)
 		_ = stdinPipe.Close()
 	}()
 
 	err = cmd.Wait()
+	release()
 
-	// Once receive-pack has started, refs may have moved even if Wait
-	// failed. A client that closes the channel after sending the pack makes
-	// the report-status write fail, so Wait returns a copy error although
-	// git updated the refs and exited 0. Run OnPush in every case, under a
-	// context that the closed connection cannot cancel. When no ref changed
-	// (for example, the pre-receive hook declined the push), OnPush finds
-	// nothing to do.
+	// Once receive-pack has started, refs may have moved even if git failed
+	// or was stopped. Run OnPush in every case, under a context that the
+	// closed connection cannot cancel. When no ref changed (for example, the
+	// pre-receive hook declined the push), OnPush finds nothing to do.
 	if cmdName == cmdReceivePack {
 		pushCtx, pushCancel := context.WithTimeout(context.WithoutCancel(ctx), onPushTimeout)
 		s.backend.OnPush(pushCtx, access.RepoID, userID)
@@ -623,6 +654,37 @@ func (s *Server) handleExec(connCtx context.Context, ch ssh.Channel, rawCmd stri
 		return 1
 	}
 	return 0
+}
+
+// pushContext returns the context receive-pack runs under. It ends pushGrace
+// after ctx does, or shutdownGrace after Close was called, whichever comes
+// first. The caller must call the CancelFunc.
+func (s *Server) pushContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	pushCtx, cancelPush := git.GraceContext(ctx, s.pushGrace)
+	shutdownCtx, cancelShutdown := git.GraceContext(s.ctx, s.shutdownGrace)
+	stop := context.AfterFunc(shutdownCtx, cancelPush)
+	return pushCtx, func() {
+		stop()
+		cancelShutdown()
+		cancelPush()
+	}
+}
+
+// lossyWriter writes to w until a write fails, then drops everything and
+// reports success. os/exec stops reading git's output after a write error,
+// and git would then die of a broken pipe, maybe before its ref updates.
+// Each lossyWriter is used by one goroutine only.
+type lossyWriter struct {
+	w      io.Writer
+	failed bool
+}
+
+func (l *lossyWriter) Write(p []byte) (int, error) {
+	if !l.failed {
+		_, err := l.w.Write(p)
+		l.failed = err != nil
+	}
+	return len(p), nil
 }
 
 // keyStillValid reports whether the key with this fingerprint still exists
