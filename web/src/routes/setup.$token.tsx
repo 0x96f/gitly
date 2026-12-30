@@ -56,8 +56,11 @@ function SetupAccountPage() {
   const [challenge, setChallenge] = useState<TwoFactorChallengeReply | null>(
     null,
   );
-  // Set when the second step ended without a sign-in. The password was not saved.
-  const [abandoned, setAbandoned] = useState<string | null>(null);
+  // Set when the second step ended without a sign-in.
+  const [abandoned, setAbandoned] = useState<{
+    message: string;
+    passwordSaved: boolean;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -140,6 +143,41 @@ function SetupAccountPage() {
   const { claim } = state;
   const isReset = claim.kind === "reset";
 
+  if (abandoned?.passwordSaved) {
+    return (
+      <div className="relative flex min-h-screen flex-col items-center justify-center px-4 py-12">
+        <div className="absolute right-4 top-4">
+          <ThemeToggle />
+        </div>
+
+        <div className="w-full max-w-[26rem]">
+          <div className="tngl-card p-6 text-center">
+            <h1 className="text-base font-semibold text-foreground-default">
+              Your password is saved
+            </h1>
+            <p
+              role="alert"
+              className="mt-1.5 text-[13px] text-foreground-muted"
+            >
+              {abandoned.message}
+            </p>
+            <p className="mt-1.5 text-[13px] text-foreground-muted">
+              Sign in with your new password to finish.
+            </p>
+            <div className="mt-5 flex justify-center">
+              <Link
+                to="/login"
+                className={buttonVariants({ variant: "primary", size: "md" })}
+              >
+                Go to sign in
+              </Link>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (abandoned) {
     return (
       <div className="relative flex min-h-screen flex-col items-center justify-center px-4 py-12">
@@ -159,7 +197,7 @@ function SetupAccountPage() {
               role="alert"
               className="mt-1.5 text-[13px] text-foreground-muted"
             >
-              {abandoned}
+              {abandoned.message}
             </p>
             <p className="mt-1.5 text-[13px] text-foreground-muted">
               This link is already used. Request a new reset link to try again.
@@ -185,6 +223,9 @@ function SetupAccountPage() {
   }
 
   if (challenge) {
+    // Email is offered only after the password is saved. An authenticator
+    // app is checked before that.
+    const passwordSaved = challenge.methods.includes("email");
     return (
       <div className="relative flex min-h-screen flex-col items-center justify-center px-4 py-12">
         <div className="absolute right-4 top-4">
@@ -200,7 +241,9 @@ function SetupAccountPage() {
               Two-factor authentication
             </h1>
             <p className="mt-1 text-xs text-foreground-muted">
-              Your new password is saved only after you enter a code.
+              {passwordSaved
+                ? "Your password is saved. One more step: enter a code to sign in."
+                : "Your new password is saved only after you enter a code."}
             </p>
           </div>
 
@@ -215,11 +258,14 @@ function SetupAccountPage() {
               }}
               onExpired={(message) => {
                 setChallenge(null);
-                setAbandoned(message);
+                setAbandoned({ message, passwordSaved });
               }}
               onCancel={() => {
                 setChallenge(null);
-                setAbandoned("You stopped before entering a code.");
+                setAbandoned({
+                  message: "You stopped before entering a code.",
+                  passwordSaved,
+                });
               }}
             />
           </div>
@@ -251,7 +297,8 @@ function SetupAccountPage() {
         display_name: isReset ? undefined : displayName.trim() || undefined,
       });
       if ("two_factor_required" in reply) {
-        // The password is not saved yet. The server applies it after the code.
+        // With an authenticator app, the server saves the password only after
+        // the code. With email codes, it is already saved.
         setPassword("");
         setConfirmPassword("");
         setChallenge(reply);

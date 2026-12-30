@@ -11,7 +11,7 @@ Both share one `store.Store`, one `git.Engine`, and one `api.TransportAdapter`.
 
 ### Subcommands
 
-`run` in `main.go` picks the subcommand: `serve` (the default), `migrate`, `admin create`, and `storage migrate`. The first three call `config.Load`, `Config.EnsureDirs`, and `db.Open`. `db.Open` applies migrations, so `migrate` is just "open the database and exit". `storage migrate --from <local|s3> --to <local|s3>` copies every attachment object from one storage backend to the other. It does not open the database, never deletes the source, and refuses objects over 64 MiB.
+`run` in `main.go` picks the subcommand: `serve` (the default), `migrate`, `admin create`, `admin set-email`, `admin reset-2fa`, and `storage migrate`. All but `storage migrate` call `config.Load`, `Config.EnsureDirs`, and `db.Open`. `db.Open` applies migrations, so `migrate` is just "open the database and exit". `storage migrate --from <local|s3> --to <local|s3>` copies every attachment object from one storage backend to the other. It does not open the database, never deletes the source, and refuses objects over 64 MiB.
 
 ### Startup sequence (`cmdServe`)
 
@@ -19,7 +19,7 @@ Both share one `store.Store`, one `git.Engine`, and one `api.TransportAdapter`.
 2. `EnsureDirs()` creates the data and repos directories, and `attachments/` only when storage is local, with mode 0700 (and chmods them to 0700 if they already exist).
 3. `db.Open()` opens SQLite at `GITLY_DB_PATH`, sets pragmas, runs pending migrations, and chmods the DB files to 0600.
 4. `store.New()` wraps the connection.
-5. `bootstrapAdmin()` creates the first admin. It only runs if `GITLY_ADMIN_USERNAME` and `GITLY_ADMIN_PASSWORD` are both set and no admin exists. The password must be at least 8 characters. The email defaults to `<username>@gitly.local`.
+5. `bootstrapAdmin()` creates the first admin. It only runs if `GITLY_ADMIN_USERNAME` and `GITLY_ADMIN_PASSWORD` are both set and no admin exists. The password must be at least 8 characters. The email defaults to `<username>@gitly.local`. It fails startup when the admin could use neither emailed codes nor an authenticator app ([security.md](security.md#admins-and-two-factor)). Then `serve` logs a warning that names any active admins in that state.
 6. `git.NewEngine(cfg.ReposDir())`.
 7. `newMailer(cfg)` builds the email sender for the provider in `GITLY_MAIL_PROVIDER` (`cloudflare` or `resend`). There is no default. If it is empty, email is off, and startup logs that any other mail settings are ignored because `GITLY_MAIL_PROVIDER` is not set. If the selected provider's settings are incomplete, or the value is unknown, startup fails. The startup log names the provider.
 8. `api.NewServer(cfg, store, engine, api.WithMailer(mailer))`. This builds the `TransportAdapter`, the Git HTTP handler, the rate limiters, and the notifier, and registers routes.

@@ -37,17 +37,24 @@ type testEnv struct {
 	srv     *httptest.Server
 	mailer  *mail.Mailer
 	mailbox *mailRecorder
+	// recovery holds unused recovery codes by user ID, for enrollTOTPInStore.
+	recovery map[int64][]string
 }
 
 // mailRecorder is a mail.Sender that keeps every message in memory.
 type mailRecorder struct {
 	mu   sync.Mutex
 	msgs []mail.Message
+	// err, when set, makes every send fail.
+	err error
 }
 
 func (m *mailRecorder) Send(_ context.Context, msg mail.Message) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.err != nil {
+		return m.err
+	}
 	m.msgs = append(m.msgs, msg)
 	return nil
 }
@@ -347,7 +354,7 @@ func TestAuthAdminCSRFAndInviteFlow(t *testing.T) {
 
 	// Admin login succeeds
 	adminClient := env.newClient()
-	adminClient.login("boss", "AdminPass123!")
+	adminClient.loginAdmin("boss", "AdminPass123!")
 
 	// Admin cannot demote or deactivate themselves as the last active admin
 	resp, _ = adminClient.do(http.MethodPatch, fmt.Sprintf("/api/v1/admin/users/%d", admin.ID), map[string]any{
@@ -459,7 +466,7 @@ func TestPrivateRepoIsolationCollaboratorsAndAttachments(t *testing.T) {
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 
 	adminClient := env.newClient()
-	adminClient.login("boss", "AdminPass123!")
+	adminClient.loginAdmin("boss", "AdminPass123!")
 
 	// Create Alice and Bob
 	createUser := func(username, email, pass string) {
@@ -538,7 +545,7 @@ func TestPrivateRepoIsolationCollaboratorsAndAttachments(t *testing.T) {
 
 	// Non-collaborator admin gets 404 on Git Smart HTTP for private repo
 	req, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/alice/secret-repo.git/info/refs?service=git-upload-pack", nil)
-	req.SetBasicAuth("boss", "AdminPass123!")
+	req.SetBasicAuth("boss", adminClient.gitToken())
 	gitResp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("git info/refs: %v", err)
@@ -630,7 +637,7 @@ func TestIssuesStarForkAndCrossForkPRWorkflow(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	adminClient := env.newClient()
-	adminClient.login("boss", "AdminPass123!")
+	adminClient.loginAdmin("boss", "AdminPass123!")
 
 	for _, u := range [][3]string{
 		{"alice", "alice@example.com", "AlicePass123!"},
@@ -832,7 +839,7 @@ func TestPRMergeAndRebaseStrategiesAndSSHKeys(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	// SSH key add/list/delete
 	ed25519Key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test@gitly"
@@ -864,7 +871,7 @@ func TestPRMergeAndRebaseStrategiesAndSSHKeys(t *testing.T) {
 	}
 
 	workDir := t.TempDir()
-	remote := strings.Replace(env.srv.URL, "http://", "http://boss:AdminPass123!@", 1) + "/boss/strategies.git"
+	remote := strings.Replace(env.srv.URL, "http://", "http://boss:"+boss.gitToken()+"@", 1) + "/boss/strategies.git"
 	runGitCmd(t, workDir, "clone", remote, "repo")
 	repoDir := filepath.Join(workDir, "repo")
 
@@ -970,7 +977,7 @@ func newApprovalFixture(t *testing.T, private bool, branches int) *approvalFixtu
 	env := newTestEnv(t)
 	bossUser := env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	f := &approvalFixture{env: env, clients: map[string]*apiClient{"boss": boss}, ids: map[string]int64{"boss": bossUser.ID}}
 	for _, name := range []string{"olivia", "wanda", "wes", "rita", "alice", "eve"} {
 		f.ids[name] = createUserViaAdmin(t, boss, name, name+"@example.com", "Password123!", "user")
@@ -1257,7 +1264,7 @@ func TestPinnedRepos(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	createUserViaAdmin(t, boss, "alice", "alice@example.com", "AlicePass123!", "user")
 	createUserViaAdmin(t, boss, "bob", "bob@example.com", "BobPass123!", "user")
@@ -1396,7 +1403,7 @@ func TestProfileReadme(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	createUserViaAdmin(t, boss, "alice", "alice@example.com", "AlicePass123!", "user")
 	createUserViaAdmin(t, boss, "bob", "bob@example.com", "BobPass123!", "user")
 	alice := env.newClient()

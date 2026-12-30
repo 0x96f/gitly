@@ -34,7 +34,7 @@ The `infra/` directory provisions and deploys a full production stack in one com
    chmod 600 infra/.env
    ```
 
-2. Open `infra/.env` and fill in the required fields (`HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_DEFAULT_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `GITLY_DOMAIN`). Optionally set `HCLOUD_SSH_PUBLIC_KEY` for admin SSH access or `GITLY_ADMIN_*` to bootstrap the first admin account.
+2. Open `infra/.env` and fill in the required fields (`HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_DEFAULT_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `GITLY_DOMAIN`). Optionally set `HCLOUD_SSH_PUBLIC_KEY` for admin SSH access or `GITLY_ADMIN_*` to bootstrap the first admin account ([Creating the admin user](#creating-the-admin-user)).
 
    Every backend setting in the env table of the README can be set in `infra/.env`, with the same name. The exceptions are the settings the deploy layout owns: `GITLY_HTTP_ADDR`, `GITLY_SSH_ADDR`, `GITLY_DATA_DIR`, `GITLY_DB_PATH`, `GITLY_REPOS_DIR`, `GITLY_STORAGE_TYPE`, `GITLY_S3_*`, `GITLY_PUBLIC_URL`, `GITLY_GIT_HTTP_URL`, and `GITLY_SSH_HOST`. The S3 values come from the R2 bucket, and the URLs and SSH host come from `GITLY_DOMAIN`. Use `GITLY_SSH_PORT` to change the SSH port. Leave a setting empty to get the backend default.
 
@@ -48,7 +48,7 @@ The `infra/` directory provisions and deploys a full production stack in one com
 
 ### Creating the admin user
 
-You can bootstrap the first admin user on first boot by setting `GITLY_ADMIN_USERNAME`, `GITLY_ADMIN_EMAIL`, and `GITLY_ADMIN_PASSWORD` in `infra/.env`. Alternatively, SSH into the VM and run:
+You can bootstrap the first admin user on first boot by setting `GITLY_ADMIN_USERNAME`, `GITLY_ADMIN_EMAIL`, and `GITLY_ADMIN_PASSWORD` in `infra/.env`. Admins need [two-factor sign-in](backend/security.md#admins-and-two-factor). The SST deploy sets `GITLY_SECRET_KEY` (it generates one if you leave it empty), so an admin can always use an authenticator app. For emailed codes, also set up email and a real `GITLY_ADMIN_EMAIL`. Alternatively, SSH into the VM and run:
 
 ```bash
 cd /opt/gitly
@@ -295,7 +295,9 @@ GITLY_SSH_PORT=2222
 # Cookies are Secure automatically because GITLY_PUBLIC_URL is https://.
 # Set GITLY_SECURE_COOKIES only to override that.
 
-# Optional: leave blank to create the admin via CLI after startup
+# Optional: leave blank to create the admin via CLI after startup.
+# Admins need two-factor sign-in: set GITLY_SECRET_KEY (below), or set up email
+# and a real GITLY_ADMIN_EMAIL. Without one of these the backend does not start.
 GITLY_ADMIN_USERNAME=
 GITLY_ADMIN_EMAIL=
 GITLY_ADMIN_PASSWORD=
@@ -371,6 +373,13 @@ Expected response from `/healthz`:
 
 ### Create the first admin account
 
+Admins need [two-factor sign-in](backend/security.md#admins-and-two-factor). Before the first start, put one of these in `.env`:
+
+- Email settings that work, and a real address for the admin (not `@gitly.local`). The admin then signs in with emailed codes.
+- `GITLY_SECRET_KEY` with at least 32 characters. The admin then sets up an authenticator app at the first sign-in.
+
+Setting both is best. Without either, `gitly admin create` refuses, and a backend with `GITLY_ADMIN_USERNAME` set does not start.
+
 ```bash
 docker compose exec backend gitly admin create \
   --username alice \
@@ -380,6 +389,15 @@ docker compose exec backend gitly admin create \
 ```
 
 The password must be at least 8 characters.
+
+If an admin loses access, run these on the server:
+
+```bash
+docker compose exec backend gitly admin set-email --username alice --email alice@developer.com   # lost or wrong inbox
+docker compose exec backend gitly admin reset-2fa --username alice                               # lost authenticator app
+```
+
+With the SST stack, use the longer `docker compose -p gitly ...` command shown in [Creating the admin user](#creating-the-admin-user).
 
 ## 4. Configure Caddy
 
@@ -425,14 +443,14 @@ sudo systemctl reload caddy
 
 ## 5. Verify the deployment
 
-1. **Web UI and cookies:** Open `https://git.developer.com` in a browser and sign in with your admin account. Create a test repository to confirm CSRF validation passes (`GITLY_PUBLIC_URL` matches) and check in browser DevTools that `__Host-gitly_session` has `HttpOnly`, `Secure`, and `Path=/`.
+1. **Web UI and cookies:** Open `https://git.developer.com` in a browser and sign in with your admin account. Enter the emailed code, or set up an authenticator app when asked. Create a test repository to confirm CSRF validation passes (`GITLY_PUBLIC_URL` matches) and check in browser DevTools that `__Host-gitly_session` has `HttpOnly`, `Secure`, and `Path=/`.
 2. **Git over HTTPS:** Create a Personal Access Token (`glp_...`) under **Settings -> Access Tokens** with `repo:read` and `repo:write`, then clone and push:
 
    ```bash
    git clone https://git.developer.com/alice/test.git
    ```
 
-   Enter your Gitly username (or `x-access-token`) and paste the `glp_...` token as the password. Users with two-factor sign-in enabled must use a PAT, not their account password.
+   Enter your Gitly username (or `x-access-token`) and paste the `glp_...` token as the password. Admins and users with two-factor sign-in must use a PAT, not their account password.
 
 3. **Git over SSH:** Add your SSH public key under **Settings -> SSH Keys**, then clone:
 
@@ -503,12 +521,19 @@ docker compose up --build -d
 
 SQLite migrations run automatically when the backend starts.
 
+**Before upgrading to required admin two-factor,** check these. They apply to installs whose database has no `012_session_confirmation.sql` migration yet.
+
+- Admins with no two-factor method on are signed out.
+- Each admin needs working email with a real address, or the server needs `GITLY_SECRET_KEY`. Without either, the backend starts and logs a warning, but those admins cannot use the web UI. Fix an address with `gitly admin set-email`.
+- Admins who use their password for Git over HTTP need a personal access token or an SSH key. Create it before or after the upgrade, and update scripts and CI.
+- Scripts that change users through the API must confirm the session at `POST /api/v1/admin/confirm` first.
+
 ### Production caveats to know
 
 - **Client IP for rate limits:** Gitly's rate limiters key by client IP. The backend reads it from `X-Forwarded-For` only when the request comes from an address in `GITLY_TRUSTED_PROXIES`, walking the list from the right and skipping trusted proxies ([backend/security.md](backend/security.md#client-ip-authclientip)). The default trusts loopback and private ranges (`127.0.0.0/8`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), which covers Caddy on the host and the `web` container on the Docker network, for both the web route and the direct Git HTTP route. Caddy replaces any `X-Forwarded-For` sent by the client with the address it saw, and `web/server.mjs` appends its peer address. `CF-Connecting-IP`, `X-Real-IP`, and `Forwarded` are never read.
   - **Risk:** anyone who can reach the backend port (`8080`) from a trusted address, such as another container on the Docker network or another server on the same private network, can set `X-Forwarded-For` and pick their own rate-limit key. Keep `8080` bound to `127.0.0.1` and closed in the firewall, and set `GITLY_TRUSTED_PROXIES` to just your proxies' addresses (for example the Docker network's subnet) if other machines share that private network. `GITLY_TRUSTED_PROXIES=none` turns `X-Forwarded-For` off; then all clients behind the proxy share one bucket per limiter.
   - **Cloudflare proxied (Option B):** Caddy sees Cloudflare's addresses, not the client's. To key by the real client, set Caddy's global `servers { trusted_proxies static <Cloudflare IP ranges> }` option so Caddy keeps Cloudflare's `X-Forwarded-For`, and add the same ranges to `GITLY_TRUSTED_PROXIES` together with the private defaults (setting the variable replaces the defaults). Otherwise each Cloudflare edge address shares one bucket.
-- **Failed password limits:** 20 failed password checks per account in 15 minutes, across web login, password change, and Git over HTTPS, block that account's password sign-in until the window passes. Git over HTTPS with a password is also limited to 30 failures per client IP in 15 minutes and returns 429 when over a limit. Personal access tokens and SSH keys are never limited, so CI that uses a token is not affected.
+- **Failed password limits:** 20 failed password checks per account in 15 minutes, across web login, password change, two-factor settings, admin confirm, and Git over HTTPS, block that account's password checks until the window passes. Git over HTTPS with a password is also limited to 30 failures per client IP in 15 minutes and returns 429 when over a limit. Personal access tokens and SSH keys are never limited, so CI that uses a token is not affected.
 - **Git push size limit:** One push may send at most `GITLY_MAX_PUSH_SIZE` (default and maximum 1 GiB) over HTTPS or SSH. A larger push is rejected and creates no refs. Each repo is also capped by `GITLY_MAX_REPO_SIZE` (default 3 GiB), and each user's repos together by `GITLY_REPO_QUOTA` (default 10 GiB). These caps are approximate, and concurrent pushes can overshoot ([backend/git.md](backend/git.md#repository-size-limits)). Still watch free disk space: the data disk also holds the database.
 - **Timeouts:** REST API requests must send their body within 30 seconds and get their response within 60 seconds (uploads 5 and 6 minutes). Git HTTP transfers and downloads are cut off after 60 seconds without progress and after 1 hour in total. Git SSH connections close after 5 minutes without traffic, and each Git command stops after 1 hour ([backend/security.md](backend/security.md#timeouts)). Pushes or clones that take longer than an hour fail.
 - **In-memory email queue:** Notification emails wait in a 256-slot in-memory queue and are lost if the backend crashes. Invite and admin reset emails are sent synchronously.

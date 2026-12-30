@@ -24,6 +24,8 @@ type protectedPushEnv struct {
 	appID    int64
 	hooksDir string
 	dir      string
+	// bossToken is boss's token for Git, which refuses admin passwords.
+	bossToken string
 }
 
 const (
@@ -45,7 +47,8 @@ func newProtectedPushEnv(t *testing.T, noHooks bool) *protectedPushEnv {
 	}
 	p.bossID = env.createAdmin("boss", "boss@example.com", bossPass).ID
 	p.boss = env.newClient()
-	p.boss.login("boss", bossPass)
+	p.boss.loginAdmin("boss", bossPass)
+	p.bossToken = p.boss.gitToken()
 	p.appID = createRepoForPush(t, env, p.boss, "app", true)
 	p.aliceID = createUserViaAdmin(t, p.boss, "alice", "alice@example.com", alicePass, "user")
 	resp, data := p.boss.do(http.MethodPost, "/api/v1/repos/boss/app/collaborators",
@@ -54,7 +57,7 @@ func newProtectedPushEnv(t *testing.T, noHooks bool) *protectedPushEnv {
 		t.Fatalf("add collaborator: %d %s", resp.StatusCode, data)
 	}
 	p.dir = filepath.Join(t.TempDir(), "app")
-	runGitCmd(t, filepath.Dir(p.dir), "clone", gitURL(env, "boss", bossPass, "boss/app"), "app")
+	runGitCmd(t, filepath.Dir(p.dir), "clone", gitURL(env, "boss", p.bossToken, "boss/app"), "app")
 	return p
 }
 
@@ -100,7 +103,7 @@ func (p *protectedPushEnv) ref(t *testing.T, ref string) string {
 // push runs git push as user (boss or alice) with the given arguments.
 func (p *protectedPushEnv) push(t *testing.T, user string, args ...string) (string, error) {
 	t.Helper()
-	pass := bossPass
+	pass := p.bossToken
 	if user == "alice" {
 		pass = alicePass
 	}

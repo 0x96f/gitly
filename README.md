@@ -11,7 +11,7 @@ A self-hosted Git forge with a single Go backend (REST API, Git Smart HTTP, buil
 - **Protected Branches**: Repo owners protect existing branches with options to restrict creations, updates, and deletions, require linear history, block force pushes, and require pull requests. Chosen users can bypass a rule. Enforced for Git HTTP and SSH pushes with a `pre-receive` hook, and for pull request merges.
 - **User Profiles**: Avatars, up to 6 pinned repos, and a Markdown profile README edited in place with a rich or Markdown editor.
 - **Email Notifications**: Watchers and participants get email when issues and pull requests are opened, commented on, closed, reopened, merged, or pushed to. Users also get email when they are assigned or added as a collaborator. Email goes through Cloudflare Email Service or Resend, and is optional.
-- **Auth & Administration**: Admin-provisioned accounts with emailed one-time setup links (`/setup/:token`), forgot password (`/forgot-password`), HTTP-only session cookies with CSRF protection, user-managed SSH public keys, scoped Personal Access Tokens (`repo:read`, `repo:write`), and an admin user management console (`/admin/users`).
+- **Auth & Administration**: Admin-provisioned accounts with emailed one-time setup links (`/setup/:token`), forgot password (`/forgot-password`), HTTP-only session cookies with CSRF protection, user-managed SSH public keys, scoped Personal Access Tokens (`repo:read`, `repo:write`), an admin user management console (`/admin/users`), and two-factor sign-in (required for admins).
 
 ## Stack
 
@@ -27,17 +27,20 @@ A self-hosted Git forge with a single Go backend (REST API, Git Smart HTTP, buil
 
 ### Local Development
 
-1. **Create an initial admin user** (stored in `./data/gitly.db` by default):
+1. **Create an initial admin user** (stored in `./data/gitly.db` by default). Admins need two-factor sign-in, so set a secret key for authenticator apps first:
 
    ```bash
+   openssl rand -base64 48                        # run once, keep the value
+   export GITLY_SECRET_KEY='<paste the value>'
    make admin USERNAME=alice EMAIL=alice@test.com PASSWORD=changeme123 DISPLAY_NAME="Alice"
    ```
 
-   _(Password must be at least 8 characters. Alternatively, set `GITLY_ADMIN_USERNAME`, `GITLY_ADMIN_EMAIL`, and `GITLY_ADMIN_PASSWORD` when starting the backend to bootstrap an admin automatically if none exists yet.)_
+   _(Password must be at least 8 characters. Alternatively, set `GITLY_ADMIN_USERNAME`, `GITLY_ADMIN_EMAIL`, and `GITLY_ADMIN_PASSWORD` when starting the backend to bootstrap an admin automatically if none exists yet. Instead of the secret key, you can set up [email](#choosing-an-email-provider) and use a real address.)_
 
 2. **Start the backend** (HTTP API + Git Smart HTTP on `127.0.0.1:8080`, Git SSH on `127.0.0.1:2222`):
 
    ```bash
+   export GITLY_SECRET_KEY='<the same value>'
    make dev-backend
    ```
 
@@ -49,7 +52,7 @@ A self-hosted Git forge with a single Go backend (REST API, Git Smart HTTP, buil
 
 Email templates are [templ](https://templ.guide/) files in `backend/internal/mail/templates/`. After you edit a `.templ` file, run `make generate-backend` (the build and test targets run it for you) and commit the generated `*_templ.go` files. To see every email with sample data, run `make preview-emails` and open `backend/build/emails/index.html` in a browser.
 
-Open `http://localhost:3000` and sign in with your admin account.
+Open `http://localhost:3000` and sign in with your admin account. With no email set up, you set up an authenticator app at the first sign-in.
 
 ### CLI Subcommands
 
@@ -59,6 +62,7 @@ The backend binary (`backend/bin/gitly` after `make build-backend`) supports:
 gitly [serve]                                                                       # Run HTTP + SSH servers (default)
 gitly migrate                                                                       # Apply embedded SQLite migrations and exit
 gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]
+gitly admin set-email --username <user> --email <address>                           # Change an address; signs the user out and ends open links and codes
 gitly admin reset-2fa --username <user>                                             # Turn off two-factor sign-in for a user who lost their second factor
 ```
 
@@ -100,6 +104,8 @@ Put the object store secrets in a `.env` file first (see `.env.example`). Compos
 - `GITLY_S3_ACCESS_KEY` and `GITLY_S3_SECRET_KEY`: used by the backend only. Scoped to `gitly-attachments`.
 - `LITESTREAM_S3_ACCESS_KEY` and `LITESTREAM_S3_SECRET_KEY`: used by Litestream only. Scoped to `gitly-db`.
 
+The first admin also needs a way to do two-factor sign-in. Add `GITLY_SECRET_KEY` (from `openssl rand -base64 48`) to `.env`, or set up email there and use a real admin address. Without either, the backend does not start when `GITLY_ADMIN_USERNAME` is set.
+
 Then start the stack:
 
 ```bash
@@ -140,7 +146,7 @@ Create a Personal Access Token (`glp_...`) under **Settings -> Personal Access T
 git clone http://localhost:8080/alice/my-repo.git
 ```
 
-When prompted for credentials (or for private repos / pushes), enter your Gitly username (or a placeholder such as `x-access-token`, `token`, or `git`) and paste the `glp_...` token as the password. Account username + password authentication is also accepted over HTTP Basic Auth.
+When prompted for credentials (or for private repos / pushes), enter your Gitly username (or a placeholder such as `x-access-token`, `token`, or `git`) and paste the `glp_...` token as the password. Account username + password authentication is also accepted over HTTP Basic Auth, except for admins and users with two-factor sign-in. They must use a token or SSH.
 
 ### SSH
 
@@ -183,7 +189,7 @@ The SSH server stores its auto-generated Ed25519 host key at `$GITLY_DATA_DIR/ss
 | `GITLY_SECURE_COOKIES` | automatic               | automatic               | `true` or `false` forces the `Secure` attribute on session cookies. Unset, empty, or invalid means automatic: `Secure` when `GITLY_PUBLIC_URL` starts with `https://`. With `Secure`, the cookie is named `__Host-gitly_session`, otherwise `gitly_session` |
 | `GITLY_SESSION_IDLE_TIMEOUT` | `24h`             | `24h`                   | Sign a web session out after this long without a request. A Go duration such as `24h` or `90m`, from `5m` to `720h`. Sessions also end 30 days after sign-in. An invalid value stops startup |
 | `GITLY_ADMIN_USERNAME` | _(empty)_               | _(empty)_               | Optional initial admin username bootstrapped on startup if no admin exists              |
-| `GITLY_ADMIN_EMAIL`    | _(empty)_               | _(empty)_               | Optional initial admin email (defaults to `<GITLY_ADMIN_USERNAME>@gitly.local`)         |
+| `GITLY_ADMIN_EMAIL`    | _(empty)_               | _(empty)_               | Optional initial admin email (defaults to `<GITLY_ADMIN_USERNAME>@gitly.local`). Set a real address for emailed sign-in codes |
 | `GITLY_ADMIN_PASSWORD` | _(empty)_               | _(empty)_               | Optional initial admin password (min 8 characters; required with username to bootstrap) |
 | `GITLY_MAIL_PROVIDER`  | _(empty)_               | _(empty)_               | Email provider: `cloudflare` or `resend` (any case). Empty means email is off. Any other value stops startup |
 | `GITLY_CF_ACCOUNT_ID`  | _(empty)_               | _(empty)_               | Cloudflare account ID for sending email (Cloudflare provider)                           |
@@ -193,7 +199,7 @@ The SSH server stores its auto-generated Ed25519 host key at `$GITLY_DATA_DIR/ss
 | `GITLY_MAIL_FROM_NAME` | instance name           | instance name           | Sender display name. Defaults to the instance name                                      |
 | `GITLY_INSTANCE_NAME`  | `Gitly`                 | `Gitly`                 | Instance name shown in the web UI, emails, and the authenticator app. Up to 64 characters, no control characters. Set it on both the backend and the web server. An invalid value stops the backend at startup. The web server logs a warning and uses the default |
 | `GITLY_INSTANCE_DESCRIPTION` | `Self-hosted git server and code collaboration` | `Self-hosted git server and code collaboration` | Instance tagline shown in the web UI and email footers. Up to 200 characters, no control characters. Set it on both the backend and the web server. An invalid value stops the backend at startup. The web server logs a warning and uses the default |
-| `GITLY_SECRET_KEY`     | _(empty)_               | _(empty)_               | Key that encrypts stored secrets. Needed for authenticator app two-factor. At least 32 characters |
+| `GITLY_SECRET_KEY`     | _(empty)_               | _(empty)_               | Key that encrypts stored secrets. Needed for authenticator app two-factor. At least 32 characters. Bootstrapping or creating an admin needs it, unless email works and the admin has a real address |
 | `GITLY_TRUSTED_PROXIES` | loopback and private ranges | loopback and private ranges | Comma-separated IPs or CIDRs of reverse proxies whose `X-Forwarded-For` is believed for rate limits. Default: `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`. `none` trusts no proxy. An invalid value stops startup |
 
 Attachment bytes go through the storage layer. Git repos always stay on the local filesystem, because git needs one. With `GITLY_STORAGE_TYPE=s3`, the backend checks at startup that the bucket exists and fails to start if it does not. It never creates buckets.
@@ -215,7 +221,9 @@ If `GITLY_MAIL_PROVIDER` is empty, email stays off. Any `GITLY_CF_ACCOUNT_ID`, `
 
 Both providers retry once after 2 seconds on a 429 or 5xx reply or a network error. Resend also gets an idempotency key with each message, reused on the retry, so a retry cannot send a duplicate.
 
-Users can turn on two-factor sign-in in Settings, with an authenticator app (TOTP, with recovery codes), email codes, or both. Email codes need email to be on. Authenticator apps need `GITLY_SECRET_KEY`, which encrypts the TOTP secrets in the database. Generate one with `openssl rand -base64 48`. A key shorter than 32 characters stops the backend at startup. Keep the key with your database backups: if it is lost, users with an authenticator app can sign in only with a recovery code, or after an admin resets their two-factor. Users with two-factor on must use a personal access token, not their password, for Git over HTTP.
+Users can turn on two-factor sign-in in Settings, with an authenticator app (TOTP, with recovery codes), email codes, or both. Email codes need email to be on. Authenticator apps need `GITLY_SECRET_KEY`, which encrypts the TOTP secrets in the database. Generate one with `openssl rand -base64 48`. A key shorter than 32 characters stops the backend at startup. Keep the key with your database backups: if it is lost, users with an authenticator app can sign in only with a recovery code, or after their two-factor is reset. Users with two-factor on must use a personal access token or SSH, not their password, for Git.
+
+Admins must have two-factor sign-in. An admin without an authenticator app gets emailed codes when email works and their address is real. Without that, they must set up an authenticator app at sign-in. Admins also confirm their identity before they change users. See [docs/backend/security.md](docs/backend/security.md#admins-and-two-factor).
 
 ### Web (`web/server.mjs` & `web/vite.config.ts`)
 

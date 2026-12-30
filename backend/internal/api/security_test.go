@@ -141,7 +141,7 @@ func TestSecurityGitPathTraversalSymlinksAndFlagInjection(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	createUserViaAdmin(t, boss, "alice", "alice@example.com", "AlicePass123!", "user")
 	alice := env.newClient()
@@ -417,7 +417,7 @@ func TestSecurityPrivateRepoIsolationGuestRestrictionsAndNoLeakage(t *testing.T)
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	createUserViaAdmin(t, boss, "alice", "alice@example.com", "AlicePass123!", "user")
 	createUserViaAdmin(t, boss, "bob", "bob@example.com", "BobPass123!", "user")
@@ -552,7 +552,7 @@ func TestSecurityPrivateRepoIsolationGuestRestrictionsAndNoLeakage(t *testing.T)
 	}
 
 	// Non-collaborator Bob and Admin MUST get 404 on Git Smart HTTP for private repo.
-	for _, cred := range [][2]string{{"bob", "BobPass123!"}, {"boss", "AdminPass123!"}} {
+	for _, cred := range [][2]string{{"bob", "BobPass123!"}, {"boss", boss.gitToken()}} {
 		for _, svc := range []string{"git-upload-pack", "git-receive-pack"} {
 			req, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/alice/vault.git/info/refs?service="+svc, nil)
 			req.SetBasicAuth(cred[0], cred[1])
@@ -637,7 +637,7 @@ func TestSecurityCSRFInvitesDisabledAccountsAndPATScopes(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	createUserViaAdmin(t, boss, "alice", "alice@example.com", "AlicePass123!", "user")
 	bobID := createUserViaAdmin(t, boss, "bob", "bob@example.com", "BobPass123!", "user")
@@ -905,7 +905,7 @@ func TestSecurityUploadsAttachmentsAndHeaders(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	resp, data := boss.do(http.MethodPost, "/api/v1/repos", map[string]any{
 		"name": "uploads", "is_private": false, "init_readme": false,
@@ -982,7 +982,7 @@ func TestSecurityPermissionsAtRestAndSafeDefaults(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	_, _ = startTestSSHServer(t, env)
 

@@ -42,7 +42,7 @@ func TestOnPushLogsStoreErrors(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	repoID := createRepoForPush(t, env, boss, "app", true)
 
 	failRepoUpdates(t, env)
@@ -62,7 +62,7 @@ func TestOnPushRestoresHeadWhenDefaultBranchSaveFails(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	repoID := createRepoForPush(t, env, boss, "empty", false)
 
 	before, err := env.engine.DefaultBranch(context.Background(), repoID)

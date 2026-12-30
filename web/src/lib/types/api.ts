@@ -26,16 +26,27 @@ export interface OKResponse {
 
 export interface ErrorResponse {
   error: string;
+  /** Set only for errors the client must react to. See ErrorCode. */
+  code?: string;
 }
 
-/** `user` is null on GET /auth/me when nobody is signed in. */
+/** Values of ErrorResponse.code. */
+export type ErrorCode = "confirmation_required" | "two_factor_setup_required";
+
+/** Reply of GET /auth/me. `user` is null when nobody is signed in. */
+export interface AuthMeResponse {
+  user: User | null;
+  /** The user must set up an authenticator app before doing anything else. */
+  two_factor_setup_required?: boolean;
+}
+
 export interface UserResponse {
   user: User | null;
 }
 
 /**
  * Web-only. The same wire shape as UserResponse for endpoints where the
- * user is always present (everything except GET /auth/me).
+ * user is always present.
  */
 export interface PresentUserResponse {
   user: User;
@@ -352,6 +363,10 @@ export interface TwoFactorStatus {
   recovery_codes_left: number;
   totp_available: boolean;
   email_available: boolean;
+  /** The user may not turn the last method off. */
+  required: boolean;
+  /** The user must set up an authenticator app, as email codes are not available. */
+  setup_required: boolean;
 }
 
 export interface TOTPSetup {
@@ -364,6 +379,11 @@ export interface TOTPSetup {
 export interface RecoveryCodesResponse {
   /** Shown only once. */
   recovery_codes: string[];
+}
+
+export interface AdminConfirmResponse {
+  /** RFC 3339. Until then the session may change users. */
+  confirmed_until: string;
 }
 
 export interface AdminCreateUserResponse {

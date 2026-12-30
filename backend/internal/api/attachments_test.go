@@ -76,7 +76,7 @@ func attachmentEnv(t *testing.T, repoPrivate bool) (*testEnv, *apiClient, *fakeS
 	env := newTestEnvOpts(t, false, api.WithStorage(fake))
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	resp, data := boss.do(http.MethodPost, "/api/v1/repos", map[string]any{
 		"name": "files", "is_private": repoPrivate, "init_readme": false,
 	}, nil)

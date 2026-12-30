@@ -103,6 +103,7 @@ func samples() []sample {
 		{Name: "reset_by_admin", Msg: mail.DefaultBrand.ResetEmail(alice, "alice",
 			baseURL+"/reset-password?token=sample-reset-token", 24*time.Hour, true)},
 		{Name: "two_factor", Msg: mail.DefaultBrand.TwoFactorEmail(alice, "alice", "482913", 10*time.Minute)},
+		{Name: "security_code", Msg: mail.DefaultBrand.SecurityCodeEmail(alice, "alice", "482913", 10*time.Minute)},
 
 		thread("issue_opened", ev(mail.IssueOpened, nil)),
 		thread("issue_commented", ev(mail.IssueCommented, nil)),

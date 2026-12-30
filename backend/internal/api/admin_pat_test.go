@@ -25,7 +25,7 @@ func TestAdminRoutesRefusePAT(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	sess := env.newClient()
-	sess.login("boss", "AdminPass123!")
+	sess.loginAdmin("boss", "AdminPass123!")
 	victimID := createUserViaAdmin(t, sess, "vic", "vic@example.com", "Password123!", "user")
 	ctx := context.Background()
 

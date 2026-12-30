@@ -18,7 +18,7 @@ func TestCrossForkPRHeadStopsSyncingAfterAuthorLosesAccess(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	createUserViaAdmin(t, boss, "olivia", "olivia@example.com", "Password123!", "user")
 	createUserViaAdmin(t, boss, "mallory", "mallory@example.com", "Password123!", "user")
 	olivia := env.newClient()

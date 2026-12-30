@@ -12,6 +12,7 @@ import (
 	"gitly/internal/git"
 	"gitly/internal/githttp"
 	"gitly/internal/gitssh"
+	"gitly/internal/mail"
 	"gitly/internal/protect"
 	"gitly/internal/store"
 )
@@ -22,6 +23,8 @@ type TransportAdapter struct {
 	git       *git.Engine
 	notifier  *notifier
 	passwords *passwordLimits
+	// mailer decides whether admins can get email codes. NewServer sets it.
+	mailer *mail.Mailer
 
 	// maxRepoSize caps the size of one repository and repoQuota the total
 	// size of all repositories one user owns, in bytes. 0 turns a limit
@@ -322,9 +325,10 @@ func (h *httpTransportBackend) AuthenticateBasic(ctx context.Context, username, 
 	releaseIP()
 	releaseAccount()
 	// A password alone is not enough for a user with two-factor on. They
-	// must use a personal access token or an SSH key instead.
-	st, err := h.t.store.GetTwoFactorStatus(ctx, user.ID)
-	if err != nil || st.Enabled() {
+	// must use a personal access token or an SSH key instead. That includes
+	// admins, who always need a second factor, even before they have one.
+	st, err := effectiveTwoFactor(ctx, h.t.store, h.t.mailer, user)
+	if err != nil || st.Enabled() || st.SetupRequired {
 		return nil, errors.New("invalid credentials")
 	}
 	return &githttp.AuthUser{

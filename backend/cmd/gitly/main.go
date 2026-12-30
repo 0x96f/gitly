@@ -69,6 +69,7 @@ func printUsage() {
   gitly migrate
   gitly storage migrate --from <local|s3> --to <local|s3>
   gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]
+  gitly admin set-email --username <user> --email <address>
   gitly admin reset-2fa --username <user>`)
 }
 
@@ -174,11 +175,54 @@ func copyAllObjects(ctx context.Context, src, dst storage.Storage, logf func(str
 }
 
 const adminUsage = "usage: gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]\n" +
+	"       gitly admin set-email --username <user> --email <address>\n" +
 	"       gitly admin reset-2fa --username <user>"
+
+// adminMethodHelp names the settings that give an admin a second factor.
+const adminMethodHelp = "set GITLY_MAIL_PROVIDER, GITLY_MAIL_FROM, and that provider's keys so Gitly can email codes to a real address " +
+	"(not @gitly.local), or set GITLY_SECRET_KEY to at least 32 characters so admins can use an authenticator app"
+
+// adminHasMethod reports whether an admin with this address can use at least
+// one two-factor method on this server: emailed codes or an authenticator app.
+func adminHasMethod(cfg config.Config, email string) bool {
+	if cfg.MailConfigured() && api.DeliverableEmail(email) {
+		return true
+	}
+	return cfg.SecretKey != "" && checkSecretKey(cfg) == nil
+}
+
+// checkNewAdmin refuses to create an admin who could never finish two-factor
+// sign-in, which every admin needs.
+func checkNewAdmin(cfg config.Config, email, emailSetting string) error {
+	if adminHasMethod(cfg, email) {
+		return nil
+	}
+	return fmt.Errorf("admins need two-factor sign-in, but %q could use no method: %s; the address comes from %s",
+		strings.TrimSpace(email), adminMethodHelp, emailSetting)
+}
+
+// adminsWithoutMethod returns the usernames of active admins who can use
+// neither emailed codes nor an authenticator app with the current settings.
+func adminsWithoutMethod(ctx context.Context, cfg config.Config, st *store.Store) ([]string, error) {
+	users, err := st.ListUsers(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, u := range users {
+		if u.Role == "admin" && u.IsActive && !adminHasMethod(cfg, u.Email) {
+			names = append(names, u.Username)
+		}
+	}
+	return names, nil
+}
 
 func cmdAdmin(args []string) error {
 	if len(args) > 0 && args[0] == "reset-2fa" {
 		return cmdAdminResetTwoFactor(args[1:])
+	}
+	if len(args) > 0 && args[0] == "set-email" {
+		return cmdAdminSetEmail(args[1:])
 	}
 	if len(args) == 0 || args[0] != "create" {
 		return errors.New(adminUsage)
@@ -201,6 +245,9 @@ func cmdAdmin(args []string) error {
 	}
 
 	cfg := config.Load()
+	if err := checkNewAdmin(cfg, *email, "--email"); err != nil {
+		return err
+	}
 	if err := cfg.EnsureDirs(); err != nil {
 		return fmt.Errorf("ensure dirs: %w", err)
 	}
@@ -271,6 +318,49 @@ func resetTwoFactor(ctx context.Context, st *store.Store, username string) error
 	return nil
 }
 
+// cmdAdminSetEmail changes a user's email address. It is for an admin whose
+// address cannot receive sign-in codes, such as the @gitly.local placeholder.
+func cmdAdminSetEmail(args []string) error {
+	fs := flag.NewFlagSet("admin set-email", flag.ContinueOnError)
+	username := fs.String("username", "", "Username whose email address to change")
+	email := fs.String("email", "", "New email address")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*username) == "" || strings.TrimSpace(*email) == "" {
+		return errors.New("--username and --email are required")
+	}
+
+	cfg := config.Load()
+	if err := cfg.EnsureDirs(); err != nil {
+		return fmt.Errorf("ensure dirs: %w", err)
+	}
+	conn, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer conn.Close()
+
+	return setEmail(context.Background(), store.New(conn), *username, *email)
+}
+
+// setEmail changes the email address of username.
+func setEmail(ctx context.Context, st *store.Store, username, email string) error {
+	user, err := st.GetUserByUsername(ctx, strings.TrimSpace(username), false)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("user %q not found", username)
+		}
+		return fmt.Errorf("find user: %w", err)
+	}
+	updated, err := st.SetUserEmail(ctx, user.ID, email)
+	if err != nil {
+		return fmt.Errorf("set email: %w", err)
+	}
+	fmt.Printf("Set the email address of %q to %s, signed them out everywhere, and revoked their open links and codes\n", updated.Username, updated.Email)
+	return nil
+}
+
 // checkSecretKey fails startup when GITLY_SECRET_KEY is set but too short,
 // instead of quietly turning authenticator apps off.
 func checkSecretKey(cfg config.Config) error {
@@ -316,6 +406,14 @@ func cmdServe() error {
 
 	if err := bootstrapAdmin(context.Background(), cfg, st); err != nil {
 		return fmt.Errorf("bootstrap admin: %w", err)
+	}
+	stuck, err := adminsWithoutMethod(context.Background(), cfg, st)
+	if err != nil {
+		return fmt.Errorf("check admins: %w", err)
+	}
+	if len(stuck) > 0 {
+		log.Printf("warning: these admins can use no two-factor method, so they cannot use the web UI: %s. "+
+			"To fix it, %s. Change an address with: gitly admin set-email", strings.Join(stuck, ", "), adminMethodHelp)
 	}
 
 	engine := git.NewEngine(cfg.ReposDir())
@@ -501,6 +599,9 @@ func bootstrapAdmin(ctx context.Context, cfg config.Config, st *store.Store) err
 	email := cfg.AdminEmail
 	if email == "" {
 		email = cfg.AdminUsername + "@gitly.local"
+	}
+	if err := checkNewAdmin(cfg, email, "GITLY_ADMIN_EMAIL"); err != nil {
+		return err
 	}
 
 	pwHash, err := auth.HashPassword(cfg.AdminPassword)

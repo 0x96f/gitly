@@ -5,6 +5,7 @@ import {
   Outlet,
   Scripts,
   createRootRoute,
+  redirect,
   useRouter,
   useRouterState,
 } from "@tanstack/react-router";
@@ -42,9 +43,13 @@ export function useCurrentUser(): User | null {
 let cachedInstance: InstanceInfo | null = null;
 
 export const Route = createRootRoute({
-  beforeLoad: async () => {
-    const currentUser = await getCurrentUserFn();
-    return { currentUser };
+  beforeLoad: async ({ location }) => {
+    const { user, twoFactorSetupRequired } = await getCurrentUserFn();
+    // Such a session can only set up two-factor or sign out.
+    if (twoFactorSetupRequired && location.pathname !== "/two-factor-setup") {
+      throw redirect({ to: "/two-factor-setup" });
+    }
+    return { currentUser: user, twoFactorSetupRequired };
   },
   loader: async () => {
     const themeMode =
@@ -86,6 +91,7 @@ function isAuthStandalonePath(pathname: string): boolean {
   return (
     pathname === "/login" ||
     pathname === "/forgot-password" ||
+    pathname === "/two-factor-setup" ||
     pathname.startsWith("/setup/")
   );
 }

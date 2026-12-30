@@ -56,7 +56,7 @@ func TestRawImageContentTypesAndSecurity(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	createUserViaAdmin(t, boss, "alice", "alice@example.com", "AlicePass123!", "user")
 	createUserViaAdmin(t, boss, "bob", "bob@example.com", "BobPass123!", "user")

@@ -38,12 +38,12 @@ func newLimitsEnv(t *testing.T, maxRepoSize, repoQuota int64) *limitsEnv {
 	})
 	bossUser := env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	appID := createRepoForPush(t, env, boss, "app", true)
 	otherID := createRepoForPush(t, env, boss, "other", false)
 
 	dir := filepath.Join(t.TempDir(), "app")
-	runGitCmd(t, filepath.Dir(dir), "clone", gitURL(env, "boss", "AdminPass123!", "boss/app"), "app")
+	runGitCmd(t, filepath.Dir(dir), "clone", gitURL(env, "boss", boss.gitToken(), "boss/app"), "app")
 	return &limitsEnv{env: env, boss: boss, bossID: bossUser.ID, appID: appID, otherID: otherID, dir: dir}
 }
 

@@ -85,6 +85,20 @@ func (b Brand) TwoFactorEmail(to Recipient, username, code string, validFor time
 	return newMessage(to, "Your "+b.Name+" sign-in code", h, t)
 }
 
+// SecurityCodeEmail sends a one-time code that confirms a change to security
+// settings by a user who is already signed in.
+func (b Brand) SecurityCodeEmail(to Recipient, username, code string, validFor time.Duration) Message {
+	d := templates.TwoFactorData{
+		Common:         b.common("", ""),
+		Username:       username,
+		Code:           code,
+		ValidFor:       humanDuration(validFor),
+		SecurityChange: true,
+	}
+	h, t := templates.TwoFactor(d)
+	return newMessage(to, "Your "+b.Name+" security code", h, t)
+}
+
 // EventKind names an issue or pull request event that triggers email.
 type EventKind string
 

@@ -28,7 +28,7 @@ func newAtomicFixture(t *testing.T) *atomicFixture {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	resp, data := boss.do(http.MethodPost, "/api/v1/repos", map[string]any{"name": "atomic", "init_readme": true}, nil)
 	if resp.StatusCode != http.StatusCreated {
@@ -37,7 +37,7 @@ func newAtomicFixture(t *testing.T) *atomicFixture {
 	repoID := int64(decodeMap(t, data)["repo"].(map[string]any)["id"].(float64))
 
 	workDir := t.TempDir()
-	remote := strings.Replace(env.srv.URL, "http://", "http://boss:AdminPass123!@", 1) + "/boss/atomic.git"
+	remote := strings.Replace(env.srv.URL, "http://", "http://boss:"+boss.gitToken()+"@", 1) + "/boss/atomic.git"
 	runGitCmd(t, workDir, "clone", remote, "repo")
 	repoDir := filepath.Join(workDir, "repo")
 	runGitCmd(t, repoDir, "checkout", "-b", "feat")

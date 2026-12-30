@@ -11,6 +11,7 @@ import (
 
 	"gitly/internal/api/types"
 	"gitly/internal/auth"
+	"gitly/internal/mail"
 	"gitly/internal/store"
 )
 
@@ -40,7 +41,61 @@ const (
 	needSessionMessage     = "this action needs a browser session"
 	wrongPasswordMessage   = "password is incorrect"
 	emailSendFailedMessage = "could not send the email, try again later"
+	deadStepUpMessage      = "this confirmation code expired, request a new one"
+	stepUpEmailFailedMsg   = "could not email you a code, ask an admin to reset your two-factor sign-in"
+	lastAdminMethodMessage = "admins need two-factor sign-in, so the last method cannot be turned off"
 )
+
+// twoFactorStatus is the two-factor state of a user after the admin rule: an
+// admin always has email codes on unless they have TOTP on.
+type twoFactorStatus struct {
+	store.TwoFactorStatus
+	// Required means the user may not turn their last method off.
+	Required bool
+	// SetupRequired means the user needs a second factor but has none, and
+	// email codes are not available. They must set up TOTP first.
+	SetupRequired bool
+}
+
+// effectiveTwoFactor returns the two-factor state of user. Use it instead of
+// Store.GetTwoFactorStatus, which does not know the admin rule. The rule is
+// computed from the role on each call and never stored. user must be loaded
+// with private fields, because the email address decides the result.
+func effectiveTwoFactor(ctx context.Context, st *store.Store, mailer *mail.Mailer, user *store.User) (twoFactorStatus, error) {
+	stored, err := st.GetTwoFactorStatus(ctx, user.ID)
+	if err != nil {
+		return twoFactorStatus{}, err
+	}
+	eff := twoFactorStatus{TwoFactorStatus: stored, Required: user.Role == "admin"}
+	if eff.Required && !eff.TOTPEnabled {
+		if canEmailCodes(mailer, user) {
+			eff.EmailEnabled = true
+		} else if !eff.EmailEnabled {
+			eff.SetupRequired = true
+		}
+	}
+	return eff, nil
+}
+
+func (s *Server) twoFactorStatus(ctx context.Context, user *store.User) (twoFactorStatus, error) {
+	return effectiveTwoFactor(ctx, s.store, s.mailer, user)
+}
+
+// sessionNeedsSetup reports whether this request comes from the cookie
+// session of an admin who has no second factor and cannot get email codes.
+// Such a session may only be used to set up TOTP. Most requests need no
+// query, because the role and the address are already loaded.
+func (s *Server) sessionNeedsSetup(r *http.Request) (bool, error) {
+	user := currentUser(r)
+	if user == nil || user.Role != "admin" || s.emailAvailable(user) {
+		return false, nil
+	}
+	if _, isPAT := currentPATScopes(r); isPAT {
+		return false, nil
+	}
+	st, err := s.twoFactorStatus(r.Context(), user)
+	return st.SetupRequired, err
+}
 
 // totpContext binds an encrypted TOTP secret to its user, so a ciphertext
 // copied to another user's row does not decrypt.
@@ -51,7 +106,7 @@ func totpContext(userID int64) string {
 // challengeMethods lists the methods that can finish a challenge of purpose
 // for a user with status st. A reset challenge never offers email: the reset
 // link already proved the inbox, so email would not be a second factor.
-func challengeMethods(st store.TwoFactorStatus, purpose string) []string {
+func challengeMethods(st twoFactorStatus, purpose string) []string {
 	methods := []string{}
 	if st.TOTPEnabled {
 		methods = append(methods, methodTOTP, methodRecovery)
@@ -73,7 +128,11 @@ func hasMethod(methods []string, m string) bool {
 
 // emailAvailable reports whether the server can email user a code.
 func (s *Server) emailAvailable(user *store.User) bool {
-	return s.mailer.Enabled() && user != nil && deliverable(user.Email)
+	return canEmailCodes(s.mailer, user)
+}
+
+func canEmailCodes(mailer *mail.Mailer, user *store.User) bool {
+	return mailer.Enabled() && user != nil && deliverable(user.Email)
 }
 
 // createChallenge stores a new challenge and returns its plaintext token,
@@ -106,13 +165,16 @@ func (s *Server) sendChallengeEmail(ctx context.Context, user *store.User, ch *s
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	return s.SendTwoFactorCode(sendCtx, user, code, emailCodeTTL)
+	if ch.Purpose == store.ChallengeLogin {
+		return s.SendTwoFactorCode(sendCtx, user, code, emailCodeTTL)
+	}
+	return s.SendSecurityCode(sendCtx, user, code, emailCodeTTL)
 }
 
 // startSignInChallenge answers a correct password for a user with
 // two-factor on. It sets no cookie. If email is the only method,
 // it sends the email code right away.
-func (s *Server) startSignInChallenge(w http.ResponseWriter, r *http.Request, user *store.User, st store.TwoFactorStatus, purpose string) {
+func (s *Server) startSignInChallenge(w http.ResponseWriter, r *http.Request, user *store.User, st twoFactorStatus, purpose string) {
 	token, tokenHash, ch, expiresAt, err := s.createChallenge(r.Context(), user.ID, purpose)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to start two-factor sign-in")
@@ -162,18 +224,18 @@ func (s *Server) handleTwoFactorEmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	st, err := s.store.GetTwoFactorStatus(r.Context(), ch.UserID)
+	user, err := s.store.GetUserByID(r.Context(), ch.UserID, true)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	st, err := s.twoFactorStatus(r.Context(), user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	if !hasMethod(challengeMethods(st, ch.Purpose), methodEmail) {
 		writeError(w, http.StatusBadRequest, "email codes are not a method for this sign-in")
-		return
-	}
-	user, err := s.store.GetUserByID(r.Context(), ch.UserID, true)
-	if err != nil {
-		writeStoreError(w, err)
 		return
 	}
 	if !s.emailAvailable(user) {
@@ -279,7 +341,12 @@ func (s *Server) handleTwoFactorVerify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "this challenge cannot be used to sign in")
 		return
 	}
-	st, err := s.store.GetTwoFactorStatus(ctx, ch.UserID)
+	user, err := s.store.GetUserByID(ctx, ch.UserID, true)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	st, err := s.twoFactorStatus(ctx, user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
@@ -338,7 +405,8 @@ func (s *Server) handleTwoFactorVerify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	user, err := s.store.GetUserByID(ctx, ch.UserID, true)
+	// Load the user again: finishing a reset may have changed them.
+	user, err = s.store.GetUserByID(ctx, ch.UserID, true)
 	if err != nil || !user.IsActive {
 		writeError(w, http.StatusGone, deadChallengeMessage)
 		return
@@ -391,27 +459,205 @@ func requireSession(w http.ResponseWriter, r *http.Request) (*store.User, bool) 
 	return user, true
 }
 
-// passwordMatches re-reads the user and checks password against its hash.
-func (s *Server) passwordMatches(ctx context.Context, userID int64, password string) (bool, error) {
-	full, err := s.store.GetUserByID(ctx, userID, true)
-	if err != nil {
-		return false, err
-	}
-	return full.PasswordHash != "" && auth.VerifyPassword(password, full.PasswordHash), nil
-}
-
-// checkPasswordOrFail writes 401 for a wrong password.
+// checkPasswordOrFail re-reads the user and checks password against its hash.
+// It counts against the same per-account failure limit as login, so a stolen
+// session gives no extra guesses. It writes 401 for a wrong password and 429
+// over the limit.
 func (s *Server) checkPasswordOrFail(w http.ResponseWriter, r *http.Request, userID int64, password string) bool {
-	ok, err := s.passwordMatches(r.Context(), userID, password)
+	full, err := s.store.GetUserByID(r.Context(), userID, true)
 	if err != nil {
 		writeStoreError(w, err)
 		return false
 	}
+	// Take the slot before the check, so parallel guesses cannot go over
+	// the limit. A right password gives it back.
+	release, ok := s.passwords.accountFailures.Reserve(accountKeyForUser(userID))
 	if !ok {
+		writeError(w, http.StatusTooManyRequests, tooManyRequestsMessage)
+		return false
+	}
+	if full.PasswordHash == "" || !s.passwords.verify(password, full.PasswordHash) {
 		writeError(w, http.StatusUnauthorized, wrongPasswordMessage)
 		return false
 	}
+	release()
 	return true
+}
+
+// factorProof is the part of a request body that proves who the user is:
+// the password, plus a code from a factor that is already on. Challenge is
+// the token from handleStepUpEmail and goes with an emailed code only.
+type factorProof struct {
+	Password  string `json:"password"`
+	Code      string `json:"code"`
+	Challenge string `json:"challenge"`
+}
+
+// requireFactorProof checks the password and then a factor that is already
+// on. It writes the error response and returns false on failure.
+//   - No factor on: the password is enough.
+//   - TOTP on: a TOTP or recovery code. An emailed code is not accepted.
+//   - Only email on: a code emailed for a step_up challenge.
+func (s *Server) requireFactorProof(w http.ResponseWriter, r *http.Request, user *store.User, proof factorProof) bool {
+	if !s.checkPasswordOrFail(w, r, user.ID, proof.Password) {
+		return false
+	}
+	st, err := s.twoFactorStatus(r.Context(), user)
+	if err != nil {
+		writeStoreError(w, err)
+		return false
+	}
+	switch {
+	case st.TOTPEnabled:
+		code := strings.TrimSpace(proof.Code)
+		if code == "" {
+			writeError(w, http.StatusBadRequest, invalidCodeMessage)
+			return false
+		}
+		// Refuse before using up an attempt, so a missing server key does
+		// not count as a failed code. Recovery codes work without the key.
+		if s.secretBox == nil && isSixDigits(code) {
+			writeError(w, http.StatusServiceUnavailable, totpUnavailableMsg)
+			return false
+		}
+		return s.countedCodeCheck(w, r, user.ID, func() (bool, error) {
+			return s.checkSecondFactor(r.Context(), user.ID, code)
+		})
+	case st.EmailEnabled:
+		return s.checkStepUpEmail(w, r, user.ID, proof)
+	default:
+		return true
+	}
+}
+
+// countedCodeCheck runs check, which tests one code of userID, and counts a
+// wrong code against the user's failed-code limit shared with sign-in. The
+// limit counts attempts on challenges, so it makes a step_up challenge that
+// only the server knows. It writes the error response and returns false when
+// the code is wrong or the user is over the limit.
+func (s *Server) countedCodeCheck(w http.ResponseWriter, r *http.Request, userID int64, check func() (bool, error)) bool {
+	ctx := r.Context()
+	_, tokenHash, ch, _, err := s.createChallenge(ctx, userID, store.ChallengeStepUp)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return false
+	}
+	if _, err := s.store.ReserveChallengeAttempt(ctx, tokenHash, maxChallengeAttempts); err != nil {
+		writeReserveError(w, err)
+		return false
+	}
+	ok, err := check()
+	if err != nil {
+		// The server failed, not the user. A used challenge does not count
+		// as a failure, so give the attempt back that way.
+		_ = s.store.ConsumeTwoFactorChallenge(ctx, ch.ID)
+		log.Printf("two-factor: check code for user %d: %v", userID, err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return false
+	}
+	if !ok {
+		writeError(w, http.StatusBadRequest, invalidCodeMessage)
+		return false
+	}
+	if err := s.store.ConsumeTwoFactorChallenge(ctx, ch.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return false
+	}
+	return true
+}
+
+// checkStepUpEmail checks a code from handleStepUpEmail and uses up its
+// challenge.
+func (s *Server) checkStepUpEmail(w http.ResponseWriter, r *http.Request, userID int64, proof factorProof) bool {
+	ctx := r.Context()
+	tokenHash := auth.HashToken(strings.TrimSpace(proof.Challenge))
+	ch, err := s.store.GetTwoFactorChallenge(ctx, tokenHash, maxChallengeAttempts)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return false
+	}
+	// Another user's challenge, or one for another purpose, looks dead
+	// here and loses no attempt.
+	if err != nil || ch.UserID != userID || ch.Purpose != store.ChallengeStepUp {
+		writeError(w, http.StatusGone, deadStepUpMessage)
+		return false
+	}
+	if strings.TrimSpace(proof.Code) == "" {
+		writeError(w, http.StatusBadRequest, invalidCodeMessage)
+		return false
+	}
+	// Use up an attempt before the check, so parallel guesses cannot go
+	// over the limits.
+	ch, err = s.store.ReserveChallengeAttempt(ctx, tokenHash, maxChallengeAttempts)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusGone, deadStepUpMessage)
+		return false
+	}
+	if err != nil {
+		writeReserveError(w, err)
+		return false
+	}
+	if !emailCodeMatches(ch, tokenHash, proof.Code) {
+		writeError(w, http.StatusBadRequest, invalidCodeMessage)
+		return false
+	}
+	// Only one request can use a challenge.
+	if err := s.store.ConsumeTwoFactorChallenge(ctx, ch.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusGone, deadStepUpMessage)
+			return false
+		}
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return false
+	}
+	return true
+}
+
+// handleStepUpEmail emails a code that proves the email factor for
+// requireFactorProof. It is only for users whose one factor is email. Anyone
+// with TOTP on must use that instead.
+func (s *Server) handleStepUpEmail(w http.ResponseWriter, r *http.Request) {
+	user, ok := requireSession(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !s.checkPasswordOrFail(w, r, user.ID, req.Password) {
+		return
+	}
+	st, err := s.twoFactorStatus(r.Context(), user)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if st.TOTPEnabled {
+		writeError(w, http.StatusConflict, "use a code from your authenticator app or a recovery code")
+		return
+	}
+	if !st.EmailEnabled {
+		writeError(w, http.StatusConflict, "email codes are not on")
+		return
+	}
+	if !s.emailAvailable(user) {
+		writeError(w, http.StatusServiceUnavailable, stepUpEmailFailedMsg)
+		return
+	}
+	token, tokenHash, ch, _, err := s.createChallenge(r.Context(), user.ID, store.ChallengeStepUp)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if err := s.sendChallengeEmail(r.Context(), user, ch, tokenHash); err != nil {
+		log.Printf("two-factor: step-up code for user %d failed: %v", user.ID, err)
+		writeError(w, http.StatusServiceUnavailable, stepUpEmailFailedMsg)
+		return
+	}
+	writeJSON(w, http.StatusOK, types.TwoFactorChallengeResponse{Challenge: token})
 }
 
 // restartSessions signs the user out everywhere and gives this request a
@@ -428,7 +674,7 @@ func (s *Server) handleGetTwoFactor(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
+	st, err := s.twoFactorStatus(r.Context(), user)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -439,19 +685,20 @@ func (s *Server) handleGetTwoFactor(w http.ResponseWriter, r *http.Request) {
 		RecoveryCodesLeft: st.RecoveryCodesLeft,
 		TOTPAvailable:     s.secretBox != nil,
 		EmailAvailable:    s.emailAvailable(user),
+		Required:          st.Required,
+		SetupRequired:     st.SetupRequired,
 	})
 }
 
 // handleTOTPSetup creates a pending TOTP secret and returns it for the
-// authenticator app. TOTP stays off until the user confirms a code.
+// authenticator app. TOTP stays off until the user confirms a code. It needs
+// the password, and an emailed code when email codes are on.
 func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	user, ok := requireSession(w, r)
 	if !ok {
 		return
 	}
-	var req struct {
-		Password string `json:"password"`
-	}
+	var req factorProof
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -459,16 +706,16 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, totpUnavailableMsg)
 		return
 	}
-	if !s.checkPasswordOrFail(w, r, user.ID, req.Password) {
-		return
-	}
-	st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
+	st, err := s.twoFactorStatus(r.Context(), user)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	if st.TOTPEnabled {
 		writeError(w, http.StatusConflict, "an authenticator app is already set up")
+		return
+	}
+	if !s.requireFactorProof(w, r, user, req) {
 		return
 	}
 	key, err := auth.GenerateTOTPKey(s.cfg.InstanceName, user.Username)
@@ -514,7 +761,7 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, totpUnavailableMsg)
 		return
 	}
-	st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
+	st, err := s.twoFactorStatus(r.Context(), user)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -537,9 +784,18 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no authenticator setup in progress, start again")
 		return
 	}
-	step, ok := auth.VerifyTOTP(string(secret), req.Code, time.Now())
-	if !ok {
+	if strings.TrimSpace(req.Code) == "" {
 		writeError(w, http.StatusBadRequest, invalidCodeMessage)
+		return
+	}
+	// Wrong codes count. Without a limit, a stolen session could guess the
+	// code of a pending secret and receive the recovery codes.
+	var step int64
+	if !s.countedCodeCheck(w, r, user.ID, func() (bool, error) {
+		var match bool
+		step, match = auth.VerifyTOTP(string(secret), req.Code, time.Now())
+		return match, nil
+	}) {
 		return
 	}
 	codes, hashes, err := auth.GenerateRecoveryCodes(recoveryCodeCount)
@@ -564,37 +820,6 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, types.RecoveryCodesResponse{RecoveryCodes: codes})
 }
 
-// requireTOTPProof checks the password and a TOTP or recovery code of a user
-// with TOTP on. It writes the error response and returns false on failure.
-func (s *Server) requireTOTPProof(w http.ResponseWriter, r *http.Request, user *store.User, password, code string) bool {
-	st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
-	if err != nil {
-		writeStoreError(w, err)
-		return false
-	}
-	if !st.TOTPEnabled {
-		writeError(w, http.StatusConflict, "no authenticator app is set up")
-		return false
-	}
-	if !s.checkPasswordOrFail(w, r, user.ID, password) {
-		return false
-	}
-	ok, err := s.checkSecondFactor(r.Context(), user.ID, code)
-	if errors.Is(err, errTOTPUnavailable) {
-		writeError(w, http.StatusServiceUnavailable, totpUnavailableMsg)
-		return false
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return false
-	}
-	if !ok {
-		writeError(w, http.StatusBadRequest, invalidCodeMessage)
-		return false
-	}
-	return true
-}
-
 // handleTOTPDisable turns TOTP off. It needs the password and a TOTP or
 // recovery code.
 func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
@@ -602,14 +827,26 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Password string `json:"password"`
-		Code     string `json:"code"`
-	}
+	var req factorProof
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if !s.requireTOTPProof(w, r, user, req.Password, req.Code) {
+	st, err := s.twoFactorStatus(r.Context(), user)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if !st.TOTPEnabled {
+		writeError(w, http.StatusConflict, "no authenticator app is set up")
+		return
+	}
+	// Without TOTP an admin falls back to email codes, so those must work.
+	// Check before the proof, so a refusal does not use up a code.
+	if st.Required && !s.emailAvailable(user) {
+		writeError(w, http.StatusConflict, lastAdminMethodMessage)
+		return
+	}
+	if !s.requireFactorProof(w, r, user, req) {
 		return
 	}
 	if err := s.store.DisableTOTP(r.Context(), user.ID); err != nil {
@@ -630,14 +867,20 @@ func (s *Server) handleRegenerateRecoveryCodes(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	var req struct {
-		Password string `json:"password"`
-		Code     string `json:"code"`
-	}
+	var req factorProof
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if !s.requireTOTPProof(w, r, user, req.Password, req.Code) {
+	st, err := s.twoFactorStatus(r.Context(), user)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if !st.TOTPEnabled {
+		writeError(w, http.StatusConflict, "no authenticator app is set up")
+		return
+	}
+	if !s.requireFactorProof(w, r, user, req) {
 		return
 	}
 	codes, hashes, err := auth.GenerateRecoveryCodes(recoveryCodeCount)
@@ -657,15 +900,14 @@ func (s *Server) handleRegenerateRecoveryCodes(w http.ResponseWriter, r *http.Re
 }
 
 // handleEmailTwoFactorSetup emails a code that the user must enter to turn
-// email two-factor on, which proves the inbox works.
+// email two-factor on, which proves the inbox works. It needs the password,
+// and a TOTP or recovery code when TOTP is on.
 func (s *Server) handleEmailTwoFactorSetup(w http.ResponseWriter, r *http.Request) {
 	user, ok := requireSession(w, r)
 	if !ok {
 		return
 	}
-	var req struct {
-		Password string `json:"password"`
-	}
+	var req factorProof
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -678,16 +920,16 @@ func (s *Server) handleEmailTwoFactorSetup(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusServiceUnavailable, emailUnavailableMsg)
 		return
 	}
-	if !s.checkPasswordOrFail(w, r, user.ID, req.Password) {
-		return
-	}
-	st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
+	st, err := s.twoFactorStatus(r.Context(), user)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	if st.EmailEnabled {
 		writeError(w, http.StatusConflict, "email codes are already on")
+		return
+	}
+	if !s.requireFactorProof(w, r, user, req) {
 		return
 	}
 	token, tokenHash, ch, _, err := s.createChallenge(r.Context(), user.ID, store.ChallengeEmailEnroll)
@@ -762,19 +1004,17 @@ func (s *Server) handleEmailTwoFactorEnable(w http.ResponseWriter, r *http.Reque
 }
 
 // handleEmailTwoFactorDisable turns email two-factor off. It needs the
-// password.
+// password and proof of a factor that is on.
 func (s *Server) handleEmailTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 	user, ok := requireSession(w, r)
 	if !ok {
 		return
 	}
-	var req struct {
-		Password string `json:"password"`
-	}
+	var req factorProof
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
+	st, err := s.twoFactorStatus(r.Context(), user)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -783,7 +1023,12 @@ func (s *Server) handleEmailTwoFactorDisable(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusConflict, "email codes are not on")
 		return
 	}
-	if !s.checkPasswordOrFail(w, r, user.ID, req.Password) {
+	// Email codes stay on by rule for an admin without TOTP.
+	if st.Required && !st.TOTPEnabled {
+		writeError(w, http.StatusConflict, lastAdminMethodMessage)
+		return
+	}
+	if !s.requireFactorProof(w, r, user, req) {
 		return
 	}
 	if err := s.store.SetEmailTwoFactor(r.Context(), user.ID, false); err != nil {
@@ -800,7 +1045,7 @@ func (s *Server) handleEmailTwoFactorDisable(w http.ResponseWriter, r *http.Requ
 // handleAdminResetTwoFactor turns off every two-factor method of a user who
 // lost their second factor, and signs them out everywhere.
 func (s *Server) handleAdminResetTwoFactor(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireAdmin(w, r); !ok {
+	if _, ok := s.requireConfirmedAdmin(w, r); !ok {
 		return
 	}
 	targetID, ok := parsePathInt64(r, "id")

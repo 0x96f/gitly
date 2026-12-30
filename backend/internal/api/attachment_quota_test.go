@@ -21,7 +21,7 @@ func quotaEnv(t *testing.T, quota int64) (*testEnv, *apiClient, *fakeStorage) {
 	env := newTestEnvCfg(t, false, func(c *config.Config) { c.AttachmentQuota = quota }, api.WithStorage(fake))
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	createQuotaRepo(t, boss, "files")
 	return env, boss, fake
 }

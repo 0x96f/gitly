@@ -405,10 +405,12 @@ func TestTwoFactorEmailFlow(t *testing.T) {
 	resp, data = verify(c2, ch2["challenge"], "email", env.lastEmailCode("fay@example.com"))
 	expectCode(t, "verify resent code", resp, data, http.StatusOK)
 
-	// Disable needs the password.
+	// Disable needs the password and an emailed code.
 	resp, data = c2.do(http.MethodPost, "/api/v1/user/2fa/email/disable", map[string]string{"password": "wrong"}, nil)
 	expectCode(t, "email disable wrong password", resp, data, http.StatusUnauthorized)
 	resp, data = c2.do(http.MethodPost, "/api/v1/user/2fa/email/disable", map[string]string{"password": "Password123!"}, nil)
+	expectCode(t, "email disable without a code", resp, data, http.StatusGone)
+	resp, data = c2.do(http.MethodPost, "/api/v1/user/2fa/email/disable", c2.stepUpProof("Password123!"), nil)
 	expectCode(t, "email disable", resp, data, http.StatusOK)
 	env.newClient().login("fay", "Password123!")
 }
@@ -435,18 +437,14 @@ func TestTwoFactorPasswordResetWithTOTP(t *testing.T) {
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	ivy := env.createUser("ivy", "ivy@example.com", "Password123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	ivyC := env.newClient()
 	ivyC.login("ivy", "Password123!")
-	secret, _ := enableTOTP(t, ivyC, "Password123!")
+	secret, recovery := enableTOTP(t, ivyC, "Password123!")
 	// Email codes on too: the reset step must still not offer them.
-	resp, data := ivyC.do(http.MethodPost, "/api/v1/user/2fa/email/setup", map[string]string{"password": "Password123!"}, nil)
-	expectCode(t, "email setup", resp, data, http.StatusOK)
-	enroll := decodeMap(t, data)["challenge"]
-	resp, data = ivyC.do(http.MethodPost, "/api/v1/user/2fa/email/enable", map[string]any{"challenge": enroll, "code": env.lastEmailCode("ivy@example.com")}, nil)
-	expectCode(t, "email enable", resp, data, http.StatusOK)
+	enableEmailTwoFactor(t, env, ivyC, "ivy@example.com", "Password123!", recovery[0])
 
-	resp, data = boss.do(http.MethodPost, fmt.Sprintf("/api/v1/admin/users/%d/reset", ivy.ID), nil, nil)
+	resp, data := boss.do(http.MethodPost, fmt.Sprintf("/api/v1/admin/users/%d/reset", ivy.ID), nil, nil)
 	expectCode(t, "admin reset link", resp, data, http.StatusOK)
 	c := env.newClient()
 	ticket := c.claimLink(env.linkToken("ivy@example.com"))
@@ -481,7 +479,7 @@ func TestTwoFactorPasswordResetEmailOnlySignsIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	resp, data := boss.do(http.MethodPost, fmt.Sprintf("/api/v1/admin/users/%d/reset", jo.ID), nil, nil)
 	expectCode(t, "admin reset link", resp, data, http.StatusOK)
 	c := env.newClient()
@@ -633,7 +631,7 @@ func TestTwoFactorAdminReset(t *testing.T) {
 	expectCode(t, "anonymous reset", resp, data, http.StatusUnauthorized)
 
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	resp, data = boss.do(http.MethodPost, "/api/v1/admin/users/999999/2fa/reset", nil, nil)
 	expectCode(t, "unknown user", resp, data, http.StatusNotFound)
 	resp, data = boss.do(http.MethodPost, path, nil, nil)
@@ -645,10 +643,11 @@ func TestTwoFactorAdminReset(t *testing.T) {
 	env.newClient().login("ola", "Password123!")
 }
 
-// enableEmailTwoFactor turns on email codes for the signed-in client.
-func enableEmailTwoFactor(t *testing.T, env *testEnv, c *apiClient, addr, password string) {
+// enableEmailTwoFactor turns on email codes for the signed-in client. code is
+// a TOTP or recovery code when TOTP is on, else empty.
+func enableEmailTwoFactor(t *testing.T, env *testEnv, c *apiClient, addr, password, code string) {
 	t.Helper()
-	resp, data := c.do(http.MethodPost, "/api/v1/user/2fa/email/setup", map[string]string{"password": password}, nil)
+	resp, data := c.do(http.MethodPost, "/api/v1/user/2fa/email/setup", map[string]string{"password": password, "code": code}, nil)
 	expectCode(t, "email setup", resp, data, http.StatusOK)
 	enroll := decodeMap(t, data)["challenge"]
 	resp, data = c.do(http.MethodPost, "/api/v1/user/2fa/email/enable", map[string]any{"challenge": enroll, "code": env.lastEmailCode(addr)}, nil)
@@ -697,8 +696,8 @@ func TestTwoFactorResetLinkAloneChangesNothing(t *testing.T) {
 	env.createUser("ivy", "ivy@example.com", "Password123!")
 	ivyC := env.newClient()
 	ivyC.login("ivy", "Password123!")
-	enableTOTP(t, ivyC, "Password123!")
-	enableEmailTwoFactor(t, env, ivyC, "ivy@example.com", "Password123!")
+	_, recovery := enableTOTP(t, ivyC, "Password123!")
+	enableEmailTwoFactor(t, env, ivyC, "ivy@example.com", "Password123!", recovery[0])
 
 	attacker, resp, data := forgotAndSetup(t, env, "ivy", "ivy@example.com", "AttackerPass123!", "Owned")
 	expectCode(t, "complete setup", resp, data, http.StatusOK)
@@ -834,6 +833,11 @@ func TestTwoFactorPerAccountAttemptLimit(t *testing.T) {
 	erin.login("erin", "Password123!")
 	_, erinCodes := enableTOTP(t, erin, "Password123!")
 
+	// Dave starts an email enrollment before the failures.
+	resp, data := dave.do(http.MethodPost, "/api/v1/user/2fa/email/setup", map[string]string{"password": "Password123!", "code": daveCodes[9]}, nil)
+	expectCode(t, "email setup", resp, data, http.StatusOK)
+	enroll := decodeMap(t, data)["challenge"]
+
 	c := env.newClient()
 	var first any
 	for i := 0; i < 2; i++ {
@@ -848,7 +852,7 @@ func TestTwoFactorPerAccountAttemptLimit(t *testing.T) {
 	}
 	// A fresh challenge with the right code is refused with 429.
 	ch := startLogin(t, c, "dave", "Password123!")
-	resp, data := verify(c, ch["challenge"], "recovery", daveCodes[0])
+	resp, data = verify(c, ch["challenge"], "recovery", daveCodes[0])
 	expectCode(t, "right code over the limit", resp, data, http.StatusTooManyRequests)
 	if !strings.Contains(string(data), "too many attempts, try again later") {
 		t.Fatalf("unexpected body: %s", data)
@@ -859,13 +863,10 @@ func TestTwoFactorPerAccountAttemptLimit(t *testing.T) {
 	// The refused code was not used up.
 	resp, data = dave.do(http.MethodGet, "/api/v1/user/2fa", nil, nil)
 	expectCode(t, "status", resp, data, http.StatusOK)
-	if decodeMap(t, data)["recovery_codes_left"] != float64(10) {
+	if decodeMap(t, data)["recovery_codes_left"] != float64(9) {
 		t.Fatalf("recovery code used while over the limit: %s", data)
 	}
 	// Email enrollment counts against the same limit.
-	resp, data = dave.do(http.MethodPost, "/api/v1/user/2fa/email/setup", map[string]string{"password": "Password123!"}, nil)
-	expectCode(t, "email setup", resp, data, http.StatusOK)
-	enroll := decodeMap(t, data)["challenge"]
 	resp, data = dave.do(http.MethodPost, "/api/v1/user/2fa/email/enable", map[string]any{"challenge": enroll, "code": env.lastEmailCode("dave@example.com")}, nil)
 	expectCode(t, "email enable over the limit", resp, data, http.StatusTooManyRequests)
 

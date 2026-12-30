@@ -28,6 +28,10 @@ func deliverable(addr string) bool {
 	return addr != "" && !strings.HasSuffix(strings.ToLower(addr), "@gitly.local")
 }
 
+// DeliverableEmail reports whether Gitly can send codes and links to addr. The
+// CLI uses it to check an admin's address.
+func DeliverableEmail(addr string) bool { return deliverable(strings.TrimSpace(addr)) }
+
 func (n *notifier) enabled() bool { return n != nil && n.mailer.Enabled() }
 
 // issueEvent emails everyone who should hear about an event on issue.
@@ -286,17 +290,30 @@ func (s *Server) issueAuthLink(ctx context.Context, user *store.User, kind strin
 	return false, s.buildSetupURL(plaintext), nil
 }
 
-// SendTwoFactorCode emails user a one-time two-factor code. The sign-in step
-// and email two-factor setup call it (see twofactor.go). It returns
+// SendTwoFactorCode emails user a one-time sign-in code. It returns
 // mail.ErrDisabled when email is off.
 func (s *Server) SendTwoFactorCode(ctx context.Context, user *store.User, code string, validFor time.Duration) error {
+	return s.sendCode(ctx, user, s.brand().TwoFactorEmail, code, validFor)
+}
+
+// SendSecurityCode emails user a one-time code that confirms a change to
+// security settings. It returns mail.ErrDisabled when email is off.
+func (s *Server) SendSecurityCode(ctx context.Context, user *store.User, code string, validFor time.Duration) error {
+	return s.sendCode(ctx, user, s.brand().SecurityCodeEmail, code, validFor)
+}
+
+// codeEmail builds the email that carries a one-time code.
+type codeEmail func(to mail.Recipient, username, code string, validFor time.Duration) mail.Message
+
+// sendCode delivers the email that build makes for code before returning.
+func (s *Server) sendCode(ctx context.Context, user *store.User, build codeEmail, code string, validFor time.Duration) error {
 	if !s.mailer.Enabled() {
 		return mail.ErrDisabled
 	}
 	if !deliverable(user.Email) {
 		return mail.ErrInvalidAddress
 	}
-	return s.mailer.SendNow(ctx, s.brand().TwoFactorEmail(mail.Recipient{Email: user.Email, Name: user.DisplayName}, user.Username, code, validFor))
+	return s.mailer.SendNow(ctx, build(mail.Recipient{Email: user.Email, Name: user.DisplayName}, user.Username, code, validFor))
 }
 
 // mentionedUsers returns the usernames of active users mentioned in bodies,

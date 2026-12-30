@@ -264,7 +264,7 @@ Wrong methods return 405. Any other `service` value returns 403 `service not all
 
 1. The password as a PAT, with the given username (the token's owner must match the username).
 2. If the password starts with `glp_` and the username is empty, `x-access-token`, `token`, `oauth2`, or `git` (case-insensitive), the PAT without the username check.
-3. The username (username or email) and password as account credentials. Inactive users and users with no password fail, after one password check against a dummy hash, so the reply takes as long as a wrong password ([Sign-in timing](security.md#sign-in-timing)). Password auth returns nil scopes, which means full access.
+3. The username (username or email) and password as account credentials. Inactive users and users with no password fail, after one password check against a dummy hash, so the reply takes as long as a wrong password ([Sign-in timing](security.md#sign-in-timing)). Admins and users with two-factor on are refused here, and must use a PAT ([security.md](security.md#two-factor-sign-in)). Password auth returns nil scopes, which means full access.
 
 **Authorization (`authorize`):**
 

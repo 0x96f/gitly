@@ -1,9 +1,9 @@
 import type {
+  AuthMeResponse,
   AuthSetupClaimResponse,
   ForgotPasswordResponse,
   OKResponse,
   PresentUserResponse,
-  UserResponse,
 } from "../types/api";
 import type { LoginReply, TwoFactorMethod } from "../types/auth";
 import type { ApiRequestOptions } from "./client";
@@ -11,7 +11,7 @@ import { apiFetch, encodeSeg, jsonRequest } from "./client";
 
 export const auth = {
   me(opts?: ApiRequestOptions) {
-    return apiFetch<UserResponse>("/auth/me", opts);
+    return apiFetch<AuthMeResponse>("/auth/me", opts);
   },
   login(body: { identifier: string; password: string }) {
     return apiFetch<LoginReply>("/auth/login", jsonRequest("POST", body));

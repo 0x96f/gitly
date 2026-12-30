@@ -21,7 +21,7 @@ func TestAdminUserListPendingSetup(t *testing.T) {
 	}
 
 	admin := env.newClient()
-	admin.login("boss", "AdminPass123!")
+	admin.loginAdmin("boss", "AdminPass123!")
 	resp, data := admin.do(http.MethodPost, "/api/v1/admin/users", map[string]any{
 		"username": "dave", "email": "dave@example.com",
 	}, nil)

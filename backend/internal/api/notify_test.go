@@ -58,7 +58,7 @@ func TestIssueAndPullRequestNotificationEmails(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	for _, name := range []string{"olivia", "bob", "carl", "dave"} {
 		createUserViaAdmin(t, boss, name, name+"@example.com", "Password123!", "user")
 	}
@@ -212,7 +212,7 @@ func TestNotificationsRespectPrivateRepoAccess(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	for _, name := range []string{"olivia", "eve"} {
 		createUserViaAdmin(t, boss, name, name+"@example.com", "Password123!", "user")
 	}
@@ -277,7 +277,7 @@ func TestAdminCreateUserWithMailOff(t *testing.T) {
 	env := newTestEnvWithMail(t, false)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	// Admins can no longer set passwords.
 	resp, data := boss.do(http.MethodPost, "/api/v1/admin/users", map[string]any{
@@ -317,7 +317,7 @@ func TestForgotPasswordFlow(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	frankID := createUserViaAdmin(t, boss, "frank", "frank@example.com", "OldPassword123!", "user")
 	ginaID := createUserViaAdmin(t, boss, "gina", "gina@example.com", "Password123!", "user")
 	env.mailbox.clear()
@@ -542,7 +542,7 @@ func mentionEnv(t *testing.T, names ...string) (*testEnv, map[string]*apiClient)
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	clients := map[string]*apiClient{}
 	for _, name := range names {
 		createUserViaAdmin(t, boss, name, name+"@example.com", "Password123!", "user")
@@ -862,7 +862,7 @@ func TestIssueAssignedSkipsPlaceholderAddress(t *testing.T) {
 	f := newApprovalFixture(t, false, 0)
 	f.env.createAdmin("ghost", "ghost@gitly.local", "AdminPass123!")
 	ghost := f.env.newClient()
-	ghost.login("ghost", "AdminPass123!")
+	ghost.loginAdmin("ghost", "AdminPass123!")
 	olivia := f.clients["olivia"]
 	mustDo(t, olivia, http.StatusCreated, http.MethodPost, "/api/v1/repos/olivia/proj/issues", map[string]any{"title": "Crash"})
 	// A commenter is an eligible assignee.

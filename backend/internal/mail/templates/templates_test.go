@@ -16,6 +16,7 @@ func TestHTMLBrandAndNoRemoteResources(t *testing.T) {
 	pages["invite"], _ = Invite(InviteData{Common: common, Username: "u", ForgotURL: forgot, ValidFor: "7 days"})
 	pages["reset"], _ = Reset(ResetData{Common: common, Username: "u", ValidFor: "1 hour"})
 	pages["two_factor"], _ = TwoFactor(TwoFactorData{Common: common, Username: "u", Code: "123456", ValidFor: "10 minutes"})
+	pages["security_code"], _ = TwoFactor(TwoFactorData{Common: common, Username: "u", Code: "123456", ValidFor: "10 minutes", SecurityChange: true})
 	pages["thread"], _ = Thread(ThreadData{Common: common, Kind: "issue_opened", Repo: "a/b", Number: 3, Title: "T", Actor: "x"})
 
 	pages["collaborator"], _ = Collaborator(CollaboratorData{Common: common, Repo: "a/b", Actor: "x", Permission: "read"})

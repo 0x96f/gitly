@@ -10,13 +10,19 @@ function getServerCookieHeader(): string | undefined {
 }
 
 export const getCurrentUserFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<User | null> => {
+  async (): Promise<{
+    user: User | null;
+    twoFactorSetupRequired: boolean;
+  }> => {
     const cookie = getServerCookieHeader();
     try {
       const res = await api.auth.me({ cookie });
-      return res.user ?? null;
+      return {
+        user: res.user ?? null,
+        twoFactorSetupRequired: res.two_factor_setup_required ?? false,
+      };
     } catch {
-      return null;
+      return { user: null, twoFactorSetupRequired: false };
     }
   },
 );

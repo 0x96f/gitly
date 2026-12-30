@@ -50,7 +50,11 @@ To add one, see [recipes.md](recipes.md#add-a-migration). How the runner works i
 
 There is no sign-up. Create the first admin with the CLI or the bootstrap variables.
 
+Admins need two-factor sign-in. So creating one needs email that works and a real address (not `@gitly.local`), or `GITLY_SECRET_KEY` with at least 32 characters for an authenticator app. Set the same values for the CLI and the server. For local work, a secret key is the simplest:
+
 ```bash
+openssl rand -base64 48                        # run once, keep the value
+export GITLY_SECRET_KEY='<paste the value>'    # in every shell that runs gitly
 make admin USERNAME=alice EMAIL=alice@test.com PASSWORD=changeme123 DISPLAY_NAME="Alice"
 # or: gitly admin create --username alice --email alice@test.com --password changeme123 [--display-name Alice]
 ```
@@ -58,7 +62,11 @@ make admin USERNAME=alice EMAIL=alice@test.com PASSWORD=changeme123 DISPLAY_NAME
 - `--username`, `--email`, and `--password` are required. The password must be at least 8 characters.
 - If `--display-name` is empty, the username is used.
 - The command fails with a conflict error if the username or email already exists. It does not check whether another admin exists.
-- Bootstrap alternative: start the server with `GITLY_ADMIN_USERNAME` and `GITLY_ADMIN_PASSWORD` (and optionally `GITLY_ADMIN_EMAIL`). The account is created only if no admin exists yet. Details are in [architecture.md](architecture.md#startup-sequence-cmdserve).
+- The command and the bootstrap fail when the admin could use no two-factor method ([security.md](security.md#admins-and-two-factor)).
+- At the first sign-in, an admin without email codes must set up an authenticator app.
+- `gitly admin set-email --username alice --email alice@developer.com` changes an address. It signs the user out, revokes their open invite and reset links, and ends their live codes.
+- `gitly admin reset-2fa --username alice` removes a user's two-factor methods.
+- Bootstrap alternative: start the server with `GITLY_ADMIN_USERNAME` and `GITLY_ADMIN_PASSWORD` (and `GITLY_ADMIN_EMAIL`, needed for email codes). The account is created only if no admin exists yet. Details are in [architecture.md](architecture.md#startup-sequence-cmdserve).
 
 Other users are created by an admin through the API (`POST /api/v1/admin/users`), see [api.md](api.md).
 
@@ -144,7 +152,7 @@ The variable names, defaults, and meanings are in the [root README](../../README
 - When `GITLY_DB_PATH` is set, `<data>/gitly.db` exists, and no file exists at `GITLY_DB_PATH`, `serve` exits with an error (`Config.CheckLegacyDB`). This stops an upgraded install from starting on a new, empty database.
 - `GITLY_STORAGE_TYPE` is lowercased. `local` (or empty) keeps attachments on disk. With `s3`, startup checks that the bucket exists (HeadBucket) and fails if it does not. Gitly does not create buckets. `attachments/` is created only for local storage.
 - `GITLY_DB_PATH` and `GITLY_REPOS_DIR` override the default `<data>/gitly.db` and `<data>/repos`.
-- A bad bootstrap password (under 8 characters) makes `serve` fail at startup. A bad listen address fails when that server starts, and the process exits.
+- A bad bootstrap password (under 8 characters), or a bootstrap admin who could use no two-factor method, makes `serve` fail at startup. A bad listen address fails when that server starts, and the process exits.
 
 ## Docker image
 

@@ -1,10 +1,10 @@
-{{define "heading"}}Your sign-in code{{end}}
+{{define "heading"}}{{if .SecurityChange}}Your security code{{else}}Your sign-in code{{end}}{{end}}
 {{define "body" -}}
-Use this code to finish signing in to the {{.BrandName}} account {{.Username}}:
+{{if .SecurityChange}}Use this code to confirm a change to security settings with the {{.BrandName}} account {{.Username}}:{{else}}Use this code to finish signing in to the {{.BrandName}} account {{.Username}}:{{end}}
 
 {{.Code}}
 
 The code expires in {{.ValidFor}}.
 {{end}}
 {{define "button_label"}}{{end}}
-{{define "footer"}}If you did not try to sign in, change your password.{{end}}
+{{define "footer"}}{{if .SecurityChange}}If this was not you, change your password.{{else}}If you did not try to sign in, change your password.{{end}}{{end}}

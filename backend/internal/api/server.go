@@ -32,13 +32,17 @@ const (
 	// Path=/ and has no Domain, so a sibling subdomain cannot plant one.
 	secureSessionCookieName = "__Host-gitly_session"
 	sessionDuration         = 30 * 24 * time.Hour
-	inviteDuration          = 7 * 24 * time.Hour
-	resetDuration           = time.Hour
-	setupTicketTTL          = 30 * time.Minute
-	resetCooldown           = 5 * time.Minute
-	maxJSONBodyBytes        = 1 << 20  // 1 MiB
-	maxUploadBody           = 12 << 20 // 12 MiB
-	maxAttachmentSize       = 10 << 20 // 10 MiB
+	// setupSessionDuration is the life of a session made with a password
+	// alone for an admin who must still set up TOTP. It is short, so it does
+	// not outlast the setup and turn into a full session once email is on.
+	setupSessionDuration = time.Hour
+	inviteDuration       = 7 * 24 * time.Hour
+	resetDuration        = time.Hour
+	setupTicketTTL       = 30 * time.Minute
+	resetCooldown        = 5 * time.Minute
+	maxJSONBodyBytes     = 1 << 20  // 1 MiB
+	maxUploadBody        = 12 << 20 // 12 MiB
+	maxAttachmentSize    = 10 << 20 // 10 MiB
 
 	// maxBackgroundJobs caps the background jobs that may run at once.
 	// More are dropped, so a flood of requests cannot pile up goroutines.
@@ -190,6 +194,7 @@ func NewServer(cfg config.Config, st *store.Store, engine *git.Engine, opts ...O
 	}
 	s.notifier = &notifier{store: st, mailer: s.mailer, baseURL: strings.TrimRight(cfg.PublicBaseURL, "/"), brand: s.brand()}
 	transport.notifier = s.notifier
+	transport.mailer = s.mailer
 	s.registerRoutes()
 	return s
 }
@@ -288,6 +293,19 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	// Authenticate request via session cookie or Bearer PAT.
 	r = s.withAuth(r)
 
+	// An admin with no second factor may only set one up.
+	needsSetup, err := s.sessionNeedsSetup(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if needsSetup {
+		if _, pattern := s.mux.Handler(r); !setupSessionRoutes[pattern] {
+			writeErrorCode(w, http.StatusForbidden, types.ErrorCodeTwoFactorSetupRequired, setupRequiredMessage)
+			return
+		}
+	}
+
 	// Enforce PAT write scope across all mutating API endpoints so a read-only
 	// PAT (repo:read) cannot mutate repos, issues, PRs, attachments, SSH keys,
 	// or mint new tokens.
@@ -299,6 +317,28 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mux.ServeHTTP(w, r)
+}
+
+const setupRequiredMessage = "set up two-factor sign-in to continue"
+
+// setupSessionRoutes are the only routes, by mux pattern, that a session of
+// an admin who still needs a second factor may use. Everything else is
+// refused, including routes added later. The list holds what is needed to set
+// up TOTP, and routes that need no sign-in.
+var setupSessionRoutes = map[string]bool{
+	"GET /api/v1/auth/me":               true,
+	"POST /api/v1/auth/logout":          true,
+	"GET /api/v1/user/2fa":              true,
+	"POST /api/v1/user/2fa/totp/setup":  true,
+	"POST /api/v1/user/2fa/totp/enable": true,
+
+	"POST /api/v1/auth/login":               true,
+	"POST /api/v1/auth/setup":               true,
+	"POST /api/v1/auth/setup/{token}/claim": true,
+	"POST /api/v1/auth/forgot-password":     true,
+	"POST /api/v1/auth/2fa/email":           true,
+	"POST /api/v1/auth/2fa/verify":          true,
+	"GET /api/v1/avatars/{key}":             true,
 }
 
 func (s *Server) registerRoutes() {
@@ -315,6 +355,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/auth/2fa/verify", s.rateLimit(s.twoFactorLimiter, s.handleTwoFactorVerify))
 
 	// Admin
+	s.mux.HandleFunc("POST /api/v1/admin/confirm", s.rateLimit(s.twoFactorSettingsLimiter, s.handleAdminConfirm))
 	s.mux.HandleFunc("GET /api/v1/admin/users", s.handleAdminListUsers)
 	s.mux.HandleFunc("POST /api/v1/admin/users", s.handleAdminCreateUser)
 	s.mux.HandleFunc("PATCH /api/v1/admin/users/{id}", s.handleAdminUpdateUser)
@@ -346,6 +387,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/user/2fa/email/setup", s.rateLimit(s.twoFactorSettingsLimiter, s.handleEmailTwoFactorSetup))
 	s.mux.HandleFunc("POST /api/v1/user/2fa/email/enable", s.rateLimit(s.twoFactorSettingsLimiter, s.handleEmailTwoFactorEnable))
 	s.mux.HandleFunc("POST /api/v1/user/2fa/email/disable", s.rateLimit(s.twoFactorSettingsLimiter, s.handleEmailTwoFactorDisable))
+	s.mux.HandleFunc("POST /api/v1/user/2fa/email/step-up", s.rateLimit(s.twoFactorSettingsLimiter, s.handleStepUpEmail))
 	s.mux.HandleFunc("GET /api/v1/users/{username}", s.handleGetUserProfile)
 
 	// Repositories & Collaborators
@@ -455,6 +497,11 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, types.ErrorResponse{Error: message})
+}
+
+// writeErrorCode is writeError with a code the client can react to.
+func writeErrorCode(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, types.ErrorResponse{Error: message, Code: code})
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {

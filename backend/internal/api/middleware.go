@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"gitly/internal/api/types"
 	"gitly/internal/auth"
 	"gitly/internal/store"
 )
@@ -23,6 +24,7 @@ type ctxKey int
 const (
 	ctxKeyUser ctxKey = iota + 1
 	ctxKeyPATScopes
+	ctxKeySessionHash
 )
 
 func setSecurityHeaders(w http.ResponseWriter) {
@@ -38,6 +40,7 @@ func (s *Server) withAuth(r *http.Request) *http.Request {
 		tokenHash := auth.HashToken(strings.TrimSpace(c.Value))
 		if user, err := s.store.GetSessionUser(r.Context(), tokenHash); err == nil && user != nil {
 			ctx := context.WithValue(r.Context(), ctxKeyUser, user)
+			ctx = context.WithValue(ctx, ctxKeySessionHash, tokenHash)
 			return r.WithContext(ctx)
 		}
 	}
@@ -69,6 +72,13 @@ func currentPATScopes(r *http.Request) ([]string, bool) {
 	return scopes, ok
 }
 
+// currentSessionHash returns the token hash of the cookie session that
+// signed this request in, or "" for a PAT or an anonymous request.
+func currentSessionHash(r *http.Request) string {
+	h, _ := r.Context().Value(ctxKeySessionHash).(string)
+	return h
+}
+
 func viewerIDPtr(u *store.User) *int64 {
 	if u == nil {
 		return nil
@@ -96,6 +106,29 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) (*store.User, bool) {
 	}
 	if u.Role != "admin" {
 		writeError(w, http.StatusForbidden, "admin access required")
+		return nil, false
+	}
+	return u, true
+}
+
+const confirmationRequiredMessage = "confirm your identity to continue"
+
+// requireConfirmedAdmin is requireAdmin for routes that change users. This
+// session must also have passed POST /admin/confirm a short time ago, so a
+// stolen cookie alone cannot take over other accounts. Call it before the
+// handler reads or changes anything.
+func (s *Server) requireConfirmedAdmin(w http.ResponseWriter, r *http.Request) (*store.User, bool) {
+	u, ok := requireAdmin(w, r)
+	if !ok {
+		return nil, false
+	}
+	confirmed, err := s.store.SessionConfirmed(r.Context(), currentSessionHash(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return nil, false
+	}
+	if !confirmed {
+		writeErrorCode(w, http.StatusForbidden, types.ErrorCodeConfirmationRequired, confirmationRequiredMessage)
 		return nil, false
 	}
 	return u, true

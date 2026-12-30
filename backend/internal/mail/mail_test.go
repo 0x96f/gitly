@@ -334,6 +334,22 @@ func TestAuthEmails(t *testing.T) {
 	if !strings.Contains(code.Text, "123456") || !strings.Contains(code.Text, "10 minutes") {
 		t.Fatalf("2fa email:\n%s", code.Text)
 	}
+	// A security code must not read like a sign-in, and must say what to do
+	// if someone else asked for it.
+	sec := DefaultBrand.SecurityCodeEmail(Recipient{Email: "n@example.com"}, "newbie", "123456", 10*time.Minute)
+	for part, s := range map[string]string{"text": sec.Text, "html": sec.HTML} {
+		for _, want := range []string{"123456", "newbie", "confirm a change to security settings", "If this was not you, change your password"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("security code %s lacks %q:\n%s", part, want, s)
+			}
+		}
+		if strings.Contains(s, "sign in") || strings.Contains(s, "signing in") {
+			t.Errorf("security code %s talks about signing in:\n%s", part, s)
+		}
+	}
+	if sec.Subject != "Your Gitly security code" || strings.Contains(code.Text, "security settings") {
+		t.Errorf("subject = %q, sign-in text:\n%s", sec.Subject, code.Text)
+	}
 }
 
 // hostile values must be escaped in HTML and left literal in text.
@@ -401,6 +417,7 @@ func TestAuthEmailsHostileUsername(t *testing.T) {
 			assertEscaped(t, DefaultBrand.InviteEmail(r, p, "http://x/s", "http://x/f", time.Hour), p)
 			assertEscaped(t, DefaultBrand.ResetEmail(r, p, "http://x/r", time.Hour, false), p)
 			assertEscaped(t, DefaultBrand.TwoFactorEmail(r, p, "123456", time.Hour), p)
+			assertEscaped(t, DefaultBrand.SecurityCodeEmail(r, p, "123456", time.Hour), p)
 		})
 	}
 }
@@ -782,11 +799,12 @@ func TestCustomBrandReplacesGitly(t *testing.T) {
 		msg     Message
 		subject string
 	}{
-		"invite":       {b.InviteEmail(to, "u", "http://x/s", "http://x/f", time.Hour), "Your The Forge account is ready"},
-		"reset":        {b.ResetEmail(to, "u", "http://x/r", time.Hour, false), "Reset your The Forge password"},
-		"two_factor":   {b.TwoFactorEmail(to, "u", "123456", time.Minute*10), "Your The Forge sign-in code"},
-		"thread":       {b.ThreadEmail(to, ev), ""},
-		"collaborator": {b.CollaboratorEmail(to, CollaboratorEvent{BaseURL: "https://x.test", RepoOwner: "o", RepoName: "r", Actor: "bob", Permission: "read"}), ""},
+		"invite":        {b.InviteEmail(to, "u", "http://x/s", "http://x/f", time.Hour), "Your The Forge account is ready"},
+		"reset":         {b.ResetEmail(to, "u", "http://x/r", time.Hour, false), "Reset your The Forge password"},
+		"two_factor":    {b.TwoFactorEmail(to, "u", "123456", time.Minute*10), "Your The Forge sign-in code"},
+		"security_code": {b.SecurityCodeEmail(to, "u", "123456", time.Minute*10), "Your The Forge security code"},
+		"thread":        {b.ThreadEmail(to, ev), ""},
+		"collaborator":  {b.CollaboratorEmail(to, CollaboratorEvent{BaseURL: "https://x.test", RepoOwner: "o", RepoName: "r", Actor: "bob", Permission: "read"}), ""},
 	}
 	for name, c := range cases {
 		if c.subject != "" && c.msg.Subject != c.subject {

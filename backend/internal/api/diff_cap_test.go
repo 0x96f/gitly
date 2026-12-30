@@ -16,7 +16,7 @@ func TestDiffRoutesReportPatchTruncated(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 
 	resp, data := boss.do(http.MethodPost, "/api/v1/repos", map[string]any{
 		"name":        "huge",
@@ -28,7 +28,7 @@ func TestDiffRoutesReportPatchTruncated(t *testing.T) {
 	}
 
 	workDir := t.TempDir()
-	remote := strings.Replace(env.srv.URL, "http://", "http://boss:AdminPass123!@", 1) + "/boss/huge.git"
+	remote := strings.Replace(env.srv.URL, "http://", "http://boss:"+boss.gitToken()+"@", 1) + "/boss/huge.git"
 	runGitCmd(t, workDir, "clone", remote, "repo")
 	repoDir := filepath.Join(workDir, "repo")
 

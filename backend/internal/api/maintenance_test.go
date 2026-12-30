@@ -44,7 +44,7 @@ func TestRunMaintenanceCleansSessionsAndTrash(t *testing.T) {
 	env := newTestEnv(t)
 	boss := env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	c := env.newClient()
-	c.login("boss", "AdminPass123!")
+	c.loginAdmin("boss", "AdminPass123!")
 	ctx := context.Background()
 
 	if _, err := env.store.CreateSession(ctx, boss.ID, "expired-hash", time.Now().Add(-time.Hour)); err != nil {
@@ -106,7 +106,7 @@ func TestRunMaintenanceLeavesTrashOfPresentRepo(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	c := env.newClient()
-	c.login("boss", "AdminPass123!")
+	c.loginAdmin("boss", "AdminPass123!")
 	id := createRepoForPush(t, env, c, "app", true)
 
 	stray := env.engine.RepoPath(id) + ".deleting-ab"
@@ -129,7 +129,7 @@ func TestBackfillRepoSizes(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	c := env.newClient()
-	c.login("boss", "AdminPass123!")
+	c.loginAdmin("boss", "AdminPass123!")
 	ctx := context.Background()
 	id := createRepoForPush(t, env, c, "app", true)
 	missingID := createRepoForPush(t, env, c, "missing", false)
@@ -158,7 +158,7 @@ func TestStartMaintenanceRunsAtStartAndStops(t *testing.T) {
 	env := newTestEnv(t)
 	boss := env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	c := env.newClient()
-	c.login("boss", "AdminPass123!")
+	c.loginAdmin("boss", "AdminPass123!")
 	ctx := context.Background()
 	id := createRepoForPush(t, env, c, "app", true)
 	if err := env.store.SetRepoDiskSize(ctx, id, 0); err != nil {

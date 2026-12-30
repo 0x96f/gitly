@@ -5,7 +5,7 @@ Routes are registered in `backend/internal/api/server.go` `registerRoutes`, usin
 ## Conventions
 
 - Base path `/api/v1`. All bodies are JSON (`Content-Type: application/json; charset=utf-8`) except raw blobs, archives, attachment downloads, and the attachment upload (multipart).
-- **Errors:** `{"error": "message"}` with the status codes below.
+- **Errors:** `{"error": "message"}` with the status codes below. Errors the client must react to also have `code`: `confirmation_required` or `two_factor_setup_required` (both 403).
 - **Success:** a JSON object. Single objects are wrapped by name (`{"repo": ...}`, `{"issue": ...}`). Lists use a plural name (`{"issues": [...]}`). Actions with no data return `{"ok": true}`.
 - Mutating requests need the CSRF header unless they use Bearer-only auth (see [security.md](security.md)).
 - Responses for paths that are not under `/api/v1/` and not `/healthz` or a Git path get a JSON `404 not found`. For unknown paths **under** `/api/v1/`, the response comes from Go's `ServeMux`, so unmatched routes and wrong methods produce its default plain-text 404 and 405, not the JSON error shape.
@@ -17,7 +17,7 @@ Routes are registered in `backend/internal/api/server.go` `registerRoutes`, usin
 | --- | --- |
 | 400 | Invalid input or path value (`invalid issue number`, validation text) |
 | 401 | `authentication required`, or bad login credentials |
-| 403 | CSRF failure, missing permission, missing PAT scope |
+| 403 | CSRF failure, missing permission, missing PAT scope, admin confirmation or two-factor setup needed |
 | 404 | Not found, or private repo you cannot read |
 | 409 | Conflict (duplicate name, merge conflict, PR not open) |
 | 413 | Body or file too large |
@@ -34,42 +34,48 @@ Routes are registered in `backend/internal/api/server.go` `registerRoutes`, usin
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
-| GET | `/auth/me` | public | `{"user": User}` or `{"user": null}` when signed out. Includes `email`. |
-| POST | `/auth/login` | public, rate limited | Body `{identifier, password}` (username or email). Sets the session cookie. `{"user"}`. 401 `invalid credentials` for any failure, including inactive users and users with no password. When the user has two-factor on, it sets no cookie and returns `{two_factor_required: true, challenge, methods, expires_at}` instead. `methods` has `totp` and `recovery` when TOTP is on, and `email` when email codes are on. If `email` is the only method, the code is emailed right away and the reply adds `email_sent`. See [security.md](security.md#two-factor-sign-in). |
+| GET | `/auth/me` | public | `{"user": User}` or `{"user": null}` when signed out. Includes `email`. Adds `two_factor_setup_required: true` for the session of an admin who must set up TOTP. Such a session gets 403 with `code: "two_factor_setup_required"` on almost every other route ([security.md](security.md#admins-and-two-factor)). |
+| POST | `/auth/login` | public, rate limited | Body `{identifier, password}` (username or email). Sets the session cookie. `{"user"}`. 401 `invalid credentials` for any failure, including inactive users and users with no password. When the user has two-factor on, it sets no cookie and returns `{two_factor_required: true, challenge, methods, expires_at}` instead. `methods` has `totp` and `recovery` when TOTP is on, and `email` when email codes are on. Email codes are on by rule for an admin without TOTP when email works for them. An admin with no method and no email gets a 1 hour session that may only set up TOTP. If `email` is the only method, the code is emailed right away and the reply adds `email_sent`. See [security.md](security.md#two-factor-sign-in). |
 | POST | `/auth/logout` | public | Deletes the session for the cookie and clears it. `{"ok": true}`. |
 | POST | `/auth/setup/{token}/claim` | public, rate limited | Opens an invite or reset link and spends it. `{kind, username, email, display_name, ticket, expires_at}`. `kind` is `invite` or `reset`. 404 when the link is spent, expired, or unknown. See [security.md](security.md#invite-setup-and-reset). |
-| POST | `/auth/setup` | public, rate limited | Body `{ticket, password, display_name?}`. Password at least 8. Sets the password, signs the user out everywhere, then signs them in here. `{"user"}`. 404 for a spent or expired ticket. When the user has TOTP on, it only spends the link: the password, display name, and sessions do not change yet, and no cookie is set. The reply is a `reset` challenge like the login one, with methods `totp` and `recovery` only. The new password and display name are applied when the challenge is passed at `/auth/2fa/verify`. Until then the old password keeps working and the new one gets 401 at login. If the challenge dies, nothing changes and the user needs a new link. |
+| POST | `/auth/setup` | public, rate limited | Body `{ticket, password, display_name?}`. Password at least 8. Sets the password, signs the user out everywhere, then signs them in here. `{"user"}`. An admin whose only method is email gets the password saved, then a `login` challenge like the login one instead of a cookie. 404 for a spent or expired ticket. When the user has TOTP on, it only spends the link: the password, display name, and sessions do not change yet, and no cookie is set. The reply is a `reset` challenge like the login one, with methods `totp` and `recovery` only. The new password and display name are applied when the challenge is passed at `/auth/2fa/verify`. Until then the old password keeps working and the new one gets 401 at login. If the challenge dies, nothing changes and the user needs a new link. |
 | POST | `/auth/2fa/verify` | public, rate limited | Body `{challenge, method, code}`. `method` is `totp`, `email`, or `recovery`. Correct code: uses up the challenge, sets the session cookie, `{"user"}`. For a `reset` challenge it first sets the new password and display name from `/auth/setup` and signs the user out everywhere else. 401 `invalid code` (one of 5 attempts used). 410 when the challenge is used, expired, out of attempts, unknown, or its user is inactive. 429 `too many attempts, try again later` when the user failed 10 codes in the last 15 minutes across all challenges; no code is checked. 400 when the method is not offered by this challenge. 503 for `totp` when the server has no secret key. |
 | POST | `/auth/2fa/email` | public, rate limited | Body `{challenge}`. Emails a new code for a login challenge that offers `email`. `{"ok": true}`. 429 within 60 seconds of the last code. 400 when email is not a method of the challenge (including reset challenges). 410 for a dead challenge. 503 when email is off or sending fails. |
 | POST | `/auth/forgot-password` | public, rate limited | Body `{login}` (username or email). Always `{ok: true, message}`, whether or not the account exists. Emails a reset link to active accounts, at most once per 5 minutes. The lookup and the email run in a background job after the reply, so the reply and its timing do not depend on the account ([security.md](security.md#sign-in-timing)). 400 when `login` is empty. |
-| POST | `/auth/password` | login | Body `{current_password, new_password}`. `{"ok": true}`. |
+| POST | `/auth/password` | login | Body `{current_password, new_password}`. `{"ok": true}`. Deletes all sessions. A request signed in with a session cookie gets a fresh one. A PAT request gets none. |
 
 ## Admin (role `admin`)
 
 Every admin route needs a session cookie. A personal access token gets 403 `this action needs a browser session`, whatever its scopes.
 
+The routes that change users also need a confirmed session. Without one they return 403 with `code: "confirmation_required"`. Call `POST /admin/confirm` and retry. `GET /admin/users` needs no confirmation ([security.md](security.md#admin-confirm)).
+
 | Method | Path | Notes |
 | --- | --- | --- |
+| POST | `/admin/confirm` | Body: a [factor proof](security.md#factor-proof) `{password, code?, challenge?}`. Confirms this session for 10 minutes and gives it a new cookie. `{confirmed_until}` (RFC 3339). Errors: 401 `password is incorrect`, 400 `invalid code`, 410 dead email challenge, 429, 503. Shares the two-factor settings rate limit. |
 | GET | `/admin/users` | `{"users": [...]}` with private fields. Each user has `pending_setup: true` while they have not set a password yet. It is omitted when false. |
 | POST | `/admin/users` | Body `{username, email, display_name?, role?}`. `role` defaults to `user`. Creates the user without a password and emails an invite link. 201 `{user, email_sent}`, plus `setup_url` only when `email_sent` is false. A `mode` other than `invite` gets 400: admins cannot set passwords. |
-| PATCH | `/admin/users/{id}` | Body: any of `role`, `is_active`, `display_name`. Refuses to demote or deactivate the last active admin (400). Deactivating deletes the user's sessions. `{"user"}`. |
+| PATCH | `/admin/users/{id}` | Body: any of `role`, `is_active`, `display_name`. Refuses to demote or deactivate the last active admin (400). Deactivating a user or making them an admin deletes their sessions. `{"user"}`. |
 | POST | `/admin/users/{id}/reset` | No body. Deletes the user's sessions and emails a new link: an invite if the user has no password, otherwise a reset link. `{ok, email_sent}`, plus `setup_url` only when `email_sent` is false. |
 | POST | `/admin/users/{id}/2fa/reset` | No body. Turns off every two-factor method of the user, deletes their recovery codes and challenges, and deletes their sessions. `{"ok": true}`. 404 for an unknown user. |
 
 ## Two-factor settings
 
-All of these need a session cookie. A personal access token gets 403 `this action needs a browser session`. The POST routes share a rate limit of 30 per 5 minutes per IP. Turning a method on or off, or making new recovery codes, deletes all the user's sessions and sets a fresh session cookie on this response. Wrong passwords get 401 `password is incorrect`. See [security.md](security.md#two-factor-sign-in).
+All of these need a session cookie. A personal access token gets 403 `this action needs a browser session`. The POST routes and `POST /admin/confirm` share a rate limit of 30 per 5 minutes per IP. Turning a method on or off, or making new recovery codes, deletes all the user's sessions and sets a fresh, unconfirmed session cookie on this response.
+
+"Proof" below is a [factor proof](security.md#factor-proof): `{password, code?, challenge?}`. With no method on, the password is enough. With TOTP on, `code` is an authenticator code or a recovery code. With only email codes on, `challenge` and `code` come from `/user/2fa/email/step-up`. A proof can fail with 401 `password is incorrect`, 400 `invalid code`, 410 for a dead email challenge, 429 (too many wrong passwords or codes), or 503 (no secret key to check a TOTP code). See [security.md](security.md#two-factor-sign-in).
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/user/2fa` | `{totp_enabled, email_enabled, recovery_codes_left, totp_available, email_available}`. `totp_available` is false when the server has no secret key. `email_available` is false when email is off or the address is a placeholder. |
-| POST | `/user/2fa/totp/setup` | Body `{password}`. Makes a new secret that waits 15 minutes for confirmation. `{secret, uri, qr_code}`. `uri` is an `otpauth://` URL (issuer `Gitly`, account = username). `qr_code` is a PNG data URI. 409 if TOTP is already on. 503 without a secret key. |
-| POST | `/user/2fa/totp/enable` | Body `{code}`. Turns TOTP on with the pending secret. `{recovery_codes: [10 codes]}`, shown only here. 400 `invalid code`. 404 when there is no pending setup (it expired or a newer setup replaced it). 409 if already on. 503 without a secret key. |
-| POST | `/user/2fa/totp/disable` | Body `{password, code}`. `code` is a TOTP code or a recovery code. Turns TOTP off and deletes the recovery codes. `{"ok": true}`. 400 `invalid code`. 409 if TOTP is off. 503 when `code` is a TOTP code and the server has no secret key (a recovery code still works). |
-| POST | `/user/2fa/recovery-codes` | Body `{password, code}` as for disable. Replaces all recovery codes. `{recovery_codes: [...]}`. 400 `invalid code`. 409 if TOTP is off. 503 when `code` is a TOTP code and the server has no secret key. |
-| POST | `/user/2fa/email/setup` | Body `{password}`. Emails a code to the user. `{challenge}`. 409 if email codes are on. 503 when email is off, the address is a placeholder, or sending fails. |
+| GET | `/user/2fa` | `{totp_enabled, email_enabled, recovery_codes_left, totp_available, email_available, required, setup_required}`. `totp_available` is false when the server has no secret key. `email_available` is false when email is off or the address is a placeholder. `required` is true for admins. `email_enabled` is true for an admin whose email codes are on by rule. `setup_required` means the admin must set up TOTP. |
+| POST | `/user/2fa/totp/setup` | Body: proof. Makes a new secret that waits 15 minutes for confirmation. `{secret, uri, qr_code}`. `uri` is an `otpauth://` URL (issuer = instance name, account = username). `qr_code` is a PNG data URI. 409 if TOTP is already on. 503 without a secret key. |
+| POST | `/user/2fa/totp/enable` | Body `{code}`. Turns TOTP on with the pending secret. `{recovery_codes: [10 codes]}`, shown only here. 400 `invalid code`. 404 when there is no pending setup (it expired or a newer setup replaced it). 409 if already on. 429 after too many wrong codes. 503 without a secret key. |
+| POST | `/user/2fa/totp/disable` | Body: proof. Turns TOTP off and deletes the recovery codes. `{"ok": true}`. 409 if TOTP is off, or if the user is an admin who cannot get email codes. |
+| POST | `/user/2fa/recovery-codes` | Body: proof. Replaces all recovery codes. `{recovery_codes: [...]}`. 409 if TOTP is off. |
+| POST | `/user/2fa/email/setup` | Body: proof. Emails a code to the user. `{challenge}`. 409 if email codes are on. 503 when email is off, the address is a placeholder, or sending fails. |
 | POST | `/user/2fa/email/enable` | Body `{challenge, code}`. Turns email codes on. `{"ok": true}`. 401 `invalid code`. 410 for a dead challenge or one that belongs to another user. 429 `too many attempts, try again later` over the per-account limit, as for verify. |
-| POST | `/user/2fa/email/disable` | Body `{password}`. `{"ok": true}`. 409 if email codes are off. |
+| POST | `/user/2fa/email/disable` | Body: proof. `{"ok": true}`. 409 if email codes are off, or if the user is an admin without TOTP. |
+| POST | `/user/2fa/email/step-up` | Body `{password}`. Emails a code that serves as proof for a user whose only method is email. `{challenge}`. 401 wrong password. 409 if TOTP is on or email codes are off. 429 over the failure limit. 503 when the code cannot be sent. |
 
 ## Current user and profiles
 

@@ -23,6 +23,7 @@ import {
   UserX,
   X,
 } from "lucide-react";
+import { ProofForm } from "~/components/auth";
 import { PageContainer } from "~/components/shell";
 import {
   Avatar,
@@ -38,6 +39,7 @@ import {
 import { api } from "~/lib/api";
 import { ApiError } from "~/lib/api/client";
 import { getAdminUsersFn } from "~/lib/auth-server";
+import type { TwoFactorStatus } from "~/lib/types/api";
 import type { User, UserRole } from "~/lib/types/user";
 
 export const Route = createFileRoute("/admin/users")({
@@ -107,6 +109,37 @@ function AdminUsersPage() {
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetSubmitting, setResetSubmitting] = useState(false);
 
+  // Set while the "Confirm it's you" dialog is open. The other dialogs hide
+  // meanwhile, so only one is open at a time. Their input stays in state.
+  const [confirmRequest, setConfirmRequest] = useState<{
+    status: TwoFactorStatus;
+    finish: (confirmed: boolean) => void;
+  } | null>(null);
+
+  const finishConfirm = (confirmed: boolean) => {
+    confirmRequest?.finish(confirmed);
+    setConfirmRequest(null);
+  };
+
+  // Runs a change to users. When the server asks the admin to confirm their
+  // identity, shows the dialog and tries once more. Null means cancelled.
+  const withConfirmation = async <T,>(
+    action: () => Promise<T>,
+  ): Promise<T | null> => {
+    try {
+      return await action();
+    } catch (err) {
+      if (!(err instanceof ApiError && err.code === "confirmation_required")) {
+        throw err;
+      }
+    }
+    const status = await api.user.twoFactorStatus();
+    const confirmed = await new Promise<boolean>((finish) => {
+      setConfirmRequest({ status, finish });
+    });
+    return confirmed ? action() : null;
+  };
+
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return users;
@@ -158,12 +191,15 @@ function AdminUsersPage() {
     setAddSubmitting(true);
 
     try {
-      const res = await api.admin.createUser({
-        username,
-        email,
-        display_name: displayName,
-        role: newRole,
-      });
+      const res = await withConfirmation(() =>
+        api.admin.createUser({
+          username,
+          email,
+          display_name: displayName,
+          role: newRole,
+        }),
+      );
+      if (!res) return;
 
       setUsers((prev) => [res.user, ...prev]);
       setAddModalOpen(false);
@@ -192,7 +228,10 @@ function AdminUsersPage() {
     setResetSubmitting(true);
 
     try {
-      const res = await api.admin.resetUser(resetTarget.id);
+      const res = await withConfirmation(() =>
+        api.admin.resetUser(resetTarget.id),
+      );
+      if (!res) return;
 
       const targetUsername = resetTarget.username;
       setResetTarget(null);
@@ -220,7 +259,10 @@ function AdminUsersPage() {
     setTwoFactorError(null);
     setTwoFactorSubmitting(true);
     try {
-      await api.admin.resetTwoFactor(twoFactorTarget.id);
+      const res = await withConfirmation(() =>
+        api.admin.resetTwoFactor(twoFactorTarget.id),
+      );
+      if (!res) return;
       setTwoFactorTarget(null);
       void router.invalidate();
     } catch (err) {
@@ -241,7 +283,10 @@ function AdminUsersPage() {
 
     try {
       const nextRole: UserRole = user.role === "admin" ? "user" : "admin";
-      const res = await api.admin.updateUser(user.id, { role: nextRole });
+      const res = await withConfirmation(() =>
+        api.admin.updateUser(user.id, { role: nextRole }),
+      );
+      if (!res) return;
       setUsers((prev) => prev.map((u) => (u.id === user.id ? res.user : u)));
       void router.invalidate();
     } catch (err) {
@@ -259,9 +304,10 @@ function AdminUsersPage() {
     setBusyUserId(user.id);
 
     try {
-      const res = await api.admin.updateUser(user.id, {
-        is_active: !user.is_active,
-      });
+      const res = await withConfirmation(() =>
+        api.admin.updateUser(user.id, { is_active: !user.is_active }),
+      );
+      if (!res) return;
       setUsers((prev) => prev.map((u) => (u.id === user.id ? res.user : u)));
       void router.invalidate();
     } catch (err) {
@@ -558,9 +604,32 @@ function AdminUsersPage() {
         </div>
       </div>
 
+      {/* Confirm identity modal */}
+      <Modal
+        open={confirmRequest !== null}
+        onClose={() => finishConfirm(false)}
+        title="Confirm it's you"
+        description="Changing users needs a fresh check. It lasts 10 minutes."
+        size="sm"
+      >
+        {confirmRequest ? (
+          <ProofForm
+            status={confirmRequest.status}
+            idPrefix="admin-confirm"
+            submitLabel="Confirm"
+            busyLabel="Checking…"
+            onSubmit={async (proof) => {
+              await api.admin.confirm(proof);
+              finishConfirm(true);
+            }}
+            onCancel={() => finishConfirm(false)}
+          />
+        ) : null}
+      </Modal>
+
       {/* Add User Modal */}
       <Modal
-        open={addModalOpen}
+        open={addModalOpen && !confirmRequest}
         onClose={() => !addSubmitting && setAddModalOpen(false)}
         title="Add user"
         description={`Create a ${instance.name} account. The user chooses their own password from an invite email.`}
@@ -685,7 +754,7 @@ function AdminUsersPage() {
 
       {/* Reset Password / Invite Modal */}
       <Modal
-        open={resetTarget !== null}
+        open={resetTarget !== null && !confirmRequest}
         onClose={() => !resetSubmitting && setResetTarget(null)}
         title={
           resetTarget
@@ -733,7 +802,7 @@ function AdminUsersPage() {
 
       {/* Reset two-factor modal */}
       <Modal
-        open={twoFactorTarget !== null}
+        open={twoFactorTarget !== null && !confirmRequest}
         onClose={() => !twoFactorSubmitting && setTwoFactorTarget(null)}
         title={
           twoFactorTarget

@@ -152,6 +152,16 @@ func scanUser(sc rowScanner, includePrivate bool) (User, error) {
 	return u, nil
 }
 
+// normalizeEmail trims and lowercases email, and refuses values that are
+// not an address.
+func normalizeEmail(email string) (string, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+	if email == "" || !strings.Contains(email, "@") {
+		return "", fmt.Errorf("%w: valid email is required", ErrInvalidInput)
+	}
+	return email, nil
+}
+
 const userSelectCols = `id, username, email, display_name, password_hash, role, is_active, must_change_password, created_at, updated_at, avatar_key`
 
 // CreateUser creates a new user account.
@@ -163,7 +173,6 @@ func (s *Store) CreateUser(
 	mustChangePassword bool,
 ) (*User, error) {
 	username = strings.TrimSpace(strings.ToLower(username))
-	email = strings.TrimSpace(strings.ToLower(email))
 	displayName = strings.TrimSpace(displayName)
 	role = strings.TrimSpace(strings.ToLower(role))
 	if role == "" {
@@ -173,8 +182,9 @@ func (s *Store) CreateUser(
 	if err := auth.ValidateUsername(username); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	if email == "" || !strings.Contains(email, "@") {
-		return nil, fmt.Errorf("%w: valid email is required", ErrInvalidInput)
+	email, err := normalizeEmail(email)
+	if err != nil {
+		return nil, err
 	}
 	if role != "admin" && role != "user" {
 		return nil, fmt.Errorf("%w: role must be 'admin' or 'user'", ErrInvalidInput)
@@ -337,7 +347,8 @@ func (s *Store) SearchUsers(ctx context.Context, q string, limit int) ([]User, e
 }
 
 // UpdateUserAdmin updates administrative fields on a user. Deactivating a user
-// also invalidates their active web sessions.
+// or making them an admin also signs them out everywhere. An admin needs a
+// second factor, so sessions made without one must not carry over.
 func (s *Store) UpdateUserAdmin(
 	ctx context.Context,
 	id int64,
@@ -347,9 +358,11 @@ func (s *Store) UpdateUserAdmin(
 ) (*User, error) {
 	var sets []string
 	var args []any
+	makeAdmin := false
 
 	if role != nil {
 		r := strings.TrimSpace(strings.ToLower(*role))
+		makeAdmin = r == "admin"
 		if r != "admin" && r != "user" {
 			return nil, fmt.Errorf("%w: role must be 'admin' or 'user'", ErrInvalidInput)
 		}
@@ -375,6 +388,19 @@ func (s *Store) UpdateUserAdmin(
 	}
 	defer tx.Rollback()
 
+	promoted := false
+	if makeAdmin {
+		var oldRole string
+		err := tx.QueryRowContext(ctx, `SELECT role FROM users WHERE id = ?`, id).Scan(&oldRole)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read role: %w", err)
+		}
+		promoted = oldRole != "admin"
+	}
+
 	sets = append(sets, "updated_at = ?")
 	args = append(args, nowUTC(), id)
 
@@ -390,9 +416,9 @@ func (s *Store) UpdateUserAdmin(
 		return nil, ErrNotFound
 	}
 
-	if isActive != nil && !*isActive {
+	if promoted || (isActive != nil && !*isActive) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
-			return nil, fmt.Errorf("delete sessions on deactivate: %w", err)
+			return nil, fmt.Errorf("delete sessions on update user admin: %w", err)
 		}
 	}
 
@@ -475,6 +501,51 @@ func (s *Store) UpdateUserPassword(ctx context.Context, id int64, passwordHash s
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetUserEmail changes the email address of a user. The operator uses it when
+// an admin's address cannot receive codes. In one transaction it also signs
+// the user out everywhere, revokes their unspent invite and reset links, and
+// ends their live two-factor challenges, because those were sent to the old
+// address. Challenges are expired, not deleted, so failed codes still count.
+func (s *Store) SetUserEmail(ctx context.Context, userID int64, email string) (*User, error) {
+	email, err := normalizeEmail(email)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin set user email: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := nowUTC()
+	res, err := tx.ExecContext(ctx, `UPDATE users SET email = ?, updated_at = ? WHERE id = ?`, email, now, userID)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return nil, fmt.Errorf("%w: email already exists", ErrConflict)
+		}
+		return nil, fmt.Errorf("set user email: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return nil, ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+		return nil, fmt.Errorf("delete sessions on email change: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE invite_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL`, now, userID); err != nil {
+		return nil, fmt.Errorf("revoke auth tokens on email change: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE two_factor_challenges SET expires_at = ?
+		WHERE user_id = ? AND used_at IS NULL AND expires_at > ?`, now, userID, now); err != nil {
+		return nil, fmt.Errorf("end challenges on email change: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit set user email: %w", err)
+	}
+	return s.GetUserByID(ctx, userID, true)
 }
 
 // HasAnyAdmin reports whether at least one admin user exists.
@@ -867,6 +938,40 @@ func (s *Store) GetSessionUser(ctx context.Context, tokenHash string) (*User, er
 		}
 	}
 	return &u, nil
+}
+
+// ConfirmSession records that the user of a session proved their identity
+// again. It gives the session a new token, so a copy of the old cookie stops
+// working, and sets confirmed_until. Both change in one statement. The
+// session does not live longer than before. It returns ErrNotFound if no
+// session has oldTokenHash, for example after a parallel confirmation.
+func (s *Store) ConfirmSession(ctx context.Context, oldTokenHash, newTokenHash string, confirmedUntil time.Time) error {
+	if oldTokenHash == "" || newTokenHash == "" {
+		return ErrNotFound
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE sessions SET token_hash = ?, confirmed_until = ? WHERE token_hash = ?`,
+		newTokenHash, formatTimeUTC(confirmedUntil), oldTokenHash)
+	if err != nil {
+		return fmt.Errorf("confirm session: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SessionConfirmed reports whether the session with tokenHash was confirmed
+// with ConfirmSession and that confirmation has not run out.
+func (s *Store) SessionConfirmed(ctx context.Context, tokenHash string) (bool, error) {
+	var ok int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM sessions WHERE token_hash = ? AND confirmed_until > ?)`,
+		tokenHash, nowUTC()).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("session confirmed: %w", err)
+	}
+	return ok == 1, nil
 }
 
 // DeleteSession removes a single session by token hash.

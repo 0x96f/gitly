@@ -41,12 +41,15 @@ type ResetData struct {
 	ByAdmin  bool
 }
 
-// TwoFactorData is the data for the sign-in code email.
+// TwoFactorData is the data for the sign-in code email. SecurityChange
+// switches the wording to a code that confirms a change to security settings.
 type TwoFactorData struct {
 	Common
 	Username string
 	Code     string
 	ValidFor string
+
+	SecurityChange bool
 }
 
 // ThreadData is the data for an issue or pull request notification. Kind is
@@ -98,7 +101,7 @@ func Invite(d InviteData) (html, text string) { return render(inviteHTML(d), inv
 // Reset renders the password reset email as HTML and text.
 func Reset(d ResetData) (html, text string) { return render(resetHTML(d), resetText, d) }
 
-// TwoFactor renders the sign-in code email as HTML and text.
+// TwoFactor renders the sign-in or security code email as HTML and text.
 func TwoFactor(d TwoFactorData) (html, text string) {
 	return render(twoFactorHTML(d), twoFactorText, d)
 }

@@ -15,6 +15,7 @@ import type {
   UserProfileResponse,
   UsersResponse,
 } from "../types/api";
+import type { FactorProof } from "../types/auth";
 import type { ApiRequestOptions } from "./client";
 import { apiFetch, buildQuery, encodeSeg, jsonRequest } from "./client";
 
@@ -22,7 +23,14 @@ export const user = {
   twoFactorStatus(opts?: ApiRequestOptions) {
     return apiFetch<TwoFactorStatus>("/user/2fa", opts);
   },
-  totpSetup(body: { password: string }) {
+  /** Emails a code that proves the email factor. */
+  stepUpEmail(body: { password: string }) {
+    return apiFetch<TwoFactorChallengeResponse>(
+      "/user/2fa/email/step-up",
+      jsonRequest("POST", body),
+    );
+  },
+  totpSetup(body: FactorProof) {
     return apiFetch<TOTPSetup>(
       "/user/2fa/totp/setup",
       jsonRequest("POST", body),
@@ -34,19 +42,19 @@ export const user = {
       jsonRequest("POST", body),
     );
   },
-  totpDisable(body: { password: string; code: string }) {
+  totpDisable(body: FactorProof) {
     return apiFetch<OKResponse>(
       "/user/2fa/totp/disable",
       jsonRequest("POST", body),
     );
   },
-  regenerateRecoveryCodes(body: { password: string; code: string }) {
+  regenerateRecoveryCodes(body: FactorProof) {
     return apiFetch<RecoveryCodesResponse>(
       "/user/2fa/recovery-codes",
       jsonRequest("POST", body),
     );
   },
-  emailTwoFactorSetup(body: { password: string }) {
+  emailTwoFactorSetup(body: FactorProof) {
     return apiFetch<TwoFactorChallengeResponse>(
       "/user/2fa/email/setup",
       jsonRequest("POST", body),
@@ -58,7 +66,7 @@ export const user = {
       jsonRequest("POST", body),
     );
   },
-  emailTwoFactorDisable(body: { password: string }) {
+  emailTwoFactorDisable(body: FactorProof) {
     return apiFetch<OKResponse>(
       "/user/2fa/email/disable",
       jsonRequest("POST", body),

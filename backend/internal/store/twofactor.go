@@ -13,6 +13,9 @@ const (
 	ChallengeLogin       = "login"
 	ChallengeReset       = "reset"
 	ChallengeEmailEnroll = "email_enroll"
+	// ChallengeStepUp proves a factor that is already on, for a signed-in
+	// user who changes security settings. It never signs anyone in.
+	ChallengeStepUp = "step_up"
 )
 
 // TwoFactorStatus is the two-factor state of one user.
@@ -111,6 +114,9 @@ func (s *Store) GetPendingTOTP(ctx context.Context, userID int64) ([]byte, error
 // that code cannot be used again to sign in. It returns ErrNotFound if there
 // is no unexpired pending secret, or if the pending secret is no longer
 // encSecret because a parallel setup replaced it.
+//
+// It also ends the user's email enrollments in progress. They were started
+// without proof of the authenticator app, which is needed from now on.
 func (s *Store) EnableTOTP(ctx context.Context, userID int64, encSecret []byte, step int64, recoveryHashes []string) error {
 	if len(encSecret) == 0 {
 		return ErrNotFound
@@ -133,6 +139,12 @@ func (s *Store) EnableTOTP(ctx context.Context, userID int64, encSecret []byte, 
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE two_factor_challenges SET expires_at = ?
+		WHERE user_id = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?`,
+		now, userID, ChallengeEmailEnroll, now); err != nil {
+		return fmt.Errorf("end email enrollments: %w", err)
 	}
 	if err := replaceRecoveryCodesTx(ctx, tx, userID, recoveryHashes); err != nil {
 		return err
@@ -196,18 +208,24 @@ func (s *Store) DisableTOTP(ctx context.Context, userID int64) error {
 	return tx.Commit()
 }
 
-// SetEmailTwoFactor turns email two-factor on or off.
+// SetEmailTwoFactor turns email two-factor on or off. Turning it on also
+// drops a pending TOTP secret. That setup was started without proof of the
+// email factor, which is needed from now on.
 func (s *Store) SetEmailTwoFactor(ctx context.Context, userID int64, enabled bool) error {
 	if err := ensureTwoFactorRow(ctx, s.db, userID); err != nil {
 		return err
 	}
-	var enabledAt any
+	now := nowUTC()
+	query := `UPDATE user_two_factor SET email_enabled_at = NULL, updated_at = ? WHERE user_id = ?`
+	args := []any{now, userID}
 	if enabled {
-		enabledAt = nowUTC()
+		query = `
+			UPDATE user_two_factor
+			SET email_enabled_at = ?, totp_pending_secret = NULL, totp_pending_expires_at = NULL, updated_at = ?
+			WHERE user_id = ?`
+		args = []any{now, now, userID}
 	}
-	if _, err := s.db.ExecContext(ctx, `
-		UPDATE user_two_factor SET email_enabled_at = ?, updated_at = ? WHERE user_id = ?`,
-		enabledAt, nowUTC(), userID); err != nil {
+	if _, err := s.db.ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("set email two-factor: %w", err)
 	}
 	return nil

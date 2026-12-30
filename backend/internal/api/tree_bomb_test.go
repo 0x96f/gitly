@@ -45,7 +45,7 @@ func TestTreeBombPushKeepsRepoPagesWorking(t *testing.T) {
 	env := newTestEnv(t)
 	env.createAdmin("boss", "boss@example.com", "AdminPass123!")
 	boss := env.newClient()
-	boss.login("boss", "AdminPass123!")
+	boss.loginAdmin("boss", "AdminPass123!")
 	// A capped request finishes in well under a second. Without the caps it
 	// would run until this timeout, which also cancels git on the server.
 	boss.client.Timeout = 30 * time.Second
@@ -77,7 +77,7 @@ func TestTreeBombPushKeepsRepoPagesWorking(t *testing.T) {
 		tree = bombGitIn(t, work, b.String(), "mktree")
 	}
 	commit := bombGitIn(t, work, "bomb\n", "commit-tree", tree)
-	remote := strings.Replace(env.srv.URL, "http://", "http://boss:AdminPass123!@", 1) + "/boss/bomb.git"
+	remote := strings.Replace(env.srv.URL, "http://", "http://boss:"+boss.gitToken()+"@", 1) + "/boss/bomb.git"
 	bombGitIn(t, work, "", "push", remote, commit+":refs/heads/main")
 
 	get := func(path string) map[string]any {

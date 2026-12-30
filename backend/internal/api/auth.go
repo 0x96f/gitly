@@ -23,7 +23,7 @@ func (s *Server) sessionCookieName() string {
 	return insecureSessionCookieName
 }
 
-func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
+func (s *Server) setSessionCookie(w http.ResponseWriter, token string, maxAge time.Duration) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.sessionCookieName(),
 		Value:    token,
@@ -31,7 +31,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 		HttpOnly: true,
 		Secure:   s.cfg.SecureCookies,
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(sessionDuration.Seconds()),
+		MaxAge:   int(maxAge.Seconds()),
 	})
 }
 
@@ -48,20 +48,28 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 }
 
 func (s *Server) createAndSetSession(w http.ResponseWriter, r *http.Request, userID int64) error {
+	return s.createAndSetSessionFor(w, r, userID, sessionDuration)
+}
+
+func (s *Server) createAndSetSessionFor(w http.ResponseWriter, r *http.Request, userID int64, lifetime time.Duration) error {
 	plaintext, hash, err := auth.GenerateToken("gls_")
 	if err != nil {
 		return err
 	}
-	if _, err := s.store.CreateSession(r.Context(), userID, hash, time.Now().UTC().Add(sessionDuration)); err != nil {
+	if _, err := s.store.CreateSession(r.Context(), userID, hash, time.Now().UTC().Add(lifetime)); err != nil {
 		return err
 	}
-	s.setSessionCookie(w, plaintext)
+	s.setSessionCookie(w, plaintext, lifetime)
 	return nil
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
-	user := currentUser(r)
-	writeJSON(w, http.StatusOK, types.UserResponse{User: user})
+	needsSetup, err := s.sessionNeedsSetup(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, types.AuthMeResponse{User: currentUser(r), TwoFactorSetupRequired: needsSetup})
 }
 
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
@@ -104,8 +112,10 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	release()
 
 	// With two-factor on, the password alone gives no session. The client
-	// gets a challenge to finish at /auth/2fa/verify.
-	st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
+	// gets a challenge to finish at /auth/2fa/verify. An admin who has no
+	// method yet and cannot get email gets a session that can only set up
+	// TOTP.
+	st, err := s.twoFactorStatus(r.Context(), user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
@@ -115,7 +125,11 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.createAndSetSession(w, r, user.ID); err != nil {
+	lifetime := sessionDuration
+	if st.SetupRequired {
+		lifetime = setupSessionDuration
+	}
+	if err := s.createAndSetSessionFor(w, r, user.ID, lifetime); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
@@ -176,7 +190,8 @@ func (s *Server) handleAuthSetupClaim(w http.ResponseWriter, r *http.Request) {
 // handleAuthSetupClaim, signs the user out of every other session, and signs
 // them in here. For a user with TOTP on it changes nothing yet: it returns a
 // reset challenge, and the new password and display name are applied only
-// when that challenge is passed at /auth/2fa/verify.
+// when that challenge is passed at /auth/2fa/verify. An admin whose only
+// method is email gets a sign-in challenge instead of a session.
 func (s *Server) handleAuthSetupComplete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Ticket      string  `json:"ticket"`
@@ -226,7 +241,7 @@ func (s *Server) handleAuthSetupComplete(w http.ResponseWriter, r *http.Request)
 	// changes and before getting a session. Email codes are not offered: the
 	// link already proved the inbox, so email would not be a second factor.
 	if res.Deferred {
-		st, err := s.store.GetTwoFactorStatus(r.Context(), user.ID)
+		st, err := s.twoFactorStatus(r.Context(), user)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal server error")
 			return
@@ -235,7 +250,24 @@ func (s *Server) handleAuthSetupComplete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := s.createAndSetSession(w, r, user.ID); err != nil {
+	// The password is saved, but an admin still needs a second factor to
+	// get a full session, as at login.
+	lifetime := sessionDuration
+	if user.Role == "admin" {
+		st, err := s.twoFactorStatus(r.Context(), user)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+		if st.Enabled() {
+			s.startSignInChallenge(w, r, user, st, store.ChallengeLogin)
+			return
+		}
+		if st.SetupRequired {
+			lifetime = setupSessionDuration
+		}
+	}
+	if err := s.createAndSetSessionFor(w, r, user.ID, lifetime); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
@@ -352,8 +384,10 @@ func (s *Server) handleAuthChangePassword(w http.ResponseWriter, r *http.Request
 	}
 
 	// Invalidate all existing sessions and re-issue a fresh session cookie if using session auth.
+	// A token request gets none, even with a made-up cookie next to it: a
+	// token and a password must not add up to a session without two-factor.
 	_ = s.store.DeleteUserSessions(r.Context(), user.ID)
-	if _, err := r.Cookie(s.sessionCookieName()); err == nil {
+	if currentSessionHash(r) != "" {
 		_ = s.createAndSetSession(w, r, user.ID)
 	}
 

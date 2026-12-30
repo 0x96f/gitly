@@ -82,13 +82,18 @@ type TwoFactorChallengeResponse struct {
 	Challenge string `json:"challenge"`
 }
 
-// TwoFactorStatus describes the user's two-factor settings.
+// TwoFactorStatus describes the user's two-factor settings. EmailEnabled is
+// true for an admin whose email codes are on by rule. Required means the user
+// may not turn the last method off. SetupRequired means the user must set up
+// an authenticator app, because email codes are not available either.
 type TwoFactorStatus struct {
 	TOTPEnabled       bool `json:"totp_enabled"`
 	EmailEnabled      bool `json:"email_enabled"`
 	RecoveryCodesLeft int  `json:"recovery_codes_left"`
 	TOTPAvailable     bool `json:"totp_available"`
 	EmailAvailable    bool `json:"email_available"`
+	Required          bool `json:"required"`
+	SetupRequired     bool `json:"setup_required"`
 }
 
 // TOTPSetup is a pending authenticator secret with its QR code as a PNG data URI.
@@ -101,6 +106,12 @@ type TOTPSetup struct {
 // RecoveryCodesResponse returns new recovery codes, shown only once.
 type RecoveryCodesResponse struct {
 	RecoveryCodes []string `json:"recovery_codes"`
+}
+
+// AdminConfirmResponse says until when, in RFC 3339, the session may change
+// users.
+type AdminConfirmResponse struct {
+	ConfirmedUntil string `json:"confirmed_until"`
 }
 
 // AdminCreateUserResponse returns the invited user.

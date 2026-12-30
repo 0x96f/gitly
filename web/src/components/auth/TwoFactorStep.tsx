@@ -1,17 +1,16 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { AlertCircle } from "lucide-react";
 import { Button, Input } from "~/components/ui";
 import { api } from "~/lib/api";
 import { ApiError } from "~/lib/api/client";
 import type { TwoFactorMethod } from "~/lib/types/auth";
+import { RESEND_COOLDOWN_SECONDS, useCooldown } from "./useCooldown";
 
 const METHOD_LABELS: Record<TwoFactorMethod, string> = {
   totp: "Authenticator app",
   email: "Email code",
   recovery: "Recovery code",
 };
-
-const RESEND_COOLDOWN_SECONDS = 60;
 
 export interface TwoFactorStepProps {
   /** Challenge token. The caller keeps it in memory only. */
@@ -48,16 +47,10 @@ export function TwoFactorStep({
   );
   const [submitting, setSubmitting] = useState(false);
   const [sending, setSending] = useState(false);
-  const [cooldown, setCooldown] = useState(
+  const [cooldown, setCooldown] = useCooldown(
     emailSent ? RESEND_COOLDOWN_SECONDS : 0,
   );
   const [sentOnce, setSentOnce] = useState(emailSent);
-
-  useEffect(() => {
-    if (cooldown <= 0) return;
-    const timer = window.setTimeout(() => setCooldown((c) => c - 1), 1000);
-    return () => window.clearTimeout(timer);
-  }, [cooldown]);
 
   const switchMethod = (next: TwoFactorMethod) => {
     setMethod(next);

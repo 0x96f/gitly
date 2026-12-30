@@ -105,6 +105,7 @@ func TestValidateUsernameAndRepoName(t *testing.T) {
 	invalidUsers := []string{
 		"", "Alice", ".", "..", "a..b", "foo.git", "-bob", ".bob", "_server",
 		"api", "login", "setup", "forgot-password", "admin", "settings", "new", "assets",
+		"two-factor-setup",
 		"has space", "a/b", strings.Repeat("a", 40),
 	}
 	for _, u := range invalidUsers {

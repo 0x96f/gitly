@@ -3,11 +3,14 @@
 
 export class ApiError extends Error {
   readonly status: number;
+  /** Set only for errors the client must react to, such as `confirmation_required`. */
+  readonly code?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -145,7 +148,14 @@ export async function apiFetch<T>(
         : typeof payload === "string" && payload.trim().length > 0
           ? payload.trim()
           : response.statusText || `Request failed (${response.status})`;
-    throw new ApiError(response.status, errorMessage);
+    const errorCode =
+      payload &&
+      typeof payload === "object" &&
+      "code" in payload &&
+      typeof (payload as { code: unknown }).code === "string"
+        ? (payload as { code: string }).code
+        : undefined;
+    throw new ApiError(response.status, errorMessage, errorCode);
   }
 
   return payload as T;
