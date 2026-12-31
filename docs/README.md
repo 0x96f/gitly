@@ -8,6 +8,12 @@ These docs explain how Gitly works inside and how to run it in production. For f
 | --- | --- |
 | [VM deployment](deployment.md) | Hosting Gitly on a Linux VM (Hetzner example), low-traffic sizing, Docker Compose + Caddy, and Cloudflare DNS/proxy setup |
 
+## Behavior
+
+| Doc | Covers |
+| --- | --- |
+| [By design](by-design.md) | Intended behavior that often surprises people, and limits we accept |
+
 ## Backend: Go server ([`backend/`](backend/README.md))
 
 Read these when you change the REST API, auth, the SQLite store, migrations, the Git engine, or the HTTP and SSH transports.

@@ -163,7 +163,7 @@ Owners restrict creation, updates, deletion, force pushes, merge commits, and di
 - **The hook is a symlink to the running binary** in `<GITLY_DATA_DIR>/git-hooks`, made at each start. Startup fails if it cannot be made. The directory is outside the repos, and `core.hooksPath` is passed per push, so repo-local hooks never run.
 - **Management is owner only.** Bypass users must be active and have write access when added. The owner has no automatic exemption.
 - **Hostile input.** The hook limits stdin to 100000 lines of at most 4096 bytes, takes only 40 or 64 character lowercase hex IDs (which also keeps them from being read as git options), and `DecodeRules` rejects unknown fields, invalid branch names, and rules with no option on. Branch names are checked on create (`ValidateBranch`), and the branch must exist.
-- **Known gap.** Matching is case-sensitive, which can be dodged on a case-insensitive filesystem ([TODO.md](../../TODO.md#known-issues)).
+- **Known gap.** Matching is case-sensitive, which can be dodged on a case-insensitive filesystem ([TODO.md](../../TODO.md)).
 
 ## Rate limiting
 
