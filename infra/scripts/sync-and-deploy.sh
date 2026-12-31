@@ -15,6 +15,7 @@ require_var() {
 
 require_var SERVER_ID
 require_var SERVER_IP
+require_var SERVER_HOST_PUBLIC_KEY
 require_var DEPLOY_SSH_PRIVATE_KEY
 require_var GITLY_DOMAIN
 require_var GITLY_SSH_PORT
@@ -25,6 +26,36 @@ require_var GITLY_S3_SECRET_KEY
 require_var GITLY_SECRET_KEY
 require_var BACKUP_RETENTION_DAYS
 require_var BACKUP_CALENDAR
+
+# Check that the VM's host key is one ssh-ed25519 key and nothing else. An extra
+# line would add a second trusted key to known_hosts.
+validate_host_key() {
+  local LC_ALL=C
+  local re='^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$'
+  if [[ ! "$1" =~ $re ]]; then
+    echo "sync-and-deploy: SERVER_HOST_PUBLIC_KEY must be a single ssh-ed25519 public key" >&2
+    exit 1
+  fi
+}
+
+# Print the authorized_keys line for the admin's public key. The comment is
+# replaced with a fixed marker, so a later deploy can find and replace the line.
+format_admin_key() {
+  local LC_ALL=C
+  local type_re='ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com'
+  local re="^(${type_re}) (AAAA[A-Za-z0-9+/]+={0,2})( .*)?\$"
+  if [[ "$1" == *$'\n'* || "$1" == *$'\r'* || ! "$1" =~ $re ]]; then
+    echo "sync-and-deploy: ADMIN_SSH_PUBLIC_KEY must be a single valid SSH public key" >&2
+    exit 1
+  fi
+  printf '%s %s gitly-admin-key\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}"
+}
+
+validate_host_key "$SERVER_HOST_PUBLIC_KEY"
+ADMIN_KEY_LINE=""
+if [[ -n "${ADMIN_SSH_PUBLIC_KEY:-}" ]]; then
+  ADMIN_KEY_LINE="$(format_admin_key "$ADMIN_SSH_PUBLIC_KEY")"
+fi
 
 # Format a KEY=VALUE line safely for Docker Compose .env files.
 # Single quotes prevent $ expansion; fall back to double quotes with escaping if value contains '.
@@ -72,7 +103,12 @@ chmod 600 "$KEY_FILE"
 KNOWN_HOSTS_DIR="${INFRA_DIR}/.sst"
 mkdir -p "$KNOWN_HOSTS_DIR"
 KNOWN_HOSTS_FILE="${KNOWN_HOSTS_DIR}/known_hosts-${SERVER_ID}"
-touch "$KNOWN_HOSTS_FILE"
+# Pin the host key before the first connection. Cloud-init installs this key on
+# new VMs. Keep a file that already has a pin: VMs created before Gitly generated
+# the host key have a different key, and this file is the record of it.
+if [[ ! -s "$KNOWN_HOSTS_FILE" ]]; then
+  printf '%s %s\n' "$SERVER_IP" "$SERVER_HOST_PUBLIC_KEY" > "$KNOWN_HOSTS_FILE"
+fi
 chmod 600 "$KNOWN_HOSTS_FILE"
 
 SSH_OPTS=(
@@ -81,8 +117,9 @@ SSH_OPTS=(
   -o ConnectTimeout=10
   -o ServerAliveInterval=15
   -o ServerAliveCountMax=4
-  -o StrictHostKeyChecking=accept-new
-  -o "UserKnownHostsFile=${KNOWN_HOSTS_FILE}"
+  -o StrictHostKeyChecking=yes
+  # ssh splits this value on spaces, so it needs its own quotes.
+  -o "UserKnownHostsFile=\"${KNOWN_HOSTS_FILE}\""
 )
 
 REMOTE="root@${SERVER_IP}"
@@ -91,8 +128,9 @@ REMOTE="root@${SERVER_IP}"
 
 echo "==> Waiting for SSH on ${SERVER_IP} (server ${SERVER_ID})..."
 SSH_READY=0
+SSH_ERROR_FILE="${TMP_DIR}/ssh-error"
 for attempt in $(seq 1 36); do
-  if ssh "${SSH_OPTS[@]}" "$REMOTE" true >/dev/null 2>&1; then
+  if ssh "${SSH_OPTS[@]}" "$REMOTE" true >/dev/null 2>"$SSH_ERROR_FILE"; then
     SSH_READY=1
     break
   fi
@@ -101,7 +139,20 @@ for attempt in $(seq 1 36); do
 done
 
 if [[ "$SSH_READY" -ne 1 ]]; then
-  echo "sync-and-deploy: timed out waiting for SSH on ${SERVER_IP}" >&2
+  if grep -q "Host key verification failed" "$SSH_ERROR_FILE"; then
+    cat >&2 <<EOF
+sync-and-deploy: the SSH host key of ${SERVER_IP} does not match the pinned key.
+The deploy stopped before it sent any secrets.
+Pinned key file: ${KNOWN_HOSTS_FILE}
+This can mean that someone is intercepting the connection. It also happens when an
+older VM is deployed from a machine that does not have its pinned key file.
+Get the real key from the VM through the Hetzner web console and compare it.
+See "Recover from a host key mismatch" in docs/deployment.md.
+EOF
+    exit 1
+  fi
+  echo "sync-and-deploy: timed out waiting for SSH on ${SERVER_IP}. Last SSH error:" >&2
+  LC_ALL=C tr -cd '[:print:]\n' < "$SSH_ERROR_FILE" | tail -n 5 >&2
   exit 1
 fi
 
@@ -127,6 +178,28 @@ chmod 0700 /opt/gitly/data /opt/gitly/db
 chown root:10001 /etc/gitly
 chmod 0750 /etc/gitly
 EOF
+
+# Give the admin's personal key root access. The key is sent on stdin, never as
+# part of the command. Only the line with our marker is replaced, so the deploy
+# key and any keys added by hand stay. awk also ends a last line that has no newline.
+REMOTE_ADMIN_KEY_CMD='set -euo pipefail
+umask 077
+IFS= read -r ADMIN_KEY_LINE
+mkdir -p /root/.ssh
+KEYS_TMP="$(mktemp /root/.ssh/.authorized_keys.XXXXXX)"
+cleanup_keys() { rm -f "$KEYS_TMP"; }
+trap cleanup_keys EXIT
+if [ -f /root/.ssh/authorized_keys ]; then
+  awk "!/ gitly-admin-key\$/" /root/.ssh/authorized_keys > "$KEYS_TMP"
+fi
+printf "%s\n" "$ADMIN_KEY_LINE" >> "$KEYS_TMP"
+chmod 600 "$KEYS_TMP"
+mv -f "$KEYS_TMP" /root/.ssh/authorized_keys'
+
+if [[ -n "$ADMIN_KEY_LINE" ]]; then
+  echo "==> Installing the admin SSH key..."
+  printf '%s\n' "$ADMIN_KEY_LINE" | ssh "${SSH_OPTS[@]}" "$REMOTE" "$REMOTE_ADMIN_KEY_CMD"
+fi
 
 # --- 3. Render config files locally inside private TMP_DIR ---
 

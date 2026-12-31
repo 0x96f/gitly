@@ -1,12 +1,5 @@
 # TODO
 
-TITLE: Pin the SSH host key on first deploy
-SIZE: M
-SEVERITY: Medium
-DESC: Security (audit #7). `infra/scripts/sync-and-deploy.sh` uses `StrictHostKeyChecking=accept-new` with an empty known_hosts file, then sends `gitly.env` and `backup.env` (secret key, R2 keys, admin password, mail tokens). A network attacker during the first deploy gets all of them. Generate an ed25519 host key in `infra/sst.config.ts`, install it through cloud-init `ssh_keys`, write its public key into known_hosts before the first connection, and use `StrictHostKeyChecking=yes`. The `@pulumi/tls` provider this needs is already in use. Plan for existing VMs first: the key goes into cloud-init user data, and changing that makes the Hetzner provider replace the VM.
-
----
-
 TITLE: Stop losing queued email
 SIZE: M
 SEVERITY: Medium

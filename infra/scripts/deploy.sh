@@ -4,28 +4,6 @@ set -euo pipefail
 INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$INFRA_DIR"
 
-if ! command -v bun >/dev/null 2>&1; then
-  echo "deploy.sh: bun is required but was not found in PATH" >&2
-  exit 1
-fi
-
-if [[ -f "${INFRA_DIR}/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "${INFRA_DIR}/.env"
-  set +a
-fi
-
-if [[ ! -d "${INFRA_DIR}/node_modules" ]]; then
-  echo "==> Installing infra dependencies..."
-  bun install
-fi
-
-if [[ ! -f "${INFRA_DIR}/.sst/platform/config.d.ts" ]]; then
-  echo "==> Installing SST providers..."
-  bunx sst install
-fi
-
 ACTION="deploy"
 if [[ $# -gt 0 ]]; then
   case "$1" in
@@ -42,6 +20,35 @@ if [[ $# -gt 0 ]]; then
       exit 1
       ;;
   esac
+fi
+
+if ! command -v bun >/dev/null 2>&1; then
+  echo "deploy.sh: bun is required but was not found in PATH" >&2
+  exit 1
+fi
+
+if [[ -f "${INFRA_DIR}/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${INFRA_DIR}/.env"
+  set +a
+fi
+
+# Choose the admin SSH key first, so a missing key fails before any other work.
+if [[ "$ACTION" != "remove" ]]; then
+  # shellcheck source=select-admin-key.sh
+  source "${INFRA_DIR}/scripts/select-admin-key.sh"
+  select_admin_key
+fi
+
+if [[ ! -d "${INFRA_DIR}/node_modules" ]]; then
+  echo "==> Installing infra dependencies..."
+  bun install
+fi
+
+if [[ ! -f "${INFRA_DIR}/.sst/platform/config.d.ts" ]]; then
+  echo "==> Installing SST providers..."
+  bunx sst install
 fi
 
 STAGE_NAME="${STAGE:-production}"

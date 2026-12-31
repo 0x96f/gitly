@@ -280,34 +280,58 @@ export default $config({
       }
     }
 
-    // Optional personal SSH public key (raw key string or local path like ~/.ssh/id_ed25519.pub).
-    const rawPersonalSshKey = optionalEnv("HCLOUD_SSH_PUBLIC_KEY");
-    let personalSshPublicKey: string | undefined;
-    if (rawPersonalSshKey) {
-      if (/^(?:ssh-|ecdsa-|sk-)/.test(rawPersonalSshKey)) {
-        personalSshPublicKey = assertNoControlChars(
-          "HCLOUD_SSH_PUBLIC_KEY",
-          rawPersonalSshKey,
+    // Check that text is one SSH public key and return it as "<type> <base64>",
+    // without the comment. Errors never include the text, because it could be a
+    // private key.
+    const parseSshPublicKey = (source: string, text: string): string => {
+      if (text.includes("PRIVATE KEY")) {
+        throw new Error(
+          `${source} is a private key. Use the public key (the .pub file) instead`,
         );
-      } else {
-        const expandedPath = rawPersonalSshKey.startsWith("~/")
-          ? path.join(os.homedir(), rawPersonalSshKey.slice(2))
-          : rawPersonalSshKey;
-        if (!fs.existsSync(expandedPath)) {
-          throw new Error(
-            `HCLOUD_SSH_PUBLIC_KEY file not found: ${expandedPath}`,
-          );
-        }
-        personalSshPublicKey = assertNoControlChars(
-          "HCLOUD_SSH_PUBLIC_KEY",
-          fs.readFileSync(expandedPath, "utf8").trim(),
-        );
-        if (!/^(?:ssh-|ecdsa-|sk-)/.test(personalSshPublicKey)) {
-          throw new Error(
-            `HCLOUD_SSH_PUBLIC_KEY file does not contain a valid SSH public key: ${expandedPath}`,
-          );
-        }
       }
+      const key = text.trim();
+      const match =
+        /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+([A-Za-z0-9+/]+={0,2})(?:[ \t][^\r\n\0]*)?$/.exec(
+          key,
+        );
+      // The key data starts with its own type name. It must match the type in front.
+      const data = Buffer.from(match?.[2] ?? "", "base64");
+      const typeLength = data.length > 4 ? data.readUInt32BE(0) : 0;
+      if (
+        !match ||
+        data.length <= 4 + typeLength ||
+        data.toString("latin1", 4, 4 + typeLength) !== match[1]
+      ) {
+        throw new Error(`${source} is not a valid SSH public key`);
+      }
+      return `${match[1]} ${match[2]}`;
+    };
+
+    // Optional personal SSH public key (raw key string or local path like
+    // ~/.ssh/id_ed25519.pub). scripts/deploy.sh picks one and sets this.
+    const rawPersonalSshKey = optionalEnv("HCLOUD_SSH_PUBLIC_KEY");
+    let personalSshPublicKey = "";
+    if (
+      /^(?:ssh-|ecdsa-|sk-)[^\s/]*\s/.test(rawPersonalSshKey) ||
+      /PRIVATE KEY|[\r\n\0]/.test(rawPersonalSshKey)
+    ) {
+      personalSshPublicKey = parseSshPublicKey(
+        "HCLOUD_SSH_PUBLIC_KEY",
+        rawPersonalSshKey,
+      );
+    } else if (rawPersonalSshKey) {
+      const expandedPath = rawPersonalSshKey.startsWith("~/")
+        ? path.join(os.homedir(), rawPersonalSshKey.slice(2))
+        : rawPersonalSshKey;
+      if (!fs.statSync(expandedPath, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(
+          `HCLOUD_SSH_PUBLIC_KEY file not found: ${expandedPath}`,
+        );
+      }
+      personalSshPublicKey = parseSshPublicKey(
+        `HCLOUD_SSH_PUBLIC_KEY file ${expandedPath}`,
+        fs.readFileSync(expandedPath, "utf8"),
+      );
     }
 
     // Resolve Cloudflare zone ID directly or by zone name / apex of GITLY_DOMAIN.
@@ -343,27 +367,30 @@ export default $config({
       algorithm: "ED25519",
     });
 
+    // The VM's OpenSSH host key. Cloud-init installs it on a new VM, and the
+    // deploy script pins its public key before the first connection.
+    const hostKey = new tls.PrivateKey("gitly-host-key", {
+      algorithm: "ED25519",
+    });
+    const hostPublicKey = hostKey.publicKeyOpenssh.apply((key) => key.trim());
+
     const commonLabels: Record<string, string> = {
       app: "gitly",
       stage: stageSlug,
       "managed-by": "sst",
     };
 
-    // --- Hetzner Cloud SSH keys, Firewall, and VM ---
+    // --- Hetzner Cloud SSH key, Firewall, and VM ---
+
+    // Only the deploy key is registered with Hetzner. Hetzner rejects a public key
+    // that the project already has, so registering the personal key could fail the
+    // deploy. The deploy script adds the personal key to authorized_keys instead.
 
     const deploySshKey = new hcloud.SshKey("gitly-deploy-ssh-key", {
       name: `${resourcePrefix}-deploy`,
       publicKey: deployKey.publicKeyOpenssh.apply((key) => key.trim()),
       labels: commonLabels,
     });
-
-    const personalSshKey = personalSshPublicKey
-      ? new hcloud.SshKey("gitly-personal-ssh-key", {
-          name: `${resourcePrefix}-admin`,
-          publicKey: personalSshPublicKey,
-          labels: commonLabels,
-        })
-      : undefined;
 
     const allSourceIps = ["0.0.0.0/0", "::/0"];
     const firewallRules: hcloud.types.input.FirewallRule[] = [
@@ -410,8 +437,21 @@ export default $config({
       labels: commonLabels,
     });
 
-    // Static cloud-init userData so runtime config changes never replace the VM.
-    const userData = `#cloud-config
+    // Cloud-init runs only on the first boot of a new VM. It installs the host key
+    // and the base packages. Keep runtime config out of it: the deploy script
+    // handles that. The VM ignores later changes to this (see gitly-server below).
+    const hostPrivateKeyYaml = hostKey.privateKeyOpenssh.apply((key) =>
+      key
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => `    ${line}`)
+        .join("\n"),
+    );
+    const userData = $interpolate`#cloud-config
+ssh_keys:
+  ed25519_private: |
+${hostPrivateKeyYaml}
+  ed25519_public: ${hostPublicKey}
 package_update: true
 write_files:
   - path: /usr/local/sbin/gitly-bootstrap.sh
@@ -476,27 +516,31 @@ runcmd:
   - /usr/local/sbin/gitly-bootstrap.sh
 `;
 
-    const sshKeys: $util.Input<string>[] = [deploySshKey.id];
-    if (personalSshKey) {
-      sshKeys.push(personalSshKey.id);
-    }
-
-    const server = new hcloud.Server("gitly-server", {
-      name: resourcePrefix,
-      image: "ubuntu-24.04",
-      serverType,
-      location,
-      sshKeys,
-      firewallIds: [firewall.id.apply((id) => Number(id))],
-      publicNets: [
-        {
-          ipv4Enabled: true,
-          ipv6Enabled: true,
-        },
-      ],
-      userData,
-      labels: commonLabels,
-    });
+    const server = new hcloud.Server(
+      "gitly-server",
+      {
+        name: resourcePrefix,
+        image: "ubuntu-24.04",
+        serverType,
+        location,
+        sshKeys: [deploySshKey.id],
+        firewallIds: [firewall.id.apply((id) => Number(id))],
+        publicNets: [
+          {
+            ipv4Enabled: true,
+            ipv6Enabled: true,
+          },
+        ],
+        userData,
+        labels: commonLabels,
+      },
+      {
+        // Hetzner cannot change these two on a running VM. Without ignoreChanges, any
+        // change to them deletes the VM with all its data and creates an empty one.
+        // New VMs still get the current values. Do not remove this.
+        ignoreChanges: ["userData", "sshKeys"],
+      },
+    );
 
     // --- Cloudflare DNS (grey cloud / DNS-only for Caddy TLS, Git SSH, unlimited pushes) ---
 
@@ -657,6 +701,7 @@ runcmd:
           .digest("hex"),
         backupRetentionDays,
         backupCalendar,
+        personalSshPublicKey,
         adminUsername,
         adminEmail,
         adminPasswordHash: crypto
@@ -711,7 +756,9 @@ runcmd:
         environment: {
           SERVER_ID: server.id,
           SERVER_IP: server.ipv4Address,
+          SERVER_HOST_PUBLIC_KEY: hostPublicKey,
           DEPLOY_SSH_PRIVATE_KEY: deployKey.privateKeyOpenssh,
+          ADMIN_SSH_PUBLIC_KEY: personalSshPublicKey,
           GITLY_DOMAIN: domain,
           GITLY_SSH_PORT: String(sshPort),
           GITLY_S3_ENDPOINT: r2Endpoint,
