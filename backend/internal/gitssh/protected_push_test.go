@@ -239,6 +239,10 @@ func TestSSHGitEnvIgnoresServerEnv(t *testing.T) {
 		}
 	}
 
+	if !slices.Contains(env, "GIT_NO_REPLACE_OBJECTS=1") {
+		t.Fatalf("gitEnv does not turn off replace refs: %v", env)
+	}
+
 	args, out, err := preReceiveHook(nil, "/hooks", env)
 	if err != nil || args != nil || !slices.Equal(out, env) {
 		t.Fatalf("no rules: args %v, env %v, err %v; want no change", args, out, err)

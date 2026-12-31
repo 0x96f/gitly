@@ -165,8 +165,17 @@ func isHexID(id string) bool {
 
 // gitHistory implements History with git in the hook's environment. Git
 // sets GIT_DIR and the quarantine object directories for hooks, so each
-// child inherits os.Environ() to see the pushed objects.
+// child inherits them through hookGitEnv to see the pushed objects.
 type gitHistory struct{}
+
+// hookGitEnv returns the environment for the hook's git commands: the
+// hook's own, with replace refs turned off. Anyone who can push can push
+// refs/replace/*, which makes git read another commit in place of the real
+// one. That could make a force push look like a fast-forward, or hide a
+// merge commit.
+func hookGitEnv() []string {
+	return append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
+}
 
 // IsAncestor runs git merge-base --is-ancestor.
 func (gitHistory) IsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
@@ -187,7 +196,7 @@ func gitIsAncestor(ctx context.Context, ancestor, descendant string) (bool, erro
 		return false, errors.New("invalid object id")
 	}
 	cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", ancestor, descendant)
-	cmd.Env = os.Environ()
+	cmd.Env = hookGitEnv()
 	err := cmd.Run()
 	if err == nil {
 		return true, nil
@@ -217,7 +226,7 @@ func gitHasMergeCommits(ctx context.Context, old, new string) (bool, error) {
 		args = append(args, old+".."+new)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = os.Environ()
+	cmd.Env = hookGitEnv()
 	out, err := cmd.Output()
 	if err != nil {
 		return false, fmt.Errorf("git rev-list --merges: %w", err)

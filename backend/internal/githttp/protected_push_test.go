@@ -1,6 +1,9 @@
 package githttp
 
 import (
+	"io"
+	"net/http"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -129,6 +132,109 @@ func TestProtectedBranchPushHTTP(t *testing.T) {
 	})
 }
 
+// TestReplaceRefCannotBypassProtectionHTTP: a pusher first pushes a replace
+// ref that makes a rewritten commit look like a descendant of main, and then
+// force pushes main. The second push must still be rejected.
+func TestReplaceRefCannotBypassProtectionHTTP(t *testing.T) {
+	srv, _, engine, backend := newLimitsTestServer(t, nil)
+	setRepoPushRules(backend, []protect.Rule{{Branch: "main", BlockForcePushes: true}}, installTestHook(t))
+	work := cloneDemo(t, srv.URL)
+
+	before := serverRef(t, engine, "refs/heads/main")
+	amendHead(t, work)
+	head, err := runGitCmd(t, work, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("rev-parse: %v\n%s", err, head)
+	}
+	head = strings.TrimSpace(head)
+	fake, err := runGitCmd(t, work, "commit-tree", "-p", before, "-m", "fake", head+"^{tree}")
+	if err != nil {
+		t.Fatalf("commit-tree: %v\n%s", err, fake)
+	}
+	fake = strings.TrimSpace(fake)
+
+	replaceRef := "refs/replace/" + head
+	if out, err := runGitCmd(t, work, "push", "origin", fake+":"+replaceRef, head+":refs/heads/tmp"); err != nil {
+		t.Fatalf("push replace ref: %v\n%s", err, out)
+	}
+	if got := serverRef(t, engine, replaceRef); got != fake {
+		t.Fatalf("%s = %q, want %s", replaceRef, got, fake)
+	}
+
+	out, err := runGitCmd(t, work, "push", "--force", "origin", "main")
+	if err == nil || !strings.Contains(out, "force pushes are not allowed") {
+		t.Fatalf("force push was not rejected by the hook (err %v):\n%s", err, out)
+	}
+	if got := serverRef(t, engine, "refs/heads/main"); got != before {
+		t.Fatalf("main moved from %s to %s", before, got)
+	}
+}
+
+// TestReplaceRefCannotHideMissingObjectsHTTP: git checks that a push brings
+// every object it needs. A replace ref must not make a commit with a missing
+// parent look complete. Real git clients refuse to send such a push, so the
+// request is built by hand.
+func TestReplaceRefCannotHideMissingObjectsHTTP(t *testing.T) {
+	srv, _, engine, _ := newLimitsTestServer(t, nil)
+	work := cloneDemo(t, srv.URL)
+	mainID := serverRef(t, engine, "refs/heads/main")
+	tree, err := runGitCmd(t, work, "rev-parse", mainID+"^{tree}")
+	if err != nil {
+		t.Fatalf("rev-parse tree: %v\n%s", err, tree)
+	}
+
+	pipe := func(stdin string, args ...string) []byte {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = work
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return out
+	}
+	commit := "tree " + strings.TrimSpace(tree) + "\n" +
+		"parent " + strings.Repeat("1", 40) + "\n" +
+		"author A <a@example.com> 1 +0000\ncommitter A <a@example.com> 1 +0000\n\nbroken\n"
+	broken := strings.TrimSpace(string(pipe(commit, "hash-object", "-t", "commit", "-w", "--stdin", "--literally")))
+	pack := pipe(broken+"\n", "pack-objects", "--stdout", "-q")
+
+	// The replacement is a commit the server has in full.
+	replaceRef := "refs/replace/" + broken
+	if out, err := runGitCmd(t, work, "push", "origin", mainID+":"+replaceRef); err != nil {
+		t.Fatalf("push replace ref: %v\n%s", err, out)
+	}
+	if got := serverRef(t, engine, replaceRef); got != mainID {
+		t.Fatalf("%s = %q, want %s", replaceRef, got, mainID)
+	}
+
+	body := pktLine(strings.Repeat("0", 40)+" "+broken+" refs/heads/broken\x00report-status\n") + "0000" + string(pack)
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/alice/demo.git/git-receive-pack", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth("alice", "pw")
+	req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	defer resp.Body.Close()
+	report, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read report: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(report), "ng refs/heads/broken missing necessary objects") {
+		t.Fatalf("status %d, report %q; want the broken branch refused", resp.StatusCode, report)
+	}
+	// List the refs, because rev-parse could fail for another reason.
+	refs, err := runGitCmd(t, "", "--git-dir", engine.RepoPath(1), "for-each-ref", "--format=%(refname)", "refs/heads/broken")
+	if err != nil || strings.TrimSpace(refs) != "" {
+		t.Fatalf("refs/heads/broken exists after a refused push (err %v): %q", err, refs)
+	}
+}
+
 // TestProtectedPushWithoutHooksDirFailsClosed: when rules apply but the
 // backend gave no usable hooks dir, the push is refused before git runs,
 // rather than run without protection.
@@ -174,6 +280,10 @@ func TestGitEnvIgnoresServerEnv(t *testing.T) {
 		if strings.HasPrefix(kv, protect.EnvRules+"=") || strings.HasPrefix(kv, "GIT_DIR=") {
 			t.Fatalf("gitEnv leaked %q from the server env: %v", kv, env)
 		}
+	}
+
+	if !slices.Contains(env, "GIT_NO_REPLACE_OBJECTS=1") {
+		t.Fatalf("gitEnv does not turn off replace refs: %v", env)
 	}
 
 	args, out, err := preReceiveHook(nil, "/hooks", env)

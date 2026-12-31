@@ -904,6 +904,11 @@ func gitEnv(protocol string) []string {
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
+		// Anyone who can push can push refs/replace/*, which makes git read
+		// another object in place of the real one. Ignore those refs.
+		// Otherwise receive-pack could accept a commit whose parents are
+		// missing, because the replacement looks complete.
+		"GIT_NO_REPLACE_OBJECTS=1",
 		"LC_ALL=C",
 	}
 	if isSafeGitProtocol(protocol) {

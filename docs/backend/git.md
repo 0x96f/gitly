@@ -227,6 +227,7 @@ Package `backend/internal/protect`. The repo owner protects existing branches. A
 - The hook reads `<old> <new> <ref>` lines from stdin and runs `Check` on each. An all-zero new ID is a deletion, and an all-zero old ID is a create. It asks git only what a rule needs, once per ref, in git's own environment so it sees the pushed objects in the quarantine:
   - Force push: `git merge-base --is-ancestor <old> <new>`. Not an ancestor means a force push.
   - Merge commits: `git rev-list --merges -n 1`. For an update it looks at `old..new`. For a create it looks at `new --not --all`, because the refs have not moved yet.
+- Both commands ignore replace refs (`hookGitEnv` sets `GIT_NO_REPLACE_OBJECTS=1`). Otherwise a pusher could first push a `refs/replace/*` ref that makes a rewritten commit look like a descendant of the branch, or hides a merge commit, and then push past the rule. Pushing replace refs is still allowed. They have no effect on the server.
 - The hook reports every blocked ref, then exits 1, so one blocked ref rejects the whole push. The client sees:
 
 ```text
@@ -302,6 +303,8 @@ A nonexistent repo and an unreadable private repo look the same to anonymous cal
 **Protocol.** `info/refs` runs git with the request's `Git-Protocol` header as `GIT_PROTOCOL`, but only if it contains just letters, digits, and `= : . - _` (max 128 chars). The POST body can be gzip-encoded (`Content-Encoding: gzip`). The handler streams git's stdout to the response. If writing the response fails, it drains the rest of git's output so git can finish its ref updates ([Pushes that outlive the client](#pushes-that-outlive-the-client)). After every `receive-pack` that started, it calls `Backend.OnPush`, even when the response write failed or git exited with an error, because refs may have moved anyway. `OnPush` runs under a context that is not canceled when the client disconnects, with a 1 minute timeout (`onPushTimeout`). When no ref changed, for example because the pre-receive hook declined the push, `OnPush` finds nothing to do.
 
 **Protected branches.** For a user with write access, `RepoAccess` also carries `PushRules` and `HooksDir`. When `PushRules` is not empty, `receive-pack` runs as `git -c core.hooksPath=<HooksDir> ... receive-pack` with the rules in `GITLYHOOK_RULES` ([Protected branches](#protected-branches)). If the rules apply but `HooksDir` is empty or not absolute, the handler logs the problem and answers 500 `internal server error` without starting git. The git child's environment is built from scratch (`gitEnv`), so the client cannot add variables to it.
+
+**Replace refs.** `gitEnv` sets `GIT_NO_REPLACE_OBJECTS=1` in both transports. Without it, `receive-pack` would follow `refs/replace/*` when it checks that a push brings every object it needs, and could accept a branch whose history is missing objects. Such a push is refused with `missing necessary objects`.
 
 **Size limits.** The push size limit comes from `GITLY_MAX_PUSH_SIZE` (default and maximum 1 GiB), passed in with `WithMaxPushSize`. For a user with write access, the handler uses the lower of that and `RepoAccess.PushLimit`, which is set from the repo size limits ([Repository size limits](#repository-size-limits)).
 

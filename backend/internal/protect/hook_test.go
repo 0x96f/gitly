@@ -200,6 +200,54 @@ func TestRunPreReceiveRealRepo(t *testing.T) {
 	})
 }
 
+// TestRunPreReceiveIgnoresReplaceRefs: anyone who can push can push
+// refs/replace/*, and git then reads another commit in place of the real
+// one. The checks must look at the real commits.
+func TestRunPreReceiveIgnoresReplaceRefs(t *testing.T) {
+	const rules = `[{"branch":"main","block_force_pushes":true},{"branch":"linear","require_linear_history":true}]`
+	tests := []struct {
+		name string
+		// commits returns the pushed commit and the one that replaces it.
+		commits func(c repoCommits) (pushed, fake string)
+		old     func(c repoCommits) string
+		ref     string
+		want    string
+	}{
+		{
+			name:    "force push disguised as a fast-forward",
+			commits: func(c repoCommits) (string, string) { return c.unrelated, c.linear },
+			old:     func(c repoCommits) string { return c.child },
+			ref:     "refs/heads/main",
+			want:    reasonForcePush,
+		},
+		{
+			name:    "update that hides a merge commit",
+			commits: func(c repoCommits) (string, string) { return c.merge, c.linear },
+			old:     func(c repoCommits) string { return c.child },
+			ref:     "refs/heads/linear",
+			want:    reasonLinear,
+		},
+		{
+			name:    "creation that hides a merge commit",
+			commits: func(c repoCommits) (string, string) { return c.merge, c.linear },
+			old:     func(repoCommits) string { return zero1 },
+			ref:     "refs/heads/linear",
+			want:    reasonLinear,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := bareRepoCommits(t)
+			pushed, fake := tt.commits(c)
+			runGit(t, os.Getenv("GIT_DIR"), "", "update-ref", "refs/replace/"+pushed, fake)
+			code, out := runHook(t, rules, tt.old(c)+" "+pushed+" "+tt.ref+"\n")
+			if code != 1 || !strings.Contains(out, tt.want) {
+				t.Fatalf("code=%d stderr=%q, want 1 and %q", code, out, tt.want)
+			}
+		})
+	}
+}
+
 func TestRunPreReceiveEnv(t *testing.T) {
 	line := sha1A + " " + zero1 + " refs/heads/main\n"
 
