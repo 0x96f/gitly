@@ -780,8 +780,13 @@ func (s *Store) UpdatePRSHAs(ctx context.Context, prID int64, baseSHA, headSHA s
 	return nil
 }
 
+// errMergedPRState is returned when an update tries to close or reopen a
+// merged PR.
+var errMergedPRState = fmt.Errorf("%w: cannot change state of a merged pull request", ErrConflict)
+
 // UpdatePullRequest updates a PR's title, body, and/or state ('open' or 'closed').
-// Merged pull requests cannot change state.
+// Merged pull requests cannot change state, even when the merge lands while
+// the update runs. In that case nothing is saved and ErrConflict is returned.
 func (s *Store) UpdatePullRequest(
 	ctx context.Context,
 	repoID int64,
@@ -823,14 +828,15 @@ func (s *Store) UpdatePullRequest(
 			return nil, fmt.Errorf("%w: pull request state must be 'open' or 'closed'", ErrInvalidInput)
 		}
 		if currentState == "merged" {
-			return nil, fmt.Errorf("%w: cannot change state of a merged pull request", ErrConflict)
+			return nil, errMergedPRState
 		}
 		sets = append(sets, "state = ?")
 		args = append(args, st)
-		if st == "closed" && currentState != "closed" {
-			sets = append(sets, "closed_at = ?")
+		if st == "closed" {
+			// The CASE reads the old row, so closing a closed PR keeps its time.
+			sets = append(sets, "closed_at = CASE WHEN state = 'closed' THEN closed_at ELSE ? END")
 			args = append(args, now)
-		} else if st == "open" {
+		} else {
 			sets = append(sets, "closed_at = NULL")
 		}
 	}
@@ -842,8 +848,29 @@ func (s *Store) UpdatePullRequest(
 	sets = append(sets, "updated_at = ?")
 	args = append(args, now, prID)
 
-	if _, err := s.db.ExecContext(ctx, `UPDATE pull_requests SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+	query := `UPDATE pull_requests SET ` + strings.Join(sets, ", ") + ` WHERE id = ?`
+	if state != nil {
+		// A merge can commit after the state was read above. Check again here so
+		// the update never overwrites 'merged'.
+		query += ` AND state <> 'merged'`
+	}
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
 		return nil, fmt.Errorf("update pull request: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("update pull request rows: %w", err)
+	}
+	if affected == 0 {
+		if state == nil {
+			return nil, ErrNotFound
+		}
+		// The PR was either deleted or merged since it was read.
+		if _, err := s.getPullRequestByID(ctx, prID); err != nil {
+			return nil, err
+		}
+		return nil, errMergedPRState
 	}
 	return s.getPullRequestByID(ctx, prID)
 }

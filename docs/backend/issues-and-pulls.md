@@ -11,7 +11,7 @@
 
 ## Pull requests
 
-- States: `open`, `closed`, `merged`. `merged` is terminal: `UpdatePullRequest` returns a conflict error if you try to change its state. `MarkPullRequestMerged` only matches `state = 'open'`.
+- States: `open`, `closed`, `merged`. `merged` is terminal: `UpdatePullRequest` returns a conflict error if you try to change its state. The update repeats this check in its `WHERE` clause. If a merge lands at the same time, the merge wins and the close or reopen gets the conflict error. `MarkPullRequestMerged` only matches `state = 'open'`.
 - A PR stores `base_branch`, `head_repo_id`, `head_branch`, and the SHAs seen at creation or last sync. Same-repo and cross-fork PRs use the same code. Cross-fork means `head_repo_id != repo_id`.
 - **Creation** (`handleCreatePull`): validates both branch names, resolves the head repo (the viewer must be able to read it, with PAT scope rules), resolves `refs/heads/<base>` in the base repo and `refs/heads/<head>` in the head repo, creates the row, then runs `SyncPRHead` so `refs/pull/<n>/head` exists in the base repo, then computes `mergeable`.
 - **Head sync.** The head commit is re-synced in three places: on push (`OnPush`), when an open PR's diff is computed and `refs/pull/<n>/head` is missing (`computePRDiff`), and just before merging.

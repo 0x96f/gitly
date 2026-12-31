@@ -14,10 +14,9 @@ Work that is planned but not built yet.
 
 ## Security audit follow-ups
 
-From the 2026-12-29 security audit (`REPORT.md`). Findings #1 to #6 and #8 to #12 are fixed. These are not. Read the cited code before acting, because the findings were model-generated and model-checked.
+From the 2026-12-29 security audit (`REPORT.md`). Findings #1 to #6 and #8 to #13 are fixed. These are not. Read the cited code before acting, because the findings were model-generated and model-checked.
 
 - **Deploy script trusts any SSH host key on first contact** (medium, #7). `infra/scripts/sync-and-deploy.sh` uses `StrictHostKeyChecking=accept-new` with an empty known_hosts file, then sends `gitly.env` and `backup.env` (secret key, R2 keys, admin password, mail tokens). A network attacker during the first deploy gets all of them. Fix: generate an ed25519 host key in `infra/sst.config.ts`, install it through cloud-init `ssh_keys`, write its public key into known_hosts before the first connection, and use `StrictHostKeyChecking=yes`. This probably needs `@pulumi/tls`, a new dependency.
-- **Close or reopen can overwrite a concurrent merge** (low, #13). `UpdatePullRequest` in `backend/internal/store/pulls.go` reads the state, then runs `UPDATE ... WHERE id = ?` with no state condition. A merge that commits in between is overwritten to closed or open, while `merge_commit_sha` stays set. Fix: add `AND state <> 'merged'` (or `AND state = ?`) and return `ErrConflict` when no row changes.
 - **Deactivated users' approvals still count** (low, #14). `hydratePRApprovals` and `eligibleReviewer` in `store/pulls.go` check owner or write-collaborator membership but not `users.is_active`. Fix: require `is_active = 1` there, as `requestableReviewer` does.
 - **Finish the audit.** The audit stopped early. The cross-unit, lifecycle, entry-point, history, variant, and dependency passes did not run, so bugs that span several files (for example, a revoked session or key that still works) are not covered. Run those passes, including the variant search for the fixed findings.
 
