@@ -265,7 +265,14 @@ make deploy-diff    # gitly-server should be created
 make deploy
 ```
 
-Use the same `GITLY_SECRET_KEY` as before, or authenticator apps will not work.
+`gitly restore` replaces the database, the repositories, and the Git SSH host key with the ones in an archive. It does not download from R2. It also works on a fresh VM after `make deploy`.
+
+Before you start:
+
+- Keep `GITLY_SECRET_KEY` the same as when the backup was made, or authenticator apps will not work.
+- Deploy a Gitly version that is at least as new as the one that made the backup. Older backups are migrated. Newer ones are refused.
+- Check the free disk space with `df -h /`. The VM must hold the archive, the current data, and the restored data at the same time.
+- Restore only an archive you trust. It replaces the whole database ([why this matters](backend/security.md#restoring-a-backup)).
 
 1. Download the archive from the bucket's `backups/` folder in the Cloudflare dashboard. Copy it to the VM from your machine:
 
@@ -273,41 +280,103 @@ Use the same `GITLY_SECRET_KEY` as before, or authenticator apps will not work.
    scp gitly-backup-<time>.tar.gz root@<VM_IP>:/root/
    ```
 
-2. On the VM, define `gitly_compose` as shown [above](#run-and-maintain). Extract the archive and check that it has `gitly.db` and `repos`:
+2. On the VM, define `gitly_compose` as shown [above](#run-and-maintain). Stop the backup timer and Gitly:
 
    ```bash
-   mkdir -m 700 /opt/gitly/restore
-   tar -xzf /root/gitly-backup-<time>.tar.gz -C /opt/gitly/restore
-   ls -l /opt/gitly/restore
-   ```
-
-3. Stop Gitly and move the current data aside:
-
-   ```bash
+   sudo systemctl stop gitly-backup.timer gitly-backup.service
    gitly_compose down
-   mv /opt/gitly/db /opt/gitly/db.before-restore
-   mv /opt/gitly/data /opt/gitly/data.before-restore
    ```
 
-4. Put the restored data in place. The containers run as uid `10001`:
+3. Restore. `--from -` reads the archive from stdin. `--force` allows it to replace the current data:
 
    ```bash
-   mkdir -m 700 /opt/gitly/db /opt/gitly/data
-   mv /opt/gitly/restore/gitly.db /opt/gitly/db/
-   mv /opt/gitly/restore/repos /opt/gitly/restore/ssh_host_ed25519_key /opt/gitly/data/
-   chown -R 10001:10001 /opt/gitly/db /opt/gitly/data
+   gitly_compose run --rm -T backend restore --from - --force < /root/gitly-backup-<time>.tar.gz
    ```
 
-5. Start Gitly and check it:
+   Read the warnings in the output. See [If restore warns or fails](#if-restore-warns-or-fails).
+
+4. Start Gitly and the backup timer:
 
    ```bash
    gitly_compose up -d
    curl http://127.0.0.1:8080/healthz
+   sudo systemctl start gitly-backup.timer
    ```
 
-Sign in and open a few repositories. When everything works, delete `/opt/gitly/restore`, the two `.before-restore` directories, and the archive in `/root`.
+5. Sign in and open a few repositories. Restore keeps the old data as `<path>.pre-restore-<UTC time>` and never deletes it. If something is wrong, [go back to the old data](#go-back-to-the-old-data). When everything works, list the old copies:
 
-Always restore the database and repositories from the same archive. Repositories are stored by numeric ID, so they must match the database.
+   ```bash
+   ls -ld /opt/gitly/db/*.pre-restore-* /opt/gitly/data/*.pre-restore-*
+   ```
+
+   Check that the list holds only copies you no longer need. Then delete them and the archive:
+
+   ```bash
+   rm -rf /opt/gitly/db/*.pre-restore-* /opt/gitly/data/*.pre-restore-*
+   rm /root/gitly-backup-<time>.tar.gz
+   ```
+
+#### After a restore
+
+- Everyone must sign in again. Resend open invites.
+- Access tokens, SSH keys, and passwords are as they were at backup time. Anything you revoked or changed since then is valid again, so review it. Check user accounts, roles, and repository access too.
+- Attachments are not in the archive. They stay in R2. Ones deleted since the backup stay missing.
+
+#### If restore warns or fails
+
+A warning does not stop the restore. It warns about:
+
+- **Repositories:** one in the database has no files in the archive, or the archive has no `repos/` directory at all. One fails the `git fsck` connectivity check, which a push during the backup can cause. Or git is not installed, so none were checked.
+- **Left out:** unexpected entries under `repos/`. Repo directories with no database row are dropped too, and the summary lists them.
+- **Database:** rows that point to a missing row (foreign key violations).
+- **Authenticator apps:** secrets that the current `GITLY_SECRET_KEY` cannot decrypt. Set the old key, or run `gitly admin reset-2fa` for those users.
+- **SSH host key:** the archive has none. The current key stays. If there is none, a new one is made at start, and SSH clients warn about it.
+- **Earlier restores:** an interrupted one was undone first. Or a killed one left a `.gitly-restore-*` staging directory, which you can delete if no other restore is running.
+- **Disk:** the data is in place, but it could not be flushed to disk.
+
+If a check fails, the current data stays in place. If the swap hits an error, restore puts the old data back. Fix the cause and run step 3 again, or go to step 4 to start Gitly with the old data.
+
+If the output says the old data could not be put back, or restore is interrupted during the swap (for example by a reboot), Gitly refuses to start. Fix the cause and run step 3 again. It first puts the old data back, then restores.
+
+#### Go back to the old data
+
+Use this when a restore succeeded but turns out wrong, and you have not deleted the old copies. Anything written since the restore is then lost from the live server.
+
+1. Stop the backup timer and Gitly, as in step 2.
+2. Find the `<UTC time>` stamp in the paths that the restore printed, such as `20260131T030000Z`. Set it below and run the block. It moves the restored data into a new directory, then gives the old data its names back. It stops at the first error.
+
+   ```bash
+   (
+     set -e
+     stamp=<UTC time>
+     db=/opt/gitly/db
+     data=/opt/gitly/data
+     aside=/opt/gitly/restored-$stamp
+     ls -d "$db/gitly.db.pre-restore-$stamp" "$data/repos.pre-restore-$stamp"
+     mkdir -m 700 "$aside"
+
+     for f in "$db/gitly.db" "$db/gitly.db-wal" "$db/gitly.db-shm" "$db/gitly.db-journal" "$data/repos"; do
+       if [ -e "$f" ]; then mv -n "$f" "$aside/"; fi
+     done
+
+     mv -n "$db/gitly.db.pre-restore-$stamp" "$db/gitly.db"
+     for s in -wal -shm -journal; do
+       f="$db/gitly.db.pre-restore-$stamp$s"
+       if [ -e "$f" ]; then mv -n "$f" "$db/gitly.db$s"; fi
+     done
+     mv -n "$data/repos.pre-restore-$stamp" "$data/repos"
+
+     key="$data/ssh_host_ed25519_key"
+     if [ -e "$key.pre-restore-$stamp" ]; then
+       if [ -e "$key" ]; then mv -n "$key" "$aside/"; fi
+       mv -n "$key.pre-restore-$stamp" "$key"
+     fi
+   )
+   ```
+
+   A `-wal` file from the restored database must never stay beside the old `gitly.db`. The block moves it away first. The host key moves only if the restore saved one. When the archive had no key, the live key was never replaced.
+
+3. Start Gitly and the timer, as in step 4. Delete `/opt/gitly/restored-<UTC time>` when you no longer need it.
 
 ## Remove an instance
 

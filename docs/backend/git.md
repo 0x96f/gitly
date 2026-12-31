@@ -67,7 +67,7 @@ The database delete and the trash cleanup use a context that a client disconnect
 - Row exists and `<id>.git` exists: the trash is left alone.
 - Lookup error: the trash is left alone, and the error is returned.
 
-The sweep skips trash that this process still holds, and it never touches a plain `<id>.git` directory. Backups can contain `*.git.deleting-*` directories; see [setup.md](setup.md#backup-and-restore).
+The sweep skips trash that this process still holds, and it never touches a plain `<id>.git` directory. Backups can contain `*.git.deleting-*` directories; see [setup.md](setup.md#backup-and-restore). `gitly restore` drops every repo directory and trash directory with no database row. It keeps the trash of repos that have a row for this sweep. It also removes stale git `*.lock` files ([why](security.md#restoring-a-backup)).
 
 `DeleteRepo` is the older delete. It removes `<id>.git` in place and ignores errors. The only caller now is the fork rollback in `handleForkRepo`, which deletes the new fork's row first, then the directory.
 

@@ -64,6 +64,7 @@ gitly migrate                                                                   
 gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]
 gitly admin set-email --username <user> --email <address>                           # Change an address; signs the user out and ends open links and codes
 gitly admin reset-2fa --username <user>                                             # Turn off two-factor sign-in for a user who lost their second factor
+gitly restore --from <archive.tar.gz | -> [--force]                                 # Restore a backup archive. Stop the server first
 ```
 
 You can also run migrations via `make migrate`.
@@ -135,6 +136,8 @@ _(Or, if the stack is not running yet, use `docker compose run --rm backend admi
 - **Database:** Litestream replicates it to SeaweedFS continuously. To restore, stop the backend, remove the `gitly-db` volume, and start the stack again. `db-restore` pulls the replica. See [docs/backend/setup.md](docs/backend/setup.md#backup-and-restore) for details and point-in-time restore.
 - **Attachments:** they live in the SeaweedFS `seaweedfs-data` volume. Back up that volume.
 - **Git repos:** they live in `./data/repos`. Back that up too. Litestream does not cover repos.
+
+This stack does not make the `.tar.gz` archives that `gitly restore` reads. Use the steps above to restore it. The archives come from the daily backup of the [SST deploy](docs/deployment.md#restore-a-backup).
 
 ## Git over HTTPS and SSH
 

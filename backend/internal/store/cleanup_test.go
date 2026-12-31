@@ -200,3 +200,68 @@ func TestDeleteExpiredAuthRecordsUsesIdleTimeout(t *testing.T) {
 		t.Errorf("Sessions = %d, want 1", res.Sessions)
 	}
 }
+
+func TestDeleteAllAuthRecords(t *testing.T) {
+	ctx := context.Background()
+	st, conn := newTestStoreWithDB(t)
+	u := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+	soon := time.Now().Add(time.Hour)
+	for _, hash := range []string{"s1", "s2"} {
+		if _, err := st.CreateSession(ctx, u.ID, hash, soon); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A used link and a usable one both go.
+	mustExec(t, conn, `INSERT INTO invite_tokens (user_id, token_hash, expires_at, used_at, created_at) VALUES (?, 'l1', '2999', '2026', '2026'), (?, 'l2', '2999', NULL, '2026')`, u.ID, u.ID)
+	if err := st.CreateTwoFactorChallenge(ctx, u.ID, "login", "c1", soon); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreatePAT(ctx, u.ID, "token", "gly_", "p1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := st.DeleteAllAuthRecords(ctx)
+	if want := (store.AuthCleanupResult{Sessions: 2, AuthTokens: 2, Challenges: 1}); err != nil || res != want {
+		t.Fatalf("result = %+v, %v; want %+v", res, err, want)
+	}
+	for _, table := range []string{"sessions", "invite_tokens", "two_factor_challenges"} {
+		if left := remainingHashes(t, conn, table); len(left) != 0 {
+			t.Errorf("%s still has %v", table, left)
+		}
+	}
+	if left := remainingHashes(t, conn, "personal_access_tokens"); !slices.Equal(left, []string{"p1"}) {
+		t.Errorf("access tokens = %v", left)
+	}
+}
+
+// If one table cannot be cleared, the others must keep their rows.
+func TestDeleteAllAuthRecordsIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	st, conn := newTestStoreWithDB(t)
+	u := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+	if _, err := st.CreateSession(ctx, u.ID, "s1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTwoFactorChallenge(ctx, u.ID, "login", "c1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, conn, `CREATE TRIGGER stop BEFORE DELETE ON two_factor_challenges BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	if res, err := st.DeleteAllAuthRecords(ctx); err == nil || res.Total() != 0 {
+		t.Fatalf("result = %+v, %v; want an error", res, err)
+	}
+	if left := remainingHashes(t, conn, "sessions"); len(left) != 1 {
+		t.Errorf("sessions = %v, want the one from before", left)
+	}
+}
+
+func TestListTOTPSecrets(t *testing.T) {
+	ctx := context.Background()
+	st, conn := newTestStoreWithDB(t)
+	a := mustCreateUser(t, st, "alice", "alice@example.com", "Alice", "user")
+	b := mustCreateUser(t, st, "bob", "bob@example.com", "Bob", "user")
+	mustExec(t, conn, `INSERT INTO user_two_factor (user_id, totp_secret, totp_pending_secret, updated_at) VALUES (?, NULL, x'01', 'x'), (?, x'0203', NULL, 'x')`, a.ID, b.ID)
+	got, err := st.ListTOTPSecrets(ctx)
+	if err != nil || len(got) != 1 || got[0].UserID != b.ID || !slices.Equal(got[0].Ciphertext, []byte{2, 3}) {
+		t.Fatalf("secrets = %+v, %v", got, err)
+	}
+}

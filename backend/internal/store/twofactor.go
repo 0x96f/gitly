@@ -169,6 +169,36 @@ func (s *Store) GetTOTPSecret(ctx context.Context, userID int64) ([]byte, error)
 	return enc, nil
 }
 
+// TOTPSecret is the encrypted TOTP secret of one user.
+type TOTPSecret struct {
+	UserID     int64
+	Ciphertext []byte
+}
+
+// ListTOTPSecrets returns every stored TOTP secret, ordered by user. A
+// restore uses it to find secrets that the current key cannot decrypt.
+func (s *Store) ListTOTPSecrets(ctx context.Context) ([]TOTPSecret, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT user_id, totp_secret FROM user_two_factor
+		WHERE totp_secret IS NOT NULL ORDER BY user_id`)
+	if err != nil {
+		return nil, fmt.Errorf("list totp secrets: %w", err)
+	}
+	defer rows.Close()
+	var out []TOTPSecret
+	for rows.Next() {
+		var sec TOTPSecret
+		if err := rows.Scan(&sec.UserID, &sec.Ciphertext); err != nil {
+			return nil, fmt.Errorf("scan totp secret: %w", err)
+		}
+		out = append(out, sec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list totp secrets: %w", err)
+	}
+	return out, nil
+}
+
 // AdvanceTOTPStep records step as used. It returns false if step is not
 // newer than the last accepted step, which means the code was already used.
 // The check and the update are one statement, so two requests with the same

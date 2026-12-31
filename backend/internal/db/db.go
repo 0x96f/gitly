@@ -1,12 +1,14 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"embed"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -75,6 +77,62 @@ func Open(dbPath string) (*sql.DB, error) {
 	return conn, nil
 }
 
+// embeddedMigrations returns the file names of all embedded migrations, in
+// the order they are applied.
+func embeddedMigrations() ([]string, error) {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded migrations: %w", err)
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			files = append(files, e.Name())
+		}
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+// RecordedMigrations reads schema_migrations without changing the database.
+// known holds the recorded versions that this binary embeds, and unknown the
+// ones it does not, which a newer Gitly applied. Both are empty when the
+// table does not exist.
+func RecordedMigrations(ctx context.Context, conn *sql.DB) (known, unknown []string, err error) {
+	var tables int
+	if err := conn.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&tables); err != nil {
+		return nil, nil, fmt.Errorf("find schema_migrations: %w", err)
+	}
+	if tables == 0 {
+		return nil, nil, nil
+	}
+	files, err := embeddedMigrations()
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := conn.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read schema_migrations: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var version string
+		if err := rows.Scan(&version); err != nil {
+			return nil, nil, fmt.Errorf("scan schema_migrations: %w", err)
+		}
+		if slices.Contains(files, version) {
+			known = append(known, version)
+		} else {
+			unknown = append(unknown, version)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read schema_migrations: %w", err)
+	}
+	return known, unknown, nil
+}
+
 // Migrate applies all unapplied SQL migrations embedded in migrations/*.sql.
 func Migrate(conn *sql.DB) error {
 	const createTable = `
@@ -86,18 +144,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	files, err := embeddedMigrations()
 	if err != nil {
-		return fmt.Errorf("read embedded migrations: %w", err)
+		return err
 	}
-
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
-			files = append(files, e.Name())
-		}
-	}
-	sort.Strings(files)
 
 	for _, name := range files {
 		var exists int

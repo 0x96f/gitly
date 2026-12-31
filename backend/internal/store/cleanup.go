@@ -12,7 +12,8 @@ import (
 // them early.
 const authTokenRetention = 24 * time.Hour
 
-// AuthCleanupResult counts the rows DeleteExpiredAuthRecords removed.
+// AuthCleanupResult counts the rows that DeleteExpiredAuthRecords or
+// DeleteAllAuthRecords removed.
 type AuthCleanupResult struct {
 	Sessions   int64
 	AuthTokens int64
@@ -89,6 +90,41 @@ func (s *Store) DeleteExpiredAuthRecords(ctx context.Context, now time.Time) (Au
 
 	if err := tx.Commit(); err != nil {
 		return AuthCleanupResult{}, fmt.Errorf("commit auth cleanup: %w", err)
+	}
+	return res, nil
+}
+
+// DeleteAllAuthRecords deletes every session, every invite and reset link,
+// and every two-factor challenge, in one transaction. A restore uses it, so
+// that a sign-in or link that was ended after the backup was made does not
+// work again. Passwords, access tokens, and SSH keys stay.
+func (s *Store) DeleteAllAuthRecords(ctx context.Context) (AuthCleanupResult, error) {
+	var res AuthCleanupResult
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return res, fmt.Errorf("begin auth wipe: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, t := range []struct {
+		table string
+		count *int64
+	}{
+		{"sessions", &res.Sessions},
+		{"invite_tokens", &res.AuthTokens},
+		{"two_factor_challenges", &res.Challenges},
+	} {
+		r, err := tx.ExecContext(ctx, `DELETE FROM `+t.table)
+		if err != nil {
+			return AuthCleanupResult{}, fmt.Errorf("delete all %s: %w", t.table, err)
+		}
+		if *t.count, err = r.RowsAffected(); err != nil {
+			return AuthCleanupResult{}, fmt.Errorf("delete all %s: %w", t.table, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return AuthCleanupResult{}, fmt.Errorf("commit auth wipe: %w", err)
 	}
 	return res, nil
 }

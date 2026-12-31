@@ -19,6 +19,7 @@ cd backend && go test ./internal/git
 
 | File | What it covers |
 | --- | --- |
+| `internal/backup/*_test.go` | Restore onto empty and existing data, an archive made by the real `deploy/backup.py`, hostile archives, orphan and lock cleanup, schema versions, swap rollback, and crash recovery |
 | `internal/auth/auth_test.go` | Argon2id hash and verify, token generation and hashing, SSH key parsing and fingerprints, username and repo-name validation, rate limiter windows, `CheckCSRF` cases |
 | `internal/config/config_test.go` | Default values, env overrides, email settings and provider selection, `EnsureDirs` permissions |
 | `internal/storage/*_test.go` | `ValidateKey` (including hostile keys), the local store (Put, Open, Delete, List, file mode, atomic write), and an optional S3 integration test that runs only when an S3 endpoint is configured through environment variables (see the test file) |

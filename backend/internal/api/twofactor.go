@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -95,12 +94,6 @@ func (s *Server) sessionNeedsSetup(r *http.Request) (bool, error) {
 	}
 	st, err := s.twoFactorStatus(r.Context(), user)
 	return st.SetupRequired, err
-}
-
-// totpContext binds an encrypted TOTP secret to its user, so a ciphertext
-// copied to another user's row does not decrypt.
-func totpContext(userID int64) string {
-	return fmt.Sprintf("totp:%d", userID)
 }
 
 // challengeMethods lists the methods that can finish a challenge of purpose
@@ -273,7 +266,7 @@ func (s *Server) checkTOTP(ctx context.Context, userID int64, code string) (bool
 		}
 		return false, err
 	}
-	secret, err := s.secretBox.Open(enc, totpContext(userID))
+	secret, err := s.secretBox.Open(enc, auth.TOTPContext(userID))
 	if err != nil {
 		return false, err
 	}
@@ -728,7 +721,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create QR code")
 		return
 	}
-	enc, err := s.secretBox.Seal([]byte(key.Secret()), totpContext(user.ID))
+	enc, err := s.secretBox.Seal([]byte(key.Secret()), auth.TOTPContext(user.ID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to store secret")
 		return
@@ -779,7 +772,7 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	secret, err := s.secretBox.Open(enc, totpContext(user.ID))
+	secret, err := s.secretBox.Open(enc, auth.TOTPContext(user.ID))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "no authenticator setup in progress, start again")
 		return

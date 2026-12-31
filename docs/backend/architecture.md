@@ -11,23 +11,25 @@ Both share one `store.Store`, one `git.Engine`, and one `api.TransportAdapter`.
 
 ### Subcommands
 
-`run` in `main.go` picks the subcommand: `serve` (the default), `migrate`, `admin create`, `admin set-email`, `admin reset-2fa`, and `storage migrate`. All but `storage migrate` call `config.Load`, `Config.EnsureDirs`, and `db.Open`. `db.Open` applies migrations, so `migrate` is just "open the database and exit". `storage migrate --from <local|s3> --to <local|s3>` copies every attachment object from one storage backend to the other. It does not open the database, never deletes the source, and refuses objects over 64 MiB.
+`run` in `main.go` picks the subcommand: `serve` (the default), `migrate`, `admin create`, `admin set-email`, `admin reset-2fa`, `storage migrate`, and `restore`. All of them call `config.Load`. `migrate` and the `admin` commands then call `openCLIDB`, which checks for an interrupted restore, then calls `Config.EnsureDirs` and `db.Open`. They take no lock, so they can run next to a live server. `serve` does its own checks ([below](#startup-sequence-cmdserve)). `db.Open` applies migrations, so `migrate` is just "open the database and exit". `restore` swaps a backup archive into the data directory while the server is stopped ([Restore a backup](../deployment.md#restore-a-backup)). `storage migrate --from <local|s3> --to <local|s3>` copies every attachment object from one storage backend to the other. It does not open the database, never deletes the source, and refuses objects over 64 MiB.
 
 ### Startup sequence (`cmdServe`)
 
 1. `config.Load()` reads the environment.
-2. `EnsureDirs()` creates the data and repos directories, and `attachments/` only when storage is local, with mode 0700 (and chmods them to 0700 if they already exist).
-3. `db.Open()` opens SQLite at `GITLY_DB_PATH`, sets pragmas, runs pending migrations, and chmods the DB files to 0600.
-4. `store.New()` wraps the connection.
-5. `bootstrapAdmin()` creates the first admin. It only runs if `GITLY_ADMIN_USERNAME` and `GITLY_ADMIN_PASSWORD` are both set and no admin exists. The password must be at least 8 characters. The email defaults to `<username>@gitly.local`. It fails startup when the admin could use neither emailed codes nor an authenticator app ([security.md](security.md#admins-and-two-factor)). Then `serve` logs a warning that names any active admins in that state.
-6. `git.NewEngine(cfg.ReposDir())`.
-7. `newMailer(cfg)` builds the email sender for the provider in `GITLY_MAIL_PROVIDER` (`cloudflare` or `resend`). There is no default. If it is empty, email is off, and startup logs that any other mail settings are ignored because `GITLY_MAIL_PROVIDER` is not set. If the selected provider's settings are incomplete, or the value is unknown, startup fails. The startup log names the provider.
-8. `api.NewServer(cfg, store, engine, api.WithMailer(mailer))`. This builds the `TransportAdapter`, the Git HTTP handler, the rate limiters, and the notifier, and registers routes.
-9. `protect.InstallHook` creates the `git-hooks/pre-receive` symlink, and `SetHooksDir` passes the directory to the transport adapter.
-10. `gitssh.NewServer(...)` loads or generates the host key. It gets `apiServer.Transport().SSHBackend()` as its backend.
-11. The HTTP server starts with `ReadHeaderTimeout` 10s and `IdleTimeout` 120s. There is no read, write, or request timeout, so long Git transfers are not cut off.
-12. The SSH server starts in its own goroutine.
-13. The maintenance loop starts (`StartMaintenance`). It runs in the background, so startup does not wait for it. See [Background work](#background-work).
+2. `backup.CheckNoInterruptedRestore` refuses to start if `<data>/gitly.restore-in-progress` exists, which means a restore is moving files or died while it did. Run `gitly restore` again to recover. This comes before `EnsureDirs`, which would create an empty repos directory where the old one must be put back.
+3. `EnsureDirs()` creates the data and repos directories, and `attachments/` only when storage is local, with mode 0700 (and chmods them to 0700 if they already exist).
+4. `serve` takes an exclusive lock on `<data>/gitly.lock` and holds it until it exits, so `gitly restore` cannot replace the data under it. Then it checks the marker again, because a restore may have started and died since step 2.
+5. `db.Open()` opens SQLite at `GITLY_DB_PATH`, sets pragmas, runs pending migrations, and chmods the DB files to 0600.
+6. `store.New()` wraps the connection.
+7. `bootstrapAdmin()` creates the first admin. It only runs if `GITLY_ADMIN_USERNAME` and `GITLY_ADMIN_PASSWORD` are both set and no admin exists. The password must be at least 8 characters. The email defaults to `<username>@gitly.local`. It fails startup when the admin could use neither emailed codes nor an authenticator app ([security.md](security.md#admins-and-two-factor)). Then `serve` logs a warning that names any active admins in that state.
+8. `git.NewEngine(cfg.ReposDir())`.
+9. `newMailer(cfg)` builds the email sender for the provider in `GITLY_MAIL_PROVIDER` (`cloudflare` or `resend`). There is no default. If it is empty, email is off, and startup logs that any other mail settings are ignored because `GITLY_MAIL_PROVIDER` is not set. If the selected provider's settings are incomplete, or the value is unknown, startup fails. The startup log names the provider.
+10. `api.NewServer(cfg, store, engine, api.WithMailer(mailer))`. This builds the `TransportAdapter`, the Git HTTP handler, the rate limiters, and the notifier, and registers routes.
+11. `protect.InstallHook` creates the `git-hooks/pre-receive` symlink, and `SetHooksDir` passes the directory to the transport adapter.
+12. `gitssh.NewServer(...)` loads or generates the host key. It gets `apiServer.Transport().SSHBackend()` as its backend.
+13. The HTTP server starts with `ReadHeaderTimeout` 10s and `IdleTimeout` 120s. There is no read, write, or request timeout, so long Git transfers are not cut off.
+14. The SSH server starts in its own goroutine.
+15. The maintenance loop starts (`StartMaintenance`). It runs in the background, so startup does not wait for it. See [Background work](#background-work).
 
 ### Shutdown
 
@@ -75,10 +77,11 @@ All packages are under `backend/internal/` unless noted.
 | --- | --- | --- |
 | `cmd/gitly` (`backend/cmd/gitly`) | CLI entry point, wiring, signal handling, admin bootstrap | `main.go` |
 | `config` | Reads env vars, computes data paths, creates directories | `config.go` |
+| `backup` | Restores a backup archive: extracts and checks it, swaps it in, and recovers from an interrupted swap. Holds the data directory lock | `lock.go`, `extract.go`, `staged.go`, `swap.go`, `restore.go` |
 | `db` | Opens SQLite, pragmas, embedded migrations | `db.go`, `migrations/001_initial.sql` |
 | `auth` | Password hashing, token generation and hashing, SSH key parsing, CSRF check, name validation, rate limiter | `auth.go`, `validate.go`, `ratelimit.go` |
 | `store` | All SQL. Models, queries, filter-query parsing, cleanup of expired sign-in records | `store.go`, `users.go`, `repos.go`, `issues.go`, `pulls.go`, `attachments.go`, `query.go`, `cleanup.go` |
-| `git` | Wraps the `git` CLI for bare repos: init, browse, diff, merge, archive | `engine.go`, `browse.go`, `merge.go`, `languages.go`, `types.go` |
+| `git` | Wraps the `git` CLI for bare repos: init, browse, diff, merge, archive, connectivity check | `engine.go`, `browse.go`, `merge.go`, `languages.go`, `fsck.go`, `types.go` |
 | `protect` | Protected branch rules, the checks that enforce them, and the `pre-receive` hook. A leaf package | `protect.go`, `hook.go` |
 | `githttp` | Git Smart HTTP handler (`info/refs`, `git-upload-pack`, `git-receive-pack`) | `handler.go` |
 | `gitssh` | Built-in SSH server for Git commands | `server.go` |
@@ -93,8 +96,9 @@ All packages are under `backend/internal/` unless noted.
 Verified from the Go imports:
 
 ```
-cmd/gitly -> api, auth, config, db, git, gitssh, mail, protect, store
+cmd/gitly -> api, auth, backup, config, db, git, gitssh, mail, protect, store
 
+backup   -> auth, config, db, git, store
 api      -> auth, config, git, githttp, gitssh, mail, protect, store, api/types
 api/types -> git, store  (response structs only)
 store    -> auth, protect   (auth: name validation only)
@@ -120,6 +124,8 @@ By default everything lives under `GITLY_DATA_DIR` (default `./data`). `GITLY_DB
 <data>/                          0700   created by EnsureDirs
   gitly.db                       0600   SQLite database
   gitly.db-wal, gitly.db-shm     0600   chmodded at open if they exist
+  gitly.lock                            locked by serve while it runs
+  gitly.restore-in-progress             exists only during a restore swap, or after one died
   repos/                         0700
     <repo_id>.git/                      bare repository, one per repositories.id
     <repo_id>.git.deleting-<hex>/       repo moved aside by a delete, removed soon after; see git.md
@@ -128,10 +134,13 @@ By default everything lives under `GITLY_DATA_DIR` (default `./data`). `GITLY_DB
   ssh_host_ed25519_key           0600   created on first start by gitssh
   git-hooks/                     0755   created at serve start
     pre-receive                         symlink to the gitly binary (absolute path), see git.md
+  *.pre-restore-<UTC time>              old data kept by a restore, beside the path it replaced
+  .gitly-restore-<db|repos|key>-<hex>/  staging during a restore, or left by a killed one
 ```
 
 Details:
 
+- **Restore staging.** Each staging directory is beside the data it replaces: `db` next to the database, `repos` next to the repos directory, and `key` in `<data>`.
 - **Repos are named by numeric ID, not by owner or name.** `Engine.RepoPath(id)` returns `<repos>/<id>.git`. User-supplied names never reach the filesystem. This means renaming a repo (`PATCH /repos/{owner}/{repo}` with `name`) does not touch disk. It also means that to find a repo on disk you must look up its ID in the `repositories` table.
 - **Bare repo permissions** come from `git init --bare` inside the 0700 `repos/` directory. The code does not chmod them.
 - **Attachments.** `handleUploadAttachment` generates a UUID v4, puts the bytes in the configured `storage.Storage` under that key, and stores the same UUID in `attachments.storage_path`. The local version writes one file per key to `attachments/<key>` with mode 0600, through a temp file and an atomic rename. The S3 version stores the object under `GITLY_S3_BASE_PATH` in the bucket. Every key must pass `storage.ValidateKey`: ASCII letters, digits, `-`, `_`, and `.`, not starting with `.`, at most 128 bytes. On read, a `storage_path` that fails this check is treated as not found.

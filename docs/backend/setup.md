@@ -84,7 +84,9 @@ Do not delete only the database or only `repos/`. Bare repos are named by numeri
 
 ## Backup and restore
 
-This section covers the Docker Compose setup. What is stored where:
+This section covers the default Docker Compose stack (SeaweedFS and Litestream). It does not make `.tar.gz` backup archives. To restore an archive from the SST deploy with `gitly restore`, see [Restore a backup](../deployment.md#restore-a-backup). The restore lock does not cover the Litestream container, so stop the whole stack (`docker compose down`) before you run `gitly restore` against this stack.
+
+What is stored where:
 
 | Data | Where | How it is protected |
 | --- | --- | --- |

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"gitly/internal/api"
 	"gitly/internal/auth"
+	"gitly/internal/backup"
 	"gitly/internal/config"
 	"gitly/internal/db"
 	"gitly/internal/git"
@@ -55,6 +57,8 @@ func run(args []string) error {
 		return cmdAdmin(args[1:])
 	case "storage":
 		return cmdStorage(args[1:])
+	case "restore":
+		return cmdRestore(args[1:])
 	case "-h", "--help", "help":
 		printUsage()
 		return nil
@@ -68,24 +72,104 @@ func printUsage() {
 	fmt.Println(`Usage:
   gitly [serve]
   gitly migrate
+  gitly restore --from <archive.tar.gz | -> [--force]
   gitly storage migrate --from <local|s3> --to <local|s3>
   gitly admin create --username <user> --email <email> --password <pass> [--display-name <name>]
   gitly admin set-email --username <user> --email <address>
   gitly admin reset-2fa --username <user>`)
 }
 
-func cmdMigrate() error {
-	cfg := config.Load()
+// openCLIDB creates the data directories and opens the database for a command
+// that may run next to a live server. It refuses while a restore is moving
+// files: EnsureDirs and db.Open would then create empty ones in their place.
+func openCLIDB(cfg config.Config) (*sql.DB, error) {
+	if err := backup.CheckNoInterruptedRestore(cfg.DataDir); err != nil {
+		return nil, err
+	}
 	if err := cfg.EnsureDirs(); err != nil {
-		return fmt.Errorf("ensure dirs: %w", err)
+		return nil, fmt.Errorf("ensure dirs: %w", err)
 	}
 	conn, err := db.Open(cfg.DBPath())
 	if err != nil {
-		return fmt.Errorf("open db: %w", err)
+		return nil, fmt.Errorf("open db: %w", err)
+	}
+	return conn, nil
+}
+
+func cmdMigrate() error {
+	cfg := config.Load()
+	conn, err := openCLIDB(cfg)
+	if err != nil {
+		return err
 	}
 	defer conn.Close()
 	log.Printf("migrations applied successfully (%s)", cfg.DBPath())
 	return nil
+}
+
+// cmdRestore replaces the data of this server with a backup archive.
+func cmdRestore(args []string) error {
+	const usage = "usage: gitly restore --from <archive.tar.gz | -> [--force]"
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	from := fs.String("from", "", "Backup archive to restore, or - to read it from standard input")
+	force := fs.Bool("force", false, "Replace existing data (the old data is renamed, not deleted)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q; %s", fs.Arg(0), usage)
+	}
+	if *from == "" {
+		return errors.New("--from is required; " + usage)
+	}
+
+	in := os.Stdin
+	if *from != "-" {
+		f, err := os.Open(*from)
+		if err != nil {
+			return fmt.Errorf("open archive: %w", err)
+		}
+		defer f.Close()
+		in = f
+	}
+
+	// The signals stay caught until the end. Restore stops on them until it
+	// starts to move files, and ignores them after that.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	rep, err := backup.Restore(ctx, config.Load(), in, *force)
+	if err != nil {
+		return err
+	}
+	printRestoreReport(os.Stdout, rep)
+	return nil
+}
+
+// printRestoreReport tells the operator what a restore did and what to check.
+func printRestoreReport(w io.Writer, rep *backup.Report) {
+	fmt.Fprintln(w, "Restore finished.")
+	fmt.Fprintf(w, "  users: %d\n", rep.Users)
+	fmt.Fprintf(w, "  repositories: %d\n", rep.Repos)
+	fmt.Fprintf(w, "  repositories dropped, not in the database: %d", len(rep.DroppedOrphans))
+	if len(rep.DroppedOrphans) > 0 {
+		fmt.Fprintf(w, " (%s)", strings.Join(rep.DroppedOrphans, ", "))
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "  stale lock files removed: %d\n", rep.RemovedLocks)
+	fmt.Fprintf(w, "  sessions ended: %d\n", rep.Ended.Sessions)
+	fmt.Fprintf(w, "  invite and reset links ended: %d\n", rep.Ended.AuthTokens)
+	fmt.Fprintf(w, "  two-factor challenges ended: %d\n", rep.Ended.Challenges)
+	for _, warning := range rep.Warnings {
+		fmt.Fprintf(w, "Warning: %s\n", warning)
+	}
+	if len(rep.SavedPaths) > 0 {
+		fmt.Fprintln(w, "The old data was kept. You may delete it once the restored server works:")
+		for _, p := range rep.SavedPaths {
+			fmt.Fprintf(w, "  %s\n", p)
+		}
+	}
+	fmt.Fprintln(w, "Access tokens, SSH keys and passwords are back to their state at backup time. "+
+		"Any that were revoked or changed since then are valid again, so review them.")
 }
 
 // maxMigrateObjectSize is the largest object `storage migrate` will copy.
@@ -249,12 +333,9 @@ func cmdAdmin(args []string) error {
 	if err := checkNewAdmin(cfg, *email, "--email"); err != nil {
 		return err
 	}
-	if err := cfg.EnsureDirs(); err != nil {
-		return fmt.Errorf("ensure dirs: %w", err)
-	}
-	conn, err := db.Open(cfg.DBPath())
+	conn, err := openCLIDB(cfg)
 	if err != nil {
-		return fmt.Errorf("open db: %w", err)
+		return err
 	}
 	defer conn.Close()
 
@@ -291,12 +372,9 @@ func cmdAdminResetTwoFactor(args []string) error {
 	}
 
 	cfg := config.Load()
-	if err := cfg.EnsureDirs(); err != nil {
-		return fmt.Errorf("ensure dirs: %w", err)
-	}
-	conn, err := db.Open(cfg.DBPath())
+	conn, err := openCLIDB(cfg)
 	if err != nil {
-		return fmt.Errorf("open db: %w", err)
+		return err
 	}
 	defer conn.Close()
 
@@ -333,12 +411,9 @@ func cmdAdminSetEmail(args []string) error {
 	}
 
 	cfg := config.Load()
-	if err := cfg.EnsureDirs(); err != nil {
-		return fmt.Errorf("ensure dirs: %w", err)
-	}
-	conn, err := db.Open(cfg.DBPath())
+	conn, err := openCLIDB(cfg)
 	if err != nil {
-		return fmt.Errorf("open db: %w", err)
+		return err
 	}
 	defer conn.Close()
 
@@ -450,8 +525,24 @@ func cmdServe() error {
 		return err
 	}
 	log.Printf("trusting X-Forwarded-For from proxies: %s", cfg.TrustedProxies)
+	// Checked before EnsureDirs, which would create an empty repositories
+	// directory where an interrupted restore has to put the old one back.
+	if err := backup.CheckNoInterruptedRestore(cfg.DataDir); err != nil {
+		return err
+	}
 	if err := cfg.EnsureDirs(); err != nil {
 		return fmt.Errorf("ensure dirs: %w", err)
+	}
+	// Held until the server exits, so that a restore cannot replace the
+	// data under it.
+	lock, err := backup.AcquireLock(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	// A restore may have started and died since the first check.
+	if err := backup.CheckNoInterruptedRestore(cfg.DataDir); err != nil {
+		return err
 	}
 	if err := cfg.CheckLegacyDB(); err != nil {
 		return err

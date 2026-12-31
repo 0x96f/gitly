@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io/fs"
@@ -155,5 +156,27 @@ func TestMigration012SignsOutAdminsWithoutSecondFactor(t *testing.T) {
 	want := dump(t, conn, `SELECT 2, NULL UNION ALL SELECT 3, NULL UNION ALL SELECT 5, NULL`)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("sessions left = %v, want users 2 (TOTP), 3 (email), and 5 (not an admin)", got)
+	}
+}
+
+func TestRecordedMigrations(t *testing.T) {
+	ctx := context.Background()
+	conn := openAtVersion(t, "003")
+	known, unknown, err := RecordedMigrations(ctx, conn)
+	if err != nil || len(known) != 3 || known[0] != "001_initial.sql" || len(unknown) != 0 {
+		t.Fatalf("old database: %v, %v, %v", known, unknown, err)
+	}
+	mustExec(t, conn, `INSERT INTO schema_migrations VALUES ('999_future.sql', 'x')`)
+	known, unknown, err = RecordedMigrations(ctx, conn)
+	if err != nil || len(known) != 3 || !reflect.DeepEqual(unknown, []string{"999_future.sql"}) {
+		t.Fatalf("newer database: %v, %v, %v", known, unknown, err)
+	}
+
+	// Reading must not create the table.
+	mustExec(t, conn, `DROP TABLE schema_migrations`)
+	for range 2 {
+		if known, unknown, err = RecordedMigrations(ctx, conn); err != nil || len(known)+len(unknown) != 0 {
+			t.Fatalf("no table: %v, %v, %v", known, unknown, err)
+		}
 	}
 }

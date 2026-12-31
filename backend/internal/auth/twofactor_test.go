@@ -332,3 +332,10 @@ func TestGenerateTOTPKeyIssuerWithColonAndSpaces(t *testing.T) {
 		t.Fatalf("issuer = %q", key.Issuer())
 	}
 }
+
+// Stored secrets are bound to this text, so it must never change.
+func TestTOTPContext(t *testing.T) {
+	if got := TOTPContext(42); got != "totp:42" {
+		t.Fatalf("TOTPContext(42) = %q", got)
+	}
+}

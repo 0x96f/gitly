@@ -169,6 +169,13 @@ func (b *SecretBox) Seal(plaintext []byte, context string) ([]byte, error) {
 	return b.aead.Seal(nonce, nonce, plaintext, []byte(context)), nil
 }
 
+// TOTPContext is the SecretBox context of a user's TOTP secret. It binds the
+// ciphertext to its user, so a ciphertext copied to another user's row does
+// not decrypt.
+func TOTPContext(userID int64) string {
+	return fmt.Sprintf("totp:%d", userID)
+}
+
 // ErrDecrypt means a ciphertext was damaged, made with another key, or made
 // for another context.
 var ErrDecrypt = errors.New("cannot decrypt secret")

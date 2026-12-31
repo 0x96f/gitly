@@ -160,10 +160,23 @@ Owners restrict creation, updates, deletion, force pushes, merge commits, and di
 - **Two places enforce it.** Both Git transports run `receive-pack` with a `pre-receive` hook when rules apply to the pusher. The REST API changes a branch only through the pull request merge, and `handleMergePull` checks the rules itself with `protect.CheckMerge` (`restrict_updates` and `require_linear_history`). Rules the user bypasses are left out of both.
 - **Fails closed.** A push is rejected, not allowed, when the server cannot load the rules (HTTP 500, SSH `ERROR: repository not found`), when the hooks directory is missing or not absolute (HTTP 500, SSH `ERROR: internal server error`), or when the hook cannot read its rules, its input, or git's answer about ancestry or merge commits (the hook declines the push). A failure to load rules at merge time gives 500. A rule load error also fails fetches by a writer, because the rules are loaded with the access check.
 - **The rules reach the hook through the environment, not the client.** The server builds git's environment from scratch and adds `GITLYHOOK_RULES` itself. A client cannot set it: Git HTTP does not copy request headers into the environment, and SSH accepts only `GIT_PROTOCOL` in `env` requests. The hook reads no config and no database. The name has no `GITLY_` prefix, so the deploy env coverage test does not treat it as a setting.
-- **The hook is a symlink to the running binary** in `<GITLY_DATA_DIR>/git-hooks`, made at each start. Startup fails if it cannot be made. The directory is outside the repos, and `core.hooksPath` is passed per push, so repo-local hooks never run.
+- **The hook is a symlink to the running binary** in `<GITLY_DATA_DIR>/git-hooks`, made at each start. Startup fails if it cannot be made. The directory is outside the repos, and `core.hooksPath` is passed on each push that has rules, so hooks in the repo do not run then.
 - **Management is owner only.** Bypass users must be active and have write access when added. The owner has no automatic exemption.
 - **Hostile input.** The hook limits stdin to 100000 lines of at most 4096 bytes, takes only 40 or 64 character lowercase hex IDs (which also keeps them from being read as git options), and `DecodeRules` rejects unknown fields, invalid branch names, and rules with no option on. Branch names are checked on create (`ValidateBranch`), and the branch must exist.
 - **Known gap.** Matching is case-sensitive, which can be dodged on a case-insensitive filesystem ([TODO.md](../../TODO.md)).
+
+## Restoring a backup
+
+`gitly restore` treats the archive as untrusted input ([operator steps](../deployment.md#restore-a-backup)). An archive still replaces the whole database: accounts, password hashes, roles, tokens, SSH keys, and repository access. It can also replace the SSH host key. So whoever can write to the backup bucket can choose what is restored. Only restore archives you trust.
+
+- **Checked before the swap.** Everything is extracted to staging directories beside the live data. A failed check changes nothing live.
+- **Refused.** Anything but `gitly.db`, `repos/`, and `ssh_host_ed25519_key`. Symlinks, path traversal, and special files. A database that fails the SQLite integrity check, is not a Gitly database, or comes from a newer Gitly. An invalid host key. A cut-off or damaged archive.
+- **Hook files cannot run.** Restored files lose their execute bits, so a hook file inside an archive never runs.
+- **Git config is kept.** A repo's `config` file is restored as is. A tampered one can set options that git reads when the server uses that repo. Some options name commands or a hooks directory. This is one more reason to restore only trusted archives.
+- **Orphan repos are dropped.** A repo directory with no database row is not restored. The backup copies the database before the repos, so a repo created in between has files but no row. A later repo would reuse its ID and expose the old code.
+- **One process.** `serve` holds an exclusive lock on `<data>/gitly.lock`, and restore refuses while it is held. Restore must run as the owner of the data directory (uid 10001 in the container).
+- **Signed out.** All sessions, invite and reset links, and two-factor challenges are deleted.
+- **Comes back.** The rest of the database is as it was at backup time. Revoked access tokens and SSH keys work again, and changed passwords go back.
 
 ## Rate limiting
 

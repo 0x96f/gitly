@@ -47,6 +47,7 @@ The same job also clears the pending password of expired reset challenges, and s
 - `db.Migrate` creates `schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT)`, lists the embedded `.sql` files, sorts them by file name, and skips those already recorded.
 - Each file runs in its own transaction together with the insert into `schema_migrations`. A failure rolls back that file and stops startup.
 - The version string is the file name (for example `001_initial.sql`).
+- `gitly restore` migrates an older backup and refuses one from a newer Gitly ([restore](../deployment.md#restore-a-backup)).
 
 Rules for new migrations:
 
