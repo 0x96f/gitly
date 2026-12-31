@@ -6,7 +6,7 @@ These docs explain how Gitly works inside and how to run it in production. For f
 
 | Doc | Covers |
 | --- | --- |
-| [VM deployment](deployment.md) | Hosting Gitly on a Linux VM (Hetzner example), low-traffic sizing, Docker Compose + Caddy, and Cloudflare DNS/proxy setup |
+| [Deployment](deployment.md) | Production deploys with SST on Hetzner and Cloudflare: setup, updates, SSH keys, backups, restore, and removal |
 
 ## Behavior
 

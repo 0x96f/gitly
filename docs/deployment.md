@@ -1,541 +1,364 @@
-# Deploying Gitly on a VM
+# Deploying Gitly
 
-This guide covers running Gitly in production on a single Linux VM (such as Hetzner Cloud) with Docker Compose, Caddy for HTTPS, and a domain or subdomain (for example `git.developer.com`) managed on Cloudflare.
+Gitly runs in production on one Hetzner Cloud VM. Cloudflare provides DNS and R2 storage. One command, `make deploy`, creates the infrastructure and deploys the app. It uses [SST](https://sst.dev), and the code is in `infra/`.
 
-For local development and the full environment variable reference, see the [project README](../README.md). For backup internals and upgrading older installs, see [backend/setup.md](backend/setup.md).
+This guide is for the person who runs the instance. For local development, the CLI, and all settings, see the [project README](../README.md). To run Gitly on another host, see [Other hosts](#other-hosts).
 
-## One-command deployment with SST (Hetzner + Cloudflare DNS & R2)
+> [!WARNING]
+> Repositories and the database are on the VM's disk. If the VM is deleted, you lose everything since the last [backup](#backups). Run `make deploy-diff` before you deploy an infrastructure change, and read [Changes that can delete data](#changes-that-can-delete-data).
 
-The `infra/` directory provisions and deploys a full production stack in one command (`make deploy`, or `cd infra && bun run deploy`). SST uses `home: "cloudflare"` to store state in Cloudflare R2, so no AWS account is needed.
+## How it works
 
-### What it provisions
+```text
+browser, git over HTTPS ──► Caddy (:80, :443) ──┬──► web (127.0.0.1:3000) ──► backend
+                                                └──► backend (127.0.0.1:8080), Git HTTP only
+git over SSH ──► VM (:2222) ───────────────────────► backend
 
-- **Hetzner Cloud VM:** Default `cx23` running Ubuntu 24.04 with a 2 GB swap file, Docker Engine + Compose v2, and Caddy for automatic HTTPS.
-- **Hetzner Cloud firewall:** Opens inbound TCP `22`, `80`, `443`, and `GITLY_SSH_PORT` (default `2222`). Ports `3000` and `8080` stay closed and bound to `127.0.0.1`.
-- **Cloudflare DNS:** Creates `A` and `AAAA` records set to **DNS only** (grey cloud) so Caddy handles TLS, Git SSH works on the same host, and Git HTTPS pushes avoid Cloudflare's 100 MB upload cap.
-- **Cloudflare R2 bucket:** Stores `attachments/` permanently and auto-expires `backups/` after 2 days (`GITLY_BACKUP_RETENTION_DAYS`).
-- **2-container production stack:** Runs `deploy/docker-compose.r2.yml` (`backend` and `web` only, with no SeaweedFS or Litestream).
-- **Daily backup timer:** Installs `gitly-backup.timer`, which runs `/usr/local/bin/gitly-backup.py` as uid `10001`. The deploy creates a host system user `gitly` with uid and gid `10001` so systemd can start the service.
+backend ──► /opt/gitly/db      SQLite database
+        ──► /opt/gitly/data    repositories and the Git SSH host key
+        ──► Cloudflare R2      attachments/
 
-### Prerequisites
+backup timer ──► Cloudflare R2 backups/
+```
 
-- `bun` installed locally.
-- **Hetzner Cloud API token** (`HCLOUD_TOKEN`, Read & Write).
-- **Cloudflare API token** (`CLOUDFLARE_API_TOKEN`) with `Account: Workers R2 Storage: Edit`, `Zone: Zone: Read`, and `Zone: DNS: Edit`.
-- **Cloudflare Account ID** (`CLOUDFLARE_DEFAULT_ACCOUNT_ID`).
-- **Cloudflare R2 S3 API token** (`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`) with `Object Read & Write`.
+The deploy creates:
 
-### Quick start
+- **VM:** Ubuntu 24.04 with Docker, Caddy, and a 2 GB swap file. The default type is `cx23` (2 vCPU, 4 GB RAM, 40 GB disk) in `nbg1`.
+- **Firewall:** Allows ping and inbound TCP `22`, `80`, `443`, and the Git SSH port (`2222`). Ports `3000` and `8080` listen on `127.0.0.1` only.
+- **DNS:** `A` and `AAAA` records set to **DNS only**. Cloudflare's proxy is off, so Caddy manages the TLS certificates, Git SSH works on the same hostname, and Cloudflare's upload limit does not apply to pushes.
+- **R2 bucket:** Holds `attachments/` and `backups/`. Only `backups/` expires.
+- **App:** Two containers, `backend` and `web`, from `deploy/docker-compose.r2.yml`. The images are built on the VM.
+- **Backup timer:** A systemd timer that runs once a day.
 
-1. Copy the env template and lock down its permissions:
+SST keeps its state in your Cloudflare account. The state includes the generated keys, so treat access to that account as access to the server.
+
+Run only one backend for each instance. Repository locks are in memory, and SQLite has one writer. To handle more load, use a larger VM.
+
+## First deploy
+
+### Before you start
+
+You need:
+
+- `bun`, `ssh`, and `tar` on your machine.
+- An SSH key pair. Create one with `ssh-keygen -t ed25519` if you have none.
+- A domain whose DNS zone is in your Cloudflare account.
+- These credentials:
+
+| Setting | What it is |
+| --- | --- |
+| `HCLOUD_TOKEN` | Hetzner Cloud API token with Read & Write access |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token with `Account: Workers R2 Storage: Edit`, `Zone: Zone: Read`, and `Zone: DNS: Edit` |
+| `CLOUDFLARE_DEFAULT_ACCOUNT_ID` | Cloudflare account ID |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 S3 API credentials with `Object Read & Write` |
+
+### Configure
+
+1. Copy the example file and protect it:
 
    ```bash
    cp infra/.env.example infra/.env
    chmod 600 infra/.env
    ```
 
-2. Open `infra/.env` and fill in the required fields (`HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_DEFAULT_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `GITLY_DOMAIN`). Optionally set `HCLOUD_SSH_PUBLIC_KEY` for admin SSH access or `GITLY_ADMIN_*` to bootstrap the first admin account ([Creating the admin user](#creating-the-admin-user)).
+2. In `infra/.env`, set the credentials above and `GITLY_DOMAIN`, for example `git.example.com`.
 
-   Every backend setting in the env table of the README can be set in `infra/.env`, with the same name. The exceptions are the settings the deploy layout owns: `GITLY_HTTP_ADDR`, `GITLY_SSH_ADDR`, `GITLY_DATA_DIR`, `GITLY_DB_PATH`, `GITLY_REPOS_DIR`, `GITLY_STORAGE_TYPE`, `GITLY_S3_*`, `GITLY_PUBLIC_URL`, `GITLY_GIT_HTTP_URL`, and `GITLY_SSH_HOST`. The S3 values come from the R2 bucket, and the URLs and SSH host come from `GITLY_DOMAIN`. Use `GITLY_SSH_PORT` to change the SSH port. Leave a setting empty to get the backend default.
+   The deploy finds the Cloudflare zone from the last two parts of the domain. For a domain such as `git.example.co.uk`, set `CLOUDFLARE_ZONE_NAME=example.co.uk` or `CLOUDFLARE_ZONE_ID`.
 
-3. Provision and deploy:
+3. Set the first admin: `GITLY_ADMIN_USERNAME`, `GITLY_ADMIN_EMAIL`, and `GITLY_ADMIN_PASSWORD` (at least 8 characters). You can also [create the admin later](#manage-admins).
+
+4. Optional: set up email. See [Choosing an email provider](../README.md#choosing-an-email-provider).
+
+`infra/.env.example` describes every setting. See [Settings](#settings) for how they work.
+
+### Deploy
+
+```bash
+make deploy
+```
+
+The deploy may ask which [admin SSH key](#admin-ssh-key) to use. It then creates the infrastructure, waits for the VM to finish its setup, copies the source, builds the containers, and checks that the backend is healthy. At the end it prints the site URL and the VM's IP address.
+
+### Check it
+
+1. Open `https://<GITLY_DOMAIN>` and sign in. Admins must use [two-factor sign-in](backend/security.md#admins-and-two-factor). An authenticator app always works here, because the deploy sets `GITLY_SECRET_KEY`. Emailed codes also need email to be set up and a real admin address.
+2. Create a repository. Add your public key under **Settings -> SSH Keys**, then clone it:
 
    ```bash
-   make deploy
+   git clone ssh://git@<GITLY_DOMAIN>:2222/<owner>/<repo>.git
    ```
 
-   Re-run `make deploy` any time to push code or config updates. Run `make deploy-diff` to preview pending changes, or `make deploy-destroy` to tear down a non-production stage (`production` retains resources on removal).
+3. From your own machine, check that `http://<VM_IP>:3000` and `http://<VM_IP>:8080` do not answer.
+4. [Run a backup](#backups) and check that the archive is in R2.
 
-### Creating the admin user
+## Update Gitly
 
-You can bootstrap the first admin user on first boot by setting `GITLY_ADMIN_USERNAME`, `GITLY_ADMIN_EMAIL`, and `GITLY_ADMIN_PASSWORD` in `infra/.env`. Admins need [two-factor sign-in](backend/security.md#admins-and-two-factor). The SST deploy sets `GITLY_SECRET_KEY` (it generates one if you leave it empty), so an admin can always use an authenticator app. For emailed codes, also set up email and a real `GITLY_ADMIN_EMAIL`. Alternatively, SSH into the VM and run:
-
-```bash
-cd /opt/gitly
-docker compose -p gitly --env-file /opt/gitly/.env -f deploy/docker-compose.r2.yml exec backend gitly admin create \
-  --username alice \
-  --email alice@developer.com \
-  --password 'replace-with-strong-password' \
-  --display-name "Alice"
-```
-
-### Daily backups and restore
-
-`gitly-backup.timer` runs daily at `03:00 UTC` (configurable via `GITLY_BACKUP_CALENDAR`). Each run executes `/usr/local/bin/gitly-backup.py` as uid `10001`, takes a WAL-consistent SQLite snapshot (`gitly.db`), and packs it with bare repositories (`repos/`) and the SSH host key (`ssh_host_ed25519_key`) into `backups/gitly-backup-YYYY-MM-DDTHHMMSSZ.tar.gz` in R2. Backups are kept for 2 days by default, enforced by both the R2 lifecycle rule on `backups/` and pruning in `backup.py`.
-
-Run a backup manually over SSH at any time:
+Get the new code, preview the change, and deploy:
 
 ```bash
-sudo systemctl start gitly-backup.service
+git pull
+make deploy-diff
+make deploy
 ```
 
-To restore from a backup archive downloaded from R2 onto the VM:
+`make deploy` sends the files in your working tree, including uncommitted changes. It updates the app only when the app source, the sync script, or a setting changed. To deploy anyway, run `FORCE_DEPLOY=1 make deploy`.
 
-1. Stop the containers:
+The site can be unavailable for a short time while the containers restart. Database migrations run when the backend starts.
+
+**From a version without required admin two-factor:** If your database does not have the `012_session_confirmation.sql` migration yet, expect these changes:
+
+- Admins with no two-factor method are signed out and must set one up.
+- Admins can no longer use a password for Git over HTTPS. They need a personal access token or an SSH key.
+- Scripts that change users through the API must first confirm the session with `POST /api/v1/admin/confirm`.
+
+## Settings
+
+Change settings in `infra/.env`, then run `make deploy`. Do not edit `/opt/gitly/.env` on the VM, because the next deploy overwrites it.
+
+You can set any backend setting from the [README](../README.md#environment-variables), except the ones the deploy controls: listen addresses, data paths, storage, and public URLs. An empty value means the default.
+
+Take care with these:
+
+- **`GITLY_SECRET_KEY`** encrypts authenticator app secrets. The deploy generates one if it is empty. If you change it later, existing authenticator apps stop working. Keep a copy outside the VM, because backups do not include it. To read the current value, run this on the VM:
+
+  ```bash
+  grep GITLY_SECRET_KEY /opt/gitly/.env
+  ```
+
+- **`GITLY_SSH_PORT`** cannot be `22`. The VM's own SSH server uses that port, and the deploy needs it.
+- **`STAGE`** selects the SST stage. The default is `production`. Each stage is a separate instance with its own VM, so give each one its own `GITLY_DOMAIN`.
+
+### Changes that can delete data
+
+Run `make deploy-diff` first. **Stop if it shows that `gitly-server` or `gitly-r2-bucket` will be replaced or deleted**, unless you intend that and have a backup.
+
+- **VM:** `HCLOUD_LOCATION` replaces the VM. `HCLOUD_SERVER_TYPE` resizes it, which needs downtime. A larger disk cannot be made smaller again.
+- **Bucket:** `GITLY_R2_BUCKET` and `GITLY_R2_LOCATION` can replace the bucket, which holds all attachments and backups.
+- **Cloud-init and Hetzner SSH keys:** Changes to these in `infra/sst.config.ts` are ignored for an existing VM, because Hetzner could only apply them by replacing it. They reach new VMs only. Make the same change by hand on an existing VM.
+
+## Access and SSH keys
+
+Three different keys are used:
+
+| Key | Purpose | Where it comes from |
+| --- | --- | --- |
+| Deploy key | Lets the deploy script sign in to the VM | Generated by SST |
+| Admin key | Lets you sign in to the VM as `root` | Your own public key |
+| Host key | Proves to the deploy script that it reached the right VM | Generated by SST for new VMs |
+
+Git over SSH has its own host key, in `/opt/gitly/data`.
+
+### Admin SSH key
+
+`make deploy` and `make deploy-diff` choose your public key in this order:
+
+1. **`HCLOUD_SSH_PUBLIC_KEY`**, if it is set. Use a path to a `.pub` file or a raw public key in quotes.
+2. **`~/.ssh/*.pub`** otherwise:
+   - One key: it is used.
+   - Several keys: you must choose one. The deploy then prints the line to add to `infra/.env`, so it does not ask again. Without a terminal, such as in CI, it stops and lists the keys.
+   - No key: it stops and tells you how to add one.
+
+`make deploy` then gives the key root access, so you can sign in:
+
+```bash
+ssh root@<VM_IP>
+```
+
+If you change the key, the next deploy replaces the old one. It only replaces the line marked `gitly-admin-key` in `/root/.ssh/authorized_keys`. A key that an older Gitly version installed has no such mark, so remove it by hand.
+
+### Host key check
+
+The deploy sends secrets to the VM, so it first checks the VM's host key against `infra/.sst/known_hosts-<SERVER_ID>`. If the key does not match, it stops before it sends anything.
+
+- **New VMs** get a host key from SST. You can deploy them from any machine that has the same `infra/.env`.
+- **VMs created before SST generated the host key** keep their original key. The only record of it is the `known_hosts` file on the machine that deployed them. Keep a copy of that file.
+
+### Recover from a host key mismatch
+
+A mismatch is expected if you deploy an older VM from another machine, or if you deleted `infra/.sst`. Otherwise, someone may be intercepting the connection. Do not deploy until you know the reason.
+
+If you have the original `known_hosts-<SERVER_ID>` file, copy it to `infra/.sst/`. If not, read the key from the VM without using SSH:
+
+1. Open the server in the Hetzner Cloud console, start its web console, and log in as `root`. If you have no root password, reset it on the server's **Rescue** tab.
+2. Print the host key:
 
    ```bash
-   cd /opt/gitly
-   docker compose -p gitly --env-file /opt/gitly/.env -f deploy/docker-compose.r2.yml down
+   cat /etc/ssh/ssh_host_ed25519_key.pub
    ```
 
-2. Extract the archive to a temporary directory, copy `gitly.db` to `/opt/gitly/db/gitly.db` (removing any stale `gitly.db-wal` and `gitly.db-shm` files), and copy `repos/` and `ssh_host_ed25519_key` into `/opt/gitly/data/`.
-3. Fix ownership and permissions for uid `10001`:
+3. On your machine, replace the content of the file named in the error with one line. Use the VM's IP address and the first two parts of the key:
 
-   ```bash
-   sudo chown -R 10001:10001 /opt/gitly/db /opt/gitly/data
-   sudo chmod 700 /opt/gitly/db /opt/gitly/data
+   ```text
+   <VM_IP> ssh-ed25519 AAAA...
    ```
 
-4. Start the containers again:
+4. Run `make deploy` again.
 
-   ```bash
-   docker compose -p gitly --env-file /opt/gitly/.env -f deploy/docker-compose.r2.yml up -d
-   ```
+Do not take the key from `ssh-keyscan` or an SSH prompt. An attacker on the network can fake both.
 
----
+## Run and maintain
 
-The sections below cover setting up a VM manually (including the default SeaweedFS + Litestream stack and Cloudflare orange-cloud proxying).
-
-## Architecture on the VM
-
-```text
-browser / git HTTPS ──► Cloudflare (DNS only or proxy) ──► Caddy (:80, :443)
-                                                               │
-                                                               ▼
-                                                    web (127.0.0.1:3000)
-                                                               │  SSR + /api/* + Git HTTP
-                                                               ▼
-git SSH ──────────────► VM public IP (:2222) ──────► backend (127.0.0.1:8080, :2222)
-                                                               │
-                                         ┌─────────────────────┼─────────────────────┐
-                                         ▼                     ▼                     ▼
-                                  SQLite (gitly-db)    ./data/repos + key    SeaweedFS + Litestream
-```
-
-Caddy terminates TLS and proxies web traffic, `/api/*`, and Git Smart HTTP to the `web` container (`web/server.mjs`), which forwards `/api/*` and Git Smart HTTP to `backend`. Git SSH goes straight to the `backend` container's built-in Go SSH server. `seaweedfs` and `litestream` stay on Docker's internal `storage` network with no host ports exposed.
-
-## System requirements (low traffic: ~1,000–1,500 visits/day)
-
-1,000–1,500 visits per day averages well under 1 request per second, with brief bursts when users sign in, view diffs, or push code. A single small VM handles this comfortably.
-
-| Tier            | vCPU   | RAM  | Disk            | Hetzner Cloud example                  | Best for                                                                                                |
-| --------------- | ------ | ---- | --------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| **Recommended** | 2 vCPU | 4 GB | 40 GB+ NVMe SSD | **CX23** (x86_64) or **CAX11** (ARM64) | Docker Compose stack (`backend`, `web`, `seaweedfs`, `litestream`, Caddy) and building images on the VM |
-| **Minimum**     | 2 vCPU | 2 GB | 20–40 GB SSD    | **CPX11** (x86_64)                     | Pre-built binaries without SeaweedFS (`GITLY_STORAGE_TYPE=local`); tight for on-VM Docker builds        |
-
-### Why these numbers
-
-- **Backend (Go + SQLite WAL):** ~20–50 MiB RAM at idle. Password logins and password-based Git HTTP auth use Argon2id (`64 MiB` memory, 4 threads per hash), so concurrent logins cause short RAM and CPU spikes. Every Git browse, diff, merge, clone, or push spawns the native `git` CLI.
-- **Web UI (Node.js 24 SSR):** ~100–250 MiB RAM. SSR syntax highlighting (`@pierre/diffs` + `@pierre/highlights`) is capped at 400 KiB per file/patch and 25 files per patch.
-- **SeaweedFS + Litestream:** ~150–300 MiB+ RAM for SeaweedFS (attachments and backup storage) and ~20–50 MiB RAM for Litestream.
-- **Caddy:** ~30–50 MiB RAM.
-- **On-VM builds:** Running `docker compose up --build` compiles the Go binary and bundles the web app with Bun, which peaks around 1.5–2 GB RAM. Add 2 GB of swap as a safety net on a 4 GB VM.
-- **Disk:** Reserve ~5–10 GB for the OS, Docker images, and build cache. The rest holds bare repositories (`./data/repos`), attachments (`seaweedfs-data`), and Litestream snapshots (`seaweedfs-data`). Note that forks use `git clone --bare --no-hardlinks`, so each fork uses its own disk space. You can attach a Hetzner Volume later if repositories grow.
-
-> [!NOTE]
-> Gitly must run as a **single backend process** against one data directory. Repo locks live in process memory, and SQLite runs with a single writer connection. Scale up the VM rather than running multiple backend replicas.
-
-## 1. Provision the VM and firewall
-
-Create a VM running Ubuntu 24.04 LTS or Debian 12 with your SSH public key and a public IPv4 address (IPv6 is optional).
-
-### Configure the cloud firewall
-
-Set up a firewall in the Hetzner Cloud console (or your provider's panel) and attach it to the VM. Do not rely on `ufw` alone: Docker writes `iptables` rules that bypass `ufw` for published container ports.
-
-| Direction | Protocol | Port   | Purpose                                        |
-| --------- | -------- | ------ | ---------------------------------------------- |
-| Inbound   | TCP      | `22`   | Host OpenSSH administration                    |
-| Inbound   | TCP      | `80`   | HTTP redirect and Let's Encrypt ACME challenge |
-| Inbound   | TCP      | `443`  | HTTPS (web UI, API, Git Smart HTTP)            |
-| Inbound   | TCP      | `2222` | Gitly built-in Git SSH server                  |
-
-Leave ports `3000` and `8080` closed. The backend believes `X-Forwarded-For` from private addresses for rate limits, so nothing but your proxies should reach port `8080` (see [Production caveats](#production-caveats-to-know)).
-
-### Install Docker, Caddy, and swap
-
-Connect to the VM over SSH and install Docker Engine (with the Compose v2 plugin) and Caddy. On Ubuntu 24.04 / Debian 12:
+Sign in to the VM as `root` for the commands in this section. Define this helper first. It lasts until you sign out:
 
 ```bash
-# Install Docker Engine + Compose v2 from Docker's official repository
-# See https://docs.docker.com/engine/install/ubuntu/ for full steps
-curl -fsSL https://get.docker.com | sudo sh
-sudo usermod -aG docker "$USER"
-```
-
-Log out and back in so the `docker` group takes effect, then verify `docker compose version` works (Compose v2.24.4 or newer is needed for `!override` in step 3).
-
-Install Caddy from the official repository:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
-sudo apt-get update
-sudo apt-get install -y caddy
-```
-
-Add a 2 GB swap file so Docker builds or large `git` operations do not hit out-of-memory kills:
-
-```bash
-sudo fallocate -l 2G /swapfile
-sudo chmod 600 /swapfile
-sudo mkswap /swapfile
-sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-```
-
-## 2. Connect your domain or subdomain on Cloudflare
-
-The examples below use the subdomain `git.developer.com`. To use an apex domain (`developer.com`) instead, use `@` as the DNS record name and replace `git.developer.com` with `developer.com` everywhere.
-
-In the Cloudflare dashboard, open your domain (`developer.com`) and go to **DNS -> Records**. Choose **Option A** or **Option B** based on how you want to handle Git SSH and large pushes.
-
-### Option A: DNS only (grey cloud) - recommended
-
-This is the simplest setup. Web UI, Git HTTPS, and Git SSH all work on the same hostname (`git.developer.com`), Caddy manages Let's Encrypt certificates automatically, and Git pushes are not capped by Cloudflare's upload limit.
-
-Add these records:
-
-| Type                | Name                    | Content     | Proxy status              |
-| ------------------- | ----------------------- | ----------- | ------------------------- |
-| `A`                 | `git` (or `@` for apex) | `<VM_IPv4>` | **DNS only** (grey cloud) |
-| `AAAA` _(optional)_ | `git` (or `@` for apex) | `<VM_IPv6>` | **DNS only** (grey cloud) |
-
-### Option B: Proxied (orange cloud) - Cloudflare CDN and WAF
-
-Use this if you want Cloudflare's proxy, DDoS protection, or WAF rules in front of the web UI. Keep two Cloudflare constraints in mind:
-
-1. **Cloudflare does not proxy SSH** on standard plans. If `git.developer.com` is orange-clouded, `git clone ssh://git@git.developer.com:2222/...` will time out. You need a separate **DNS only** subdomain (such as `ssh.git.developer.com`) for Git SSH, which exposes the VM's IP in DNS.
-2. **Cloudflare caps single HTTP uploads at 100 MB** on the Free plan. A `git push` over HTTPS larger than 100 MB fails with `413 Payload Too Large` at Cloudflare's edge. Use SSH for large pushes, or switch to Option A.
-
-Add these records:
-
-| Type                     | Name                          | Content     | Proxy status               |
-| ------------------------ | ----------------------------- | ----------- | -------------------------- |
-| `A`                      | `git` (or `@` for apex)       | `<VM_IPv4>` | **Proxied** (orange cloud) |
-| `AAAA` _(optional)_      | `git` (or `@` for apex)       | `<VM_IPv6>` | **Proxied** (orange cloud) |
-| `A` _(for Git SSH)_      | `ssh.git` (or `ssh` for apex) | `<VM_IPv4>` | **DNS only** (grey cloud)  |
-| `AAAA` _(optional, SSH)_ | `ssh.git` (or `ssh` for apex) | `<VM_IPv6>` | **DNS only** (grey cloud)  |
-
-Then configure TLS in Cloudflare:
-
-1. Go to **SSL/TLS -> Overview** and set the encryption mode to **Full (strict)**. Never use **Flexible** (it sends plain HTTP to your VM and causes redirect loops).
-2. Go to **SSL/TLS -> Origin Server -> Create Certificate** to generate a free 15-year Cloudflare Origin Certificate covering `git.developer.com` (or `*.developer.com` / `developer.com`). Save the certificate to `/etc/caddy/certs/origin.pem` and the private key to `/etc/caddy/certs/origin.key` on the VM, readable only by Caddy:
-
-   ```bash
-   sudo mkdir -p /etc/caddy/certs
-   # Paste the certificate and private key into origin.pem and origin.key
-   sudo chown -R caddy:caddy /etc/caddy/certs
-   sudo chmod 600 /etc/caddy/certs/origin.key
-   ```
-
-   _(Using an Origin Certificate avoids Let's Encrypt HTTP-01 renewal issues behind Cloudflare's proxy. You can alternatively let Caddy get a Let's Encrypt certificate via the Cloudflare DNS-01 plugin.)_
-
-### Verify DNS
-
-Wait a minute and confirm DNS resolves before starting Caddy:
-
-```bash
-dig +short git.developer.com
-```
-
-With Option A, this returns your VM's IP address. With Option B, it returns Cloudflare proxy IPs (and `dig +short ssh.git.developer.com` returns your VM's IP).
-
-## 3. Configure and start Gitly
-
-Clone the repository onto the VM and prepare the data directory:
-
-```bash
-sudo mkdir -p /opt/gitly
-sudo chown "$USER:$USER" /opt/gitly
-git clone <your-gitly-repo-url> /opt/gitly
-cd /opt/gitly
-```
-
-Create `./data` and give ownership to uid `10001`. The `backend` container runs as uid `10001` (`gitly`) and calls `chmod 0700` on `/var/lib/gitly/data` at startup; if Docker creates `./data` owned by `root`, the backend fails to start.
-
-```bash
-mkdir -p data
-sudo chown 10001:10001 data
-sudo chmod 700 data
-```
-
-### Create `.env`
-
-Copy `.env.example` to `.env` and lock its permissions:
-
-```bash
-cp .env.example .env
-chmod 600 .env
-```
-
-Generate five unique secrets (four for S3/Litestream, one for `GITLY_SECRET_KEY`):
-
-```bash
-openssl rand -hex 32     # run 4 times for the S3/Litestream keys
-openssl rand -base64 48  # run once for GITLY_SECRET_KEY (must be >= 32 chars)
-```
-
-Edit `.env` with your production domain and generated secrets:
-
-```dotenv
-# Required: S3 credentials (use four different values from `openssl rand -hex 32`)
-GITLY_S3_ACCESS_KEY=<unique-hex-1>
-GITLY_S3_SECRET_KEY=<unique-hex-2>
-LITESTREAM_S3_ACCESS_KEY=<unique-hex-3>
-LITESTREAM_S3_SECRET_KEY=<unique-hex-4>
-
-# Public URLs and HTTPS cookies
-GITLY_PUBLIC_URL=https://git.developer.com
-GITLY_GIT_HTTP_URL=https://git.developer.com
-GITLY_SSH_HOST=git.developer.com        # Use ssh.git.developer.com if using Cloudflare Option B
-GITLY_SSH_PORT=2222
-# Cookies are Secure automatically because GITLY_PUBLIC_URL is https://.
-# Set GITLY_SECURE_COOKIES only to override that.
-
-# Optional: leave blank to create the admin via CLI after startup.
-# Admins need two-factor sign-in: set GITLY_SECRET_KEY (below), or set up email
-# and a real GITLY_ADMIN_EMAIL. Without one of these the backend does not start.
-GITLY_ADMIN_USERNAME=
-GITLY_ADMIN_EMAIL=
-GITLY_ADMIN_PASSWORD=
-
-# Optional: email. Email is off unless GITLY_MAIL_PROVIDER is cloudflare or resend.
-# Cloudflare Email Service (requires Workers Paid plan) needs the three CF/FROM settings.
-# Resend needs GITLY_RESEND_API_KEY and GITLY_MAIL_FROM.
-GITLY_MAIL_PROVIDER=
-GITLY_CF_ACCOUNT_ID=
-GITLY_CF_API_TOKEN=
-GITLY_RESEND_API_KEY=
-GITLY_MAIL_FROM=
-GITLY_MAIL_FROM_NAME=
-# Optional: instance branding. Set both on the backend and the web server.
-# The compose files and the SST deploy pass them to both.
-# GITLY_INSTANCE_NAME=Gitly
-# GITLY_INSTANCE_DESCRIPTION=Self-hosted git server and code collaboration
-
-# Required for authenticator app (TOTP) 2FA. At least 32 characters.
-# Keep a copy with your backups: losing it locks out TOTP users until an admin resets 2FA.
-GITLY_SECRET_KEY=<output-from-openssl-rand-base64-48>
-```
-
-Why each URL setting matters:
-
-- `GITLY_PUBLIC_URL` must match the exact origin browsers open (`https://git.developer.com`, no trailing slash). Gitly validates the `Origin` / `Referer` header against it for CSRF protection and uses it to build invite and password-reset links.
-- `GITLY_GIT_HTTP_URL` sets the HTTPS clone URL shown in the UI. Setting it to `https://git.developer.com` works out of the box because `web/server.mjs` proxies Git Smart HTTP (`/:owner/:repo.git/...`) to the backend.
-- The session cookie is `Secure` when `GITLY_PUBLIC_URL` starts with `https://`, so browsers only send it over HTTPS. Set `GITLY_SECURE_COOKIES=true` or `false` only to override that. On HTTPS the cookie is named `__Host-gitly_session`. Upgrading a deployment that now uses Secure cookies signs every user out once, because the old `gitly_session` cookie is no longer read.
-- `GITLY_SESSION_IDLE_TIMEOUT` (default `24h`, from `5m` to `720h`) signs a web session out after that long with no request. Sessions also end 30 days after sign-in.
-- Email is off when `GITLY_MAIL_PROVIDER` is empty. The other mail settings are then ignored, and the backend logs that. Set it to `cloudflare` or `resend`, and that provider must have all its settings: `GITLY_CF_ACCOUNT_ID`, `GITLY_CF_API_TOKEN`, and `GITLY_MAIL_FROM` for `cloudflare`, or `GITLY_RESEND_API_KEY` and `GITLY_MAIL_FROM` for `resend`. Otherwise the backend stops at startup. If you used Cloudflare email before `GITLY_MAIL_PROVIDER` existed, add `GITLY_MAIL_PROVIDER=cloudflare`. See [Choosing an email provider](../README.md#choosing-an-email-provider).
-
-### Bind HTTP ports to loopback only
-
-By default, `docker-compose.yml` publishes ports `3000` and `8080` on all network interfaces (`0.0.0.0`). On a public VM, bind them to `127.0.0.1` so all HTTP traffic goes through Caddy and TLS.
-
-Create `docker-compose.override.yml` in `/opt/gitly` (it leaves `docker-compose.yml` untouched for `git pull` updates and is applied automatically by `docker compose`):
-
-```yaml
-services:
-  backend:
-    ports: !override
-      - "127.0.0.1:8080:8080"
-      - "2222:2222"
-  web:
-    ports: !override
-      - "127.0.0.1:3000:3000"
-```
-
-Verify the merged port bindings before starting:
-
-```bash
-docker compose config | grep -A4 'ports:'
-```
-
-### Build and start the stack
-
-```bash
-docker compose up --build -d
-```
-
-Wait for the one-shot init jobs (`seaweedfs-init`, `volume-init`, `db-restore`) to finish and check health:
-
-```bash
-docker compose ps -a
-curl http://127.0.0.1:8080/healthz
-```
-
-Expected response from `/healthz`:
-
-```json
-{ "ok": true }
-```
-
-### Create the first admin account
-
-Admins need [two-factor sign-in](backend/security.md#admins-and-two-factor). Before the first start, put one of these in `.env`:
-
-- Email settings that work, and a real address for the admin (not `@gitly.local`). The admin then signs in with emailed codes.
-- `GITLY_SECRET_KEY` with at least 32 characters. The admin then sets up an authenticator app at the first sign-in.
-
-Setting both is best. Without either, `gitly admin create` refuses, and a backend with `GITLY_ADMIN_USERNAME` set does not start.
-
-```bash
-docker compose exec backend gitly admin create \
-  --username alice \
-  --email alice@developer.com \
-  --password 'replace-with-strong-password' \
-  --display-name "Alice"
-```
-
-The password must be at least 8 characters.
-
-If an admin loses access, run these on the server:
-
-```bash
-docker compose exec backend gitly admin set-email --username alice --email alice@developer.com   # lost or wrong inbox
-docker compose exec backend gitly admin reset-2fa --username alice                               # lost authenticator app
-```
-
-With the SST stack, use the longer `docker compose -p gitly ...` command shown in [Creating the admin user](#creating-the-admin-user).
-
-## 4. Configure Caddy
-
-Edit `/etc/caddy/Caddyfile`.
-
-### Option A (Cloudflare DNS only - automatic Let's Encrypt)
-
-```caddyfile
-git.developer.com {
-    reverse_proxy 127.0.0.1:3000
+gitly_compose() {
+  docker compose -p gitly --env-file /opt/gitly/.env \
+    -f /opt/gitly/deploy/docker-compose.r2.yml "$@"
 }
 ```
 
-### Option B (Cloudflare Proxied - Origin Certificate)
-
-```caddyfile
-git.developer.com {
-    tls /etc/caddy/certs/origin.pem /etc/caddy/certs/origin.key
-    reverse_proxy 127.0.0.1:3000
-}
-```
-
-### Optional: route large Git HTTP transfers straight to the backend
-
-`web/server.mjs` streams Git Smart HTTP requests to the backend, but it uses Node's default 5-minute `requestTimeout`. If you clone or push very large repositories over HTTPS, let Caddy send Git Smart HTTP paths straight to `127.0.0.1:8080`:
-
-```caddyfile
-git.developer.com {
-    # Add `tls /etc/caddy/certs/origin.pem /etc/caddy/certs/origin.key` here if using Option B.
-    @git_http path_regexp ^/[^/]+/[^/]+(?:\.git(?:/.*)?|/(?:info/refs|git-upload-pack|git-receive-pack))$
-    reverse_proxy @git_http 127.0.0.1:8080
-    reverse_proxy 127.0.0.1:3000
-}
-```
-
-Validate and reload Caddy:
+### Status and logs
 
 ```bash
-sudo caddy validate --config /etc/caddy/Caddyfile
-sudo systemctl enable --now caddy
-sudo systemctl reload caddy
+gitly_compose ps
+gitly_compose logs --tail=100 backend web
+curl http://127.0.0.1:8080/healthz    # {"ok":true}
+journalctl -u caddy -n 50             # HTTPS and certificates
+df -h /                               # free disk space
 ```
 
-## 5. Verify the deployment
+### Manage admins
 
-1. **Web UI and cookies:** Open `https://git.developer.com` in a browser and sign in with your admin account. Enter the emailed code, or set up an authenticator app when asked. Create a test repository to confirm CSRF validation passes (`GITLY_PUBLIC_URL` matches) and check in browser DevTools that `__Host-gitly_session` has `HttpOnly`, `Secure`, and `Path=/`.
-2. **Git over HTTPS:** Create a Personal Access Token (`glp_...`) under **Settings -> Access Tokens** with `repo:read` and `repo:write`, then clone and push:
+```bash
+# Create an admin
+gitly_compose exec backend gitly admin create \
+  --username alice --email alice@example.com --password 'a-strong-password'
 
-   ```bash
-   git clone https://git.developer.com/alice/test.git
-   ```
+# Change an address when the inbox is lost or wrong
+gitly_compose exec backend gitly admin set-email --username alice --email alice@example.com
 
-   Enter your Gitly username (or `x-access-token`) and paste the `glp_...` token as the password. Admins and users with two-factor sign-in must use a PAT, not their account password.
-
-3. **Git over SSH:** Add your SSH public key under **Settings -> SSH Keys**, then clone:
-
-   ```bash
-   # Option A (DNS only)
-   git clone ssh://git@git.developer.com:2222/alice/test.git
-
-   # Option B (Cloudflare Proxied, using the grey-cloud SSH subdomain)
-   git clone ssh://git@ssh.git.developer.com:2222/alice/test.git
-   ```
-
-   Confirm the SSH host key exists on the VM (use `sudo` because `./data` is `0700` owned by uid `10001`) so the server keeps the same fingerprint across restarts:
-
-   ```bash
-   sudo ls -la /opt/gitly/data/ssh_host_ed25519_key
-   ```
-
-4. **Port exposure:** From another machine, verify `http://<VM_IP>:3000` and `http://<VM_IP>:8080` time out or refuse connections.
-
-## Optional: serve Git SSH on port 22
-
-If you want standard SCP-style clone URLs (`git@git.developer.com:alice/test.git`) instead of `ssh://...:2222/...`:
-
-1. Move the VM's host OpenSSH server off port `22` (for example to `2200`):
-   - Allow TCP `2200` in your Hetzner Cloud Firewall first.
-   - Set `Port 2200` in `/etc/ssh/sshd_config` and restart SSH. On Ubuntu 24.04 with socket activation, update `ssh.socket` instead (`sudo systemctl edit ssh.socket`, override `ListenStream=` and `ListenStream=2200`, then run `sudo systemctl daemon-reload && sudo systemctl restart ssh.socket`).
-   - **Verify you can open a new SSH session on port `2200`** before closing your current terminal.
-2. Update `docker-compose.override.yml` to map host port `22` to container port `2222`:
-
-   ```yaml
-   services:
-     backend:
-       ports: !override
-         - "127.0.0.1:8080:8080"
-         - "22:2222"
-     web:
-       ports: !override
-         - "127.0.0.1:3000:3000"
-   ```
-
-3. Set `GITLY_SSH_PORT=22` in `.env` and restart:
-
-   ```bash
-   docker compose up -d
-   ```
-
-4. Keep TCP `22` open in the firewall for Gitly SSH and `2200` for host administration (you can then close `2222`).
-
-## Operations, backups, and caveats
+# Turn off two-factor sign-in when the second factor is lost
+gitly_compose exec backend gitly admin reset-2fa --username alice
+```
 
 ### Backups
 
-In the default Docker Compose stack, Litestream continuously replicates the SQLite database (`gitly-db` volume) to SeaweedFS (`seaweedfs-data` volume) **on the same VM**. To survive a lost VM, copy three things to off-VM storage (such as a Hetzner Storage Box, Cloudflare R2, or S3) on a regular schedule:
+`gitly-backup.timer` runs at 03:00 UTC, with a random delay of up to 5 minutes. Set `GITLY_BACKUP_CALENDAR` to change the time. Backups are kept for 2 days. Set `GITLY_BACKUP_RETENTION_DAYS` to keep them longer.
 
-1. **`/opt/gitly/data`** - bare Git repositories (`./data/repos`) and the SSH host key (`./data/ssh_host_ed25519_key`).
-2. **`seaweedfs-data` Docker volume** - issue/PR attachments, avatars, and the Litestream database replica.
-3. **`/opt/gitly/.env`** - S3 keys and `GITLY_SECRET_KEY` (stored encrypted or in a password manager).
+Each run uploads `backups/gitly-backup-<time>.tar.gz` to R2. It needs free disk space on the VM for a copy of the database and the compressed archive.
 
-Keep repository backups and database backups close in time. Bare repositories are stored by numeric repo ID (`<id>.git`), so a restored database must match the repo directories on disk. For database restore steps, see [backend/setup.md#backup-and-restore](backend/setup.md#backup-and-restore).
+| Data | In the archive? |
+| --- | --- |
+| Database, repositories, Git SSH host key | Yes |
+| Attachments | No. They are only in `attachments/` in the same bucket |
+| `GITLY_SECRET_KEY` and other settings | No. Keep `infra/.env` and the secret key somewhere safe |
 
-### Updating Gitly
+The archives and attachments share one bucket. For protection against losing the bucket or the Cloudflare account, copy both to another provider.
+
+Run a backup now and check the result:
 
 ```bash
-cd /opt/gitly
-git pull
-docker compose up --build -d
+systemctl start gitly-backup.service
+journalctl -u gitly-backup.service -n 20
+systemctl list-timers gitly-backup.timer
 ```
 
-SQLite migrations run automatically when the backend starts.
+The log shows `uploaded s3://<bucket>/backups/...` when it worked.
 
-**Before upgrading to required admin two-factor,** check these. They apply to installs whose database has no `012_session_confirmation.sql` migration yet.
+### Restore a backup
 
-- Admins with no two-factor method on are signed out.
-- Each admin needs working email with a real address, or the server needs `GITLY_SECRET_KEY`. Without either, the backend starts and logs a warning, but those admins cannot use the web UI. Fix an address with `gitly admin set-email`.
-- Admins who use their password for Git over HTTP need a personal access token or an SSH key. Create it before or after the upgrade, and update scripts and CI.
-- Scripts that change users through the API must confirm the session at `POST /api/v1/admin/confirm` first.
+If the VM still exists, start at step 1. If it was deleted outside SST, for example in the Hetzner console, SST does not know that yet. Update its state on your machine, then create a new VM:
 
-### Production caveats to know
+```bash
+(cd infra && set -a && source .env && set +a && bunx sst refresh --stage production)
+make deploy-diff    # gitly-server should be created
+make deploy
+```
 
-- **Client IP for rate limits:** Gitly's rate limiters key by client IP. The backend reads it from `X-Forwarded-For` only when the request comes from an address in `GITLY_TRUSTED_PROXIES`, walking the list from the right and skipping trusted proxies ([backend/security.md](backend/security.md#client-ip-authclientip)). The default trusts loopback and private ranges (`127.0.0.0/8`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), which covers Caddy on the host and the `web` container on the Docker network, for both the web route and the direct Git HTTP route. Caddy replaces any `X-Forwarded-For` sent by the client with the address it saw, and `web/server.mjs` appends its peer address. `CF-Connecting-IP`, `X-Real-IP`, and `Forwarded` are never read.
-  - **Risk:** anyone who can reach the backend port (`8080`) from a trusted address, such as another container on the Docker network or another server on the same private network, can set `X-Forwarded-For` and pick their own rate-limit key. Keep `8080` bound to `127.0.0.1` and closed in the firewall, and set `GITLY_TRUSTED_PROXIES` to just your proxies' addresses (for example the Docker network's subnet) if other machines share that private network. `GITLY_TRUSTED_PROXIES=none` turns `X-Forwarded-For` off; then all clients behind the proxy share one bucket per limiter.
-  - **Cloudflare proxied (Option B):** Caddy sees Cloudflare's addresses, not the client's. To key by the real client, set Caddy's global `servers { trusted_proxies static <Cloudflare IP ranges> }` option so Caddy keeps Cloudflare's `X-Forwarded-For`, and add the same ranges to `GITLY_TRUSTED_PROXIES` together with the private defaults (setting the variable replaces the defaults). Otherwise each Cloudflare edge address shares one bucket.
-- **Failed password limits:** 20 failed password checks per account in 15 minutes, across web login, password change, two-factor settings, admin confirm, and Git over HTTPS, block that account's password checks until the window passes. Git over HTTPS with a password is also limited to 30 failures per client IP in 15 minutes and returns 429 when over a limit. Personal access tokens and SSH keys are never limited, so CI that uses a token is not affected.
-- **Git push size limit:** One push may send at most `GITLY_MAX_PUSH_SIZE` (default and maximum 1 GiB) over HTTPS or SSH. A larger push is rejected and creates no refs. Each repo is also capped by `GITLY_MAX_REPO_SIZE` (default 3 GiB), and each user's repos together by `GITLY_REPO_QUOTA` (default 10 GiB). These caps are approximate, and concurrent pushes can overshoot ([backend/git.md](backend/git.md#repository-size-limits)). Still watch free disk space: the data disk also holds the database.
-- **Diff file limit:** A commit, compare, or pull request diff with more than `GITLY_MAX_DIFF_FILES` changed files (default 5000, maximum 10000) shows as too large to display. Commits still show, and merging works up to a separate fixed limit of 100,000 changed files per side ([backend/git.md](backend/git.md#merge-size-limit)). Git uses memory for every changed path, so the limit stops a tiny malicious push from making Git use unbounded memory.
-- **Timeouts:** REST API requests must send their body within 30 seconds and get their response within 60 seconds (uploads 5 and 6 minutes). Git HTTP transfers and downloads are cut off after 60 seconds without progress and after 1 hour in total. Git SSH connections close after 5 minutes without traffic, and each Git command stops after 1 hour ([backend/security.md](backend/security.md#timeouts)). Pushes or clones that take longer than an hour fail.
-- **In-memory email queue:** Notification emails wait in a 256-slot in-memory queue and are lost if the backend crashes. Invite and admin reset emails are sent synchronously.
-- **Cleanup:** At startup and every hour, the backend deletes expired and idle sessions and dead invite, reset, and two-factor records. It also removes or restores repo directories that a delete left behind ([backend/database.md](backend/database.md#cleanup)). Attachment objects of a deleted repo are deleted once. A failed delete is logged and not retried.
+Use the same `GITLY_SECRET_KEY` as before, or authenticator apps will not work.
+
+1. Download the archive from the bucket's `backups/` folder in the Cloudflare dashboard. Copy it to the VM from your machine:
+
+   ```bash
+   scp gitly-backup-<time>.tar.gz root@<VM_IP>:/root/
+   ```
+
+2. On the VM, define `gitly_compose` as shown [above](#run-and-maintain). Extract the archive and check that it has `gitly.db` and `repos`:
+
+   ```bash
+   mkdir -m 700 /opt/gitly/restore
+   tar -xzf /root/gitly-backup-<time>.tar.gz -C /opt/gitly/restore
+   ls -l /opt/gitly/restore
+   ```
+
+3. Stop Gitly and move the current data aside:
+
+   ```bash
+   gitly_compose down
+   mv /opt/gitly/db /opt/gitly/db.before-restore
+   mv /opt/gitly/data /opt/gitly/data.before-restore
+   ```
+
+4. Put the restored data in place. The containers run as uid `10001`:
+
+   ```bash
+   mkdir -m 700 /opt/gitly/db /opt/gitly/data
+   mv /opt/gitly/restore/gitly.db /opt/gitly/db/
+   mv /opt/gitly/restore/repos /opt/gitly/restore/ssh_host_ed25519_key /opt/gitly/data/
+   chown -R 10001:10001 /opt/gitly/db /opt/gitly/data
+   ```
+
+5. Start Gitly and check it:
+
+   ```bash
+   gitly_compose up -d
+   curl http://127.0.0.1:8080/healthz
+   ```
+
+Sign in and open a few repositories. When everything works, delete `/opt/gitly/restore`, the two `.before-restore` directories, and the archive in `/root`.
+
+Always restore the database and repositories from the same archive. Repositories are stored by numeric ID, so they must match the database.
+
+## Remove an instance
+
+> [!CAUTION]
+> `make deploy-destroy` deletes the VM **on every stage, including `production`**, which is the default stage. SST's `retain` setting for production does not protect the Hetzner VM or the R2 bucket.
+
+Take a backup and copy it and the attachments out of the bucket first. Then name the stage explicitly. If `infra/.env` sets `STAGE`, that value is used instead, so check it first:
+
+```bash
+STAGE=<stage> make deploy-destroy
+```
+
+## Troubleshooting
+
+| Problem | What to do |
+| --- | --- |
+| `no SSH public key found` | Create a key, or set `HCLOUD_SSH_PUBLIC_KEY`. See [Admin SSH key](#admin-ssh-key) |
+| `the SSH host key ... does not match the pinned key` | See [Recover from a host key mismatch](#recover-from-a-host-key-mismatch) |
+| `timed out waiting for SSH` | Check in the Hetzner console that the VM is running, then deploy again. The error includes the last SSH message |
+| `docker`, `caddy`, or `boto3` is missing during the deploy | The first-boot setup failed. On the VM, read `/var/log/cloud-init-output.log`, then run `/usr/local/sbin/gitly-bootstrap.sh` |
+| `Gitly backend failed health check!` | Read the logs that the deploy prints. An invalid setting stops the backend at startup |
+| The site has no valid certificate | Check that the domain resolves to the VM, and read the Caddy logs |
+
+## Limits to know
+
+- **Transfers:** Git transfers stop after 1 hour ([timeouts](backend/security.md#timeouts)).
+- **Sizes:** By default, a push can be 1 GiB, a repository 3 GiB, and one user's repositories 10 GiB together. These limits are approximate, so watch the disk ([size limits](backend/git.md#repository-size-limits)).
+- **Forks:** Each fork is a full copy and uses its own disk space.
+- **Client addresses:** Rate limits use the client IP that Caddy passes on. Keep port `8080` closed to other machines. If you put another proxy in front, set `GITLY_TRUSTED_PROXIES` ([client IP](backend/security.md#client-ip-authclientip)).
+- **Email:** Notification emails wait in memory and are lost if the backend crashes.
+
+See [By design](by-design.md) for more behavior that can surprise you.
+
+## Other hosts
+
+The deploy supports only Hetzner Cloud and Cloudflare. On another host, use the [Docker Compose stack in the README](../README.md#docker-compose). It stores attachments and database copies in SeaweedFS on the same machine. Before you make it public:
+
+- **Close the HTTP ports.** `docker-compose.yml` publishes `3000` and `8080` on all interfaces, and Docker's rules bypass `ufw`. Bind them to loopback in a `docker-compose.override.yml` (needs Compose 2.24.4 or newer):
+
+  ```yaml
+  services:
+    backend:
+      ports: !override
+        - "127.0.0.1:8080:8080"
+        - "2222:2222"
+    web:
+      ports: !override
+        - "127.0.0.1:3000:3000"
+  ```
+
+- **Add HTTPS.** Put a reverse proxy such as Caddy in front of `127.0.0.1:3000`.
+- **Set the public addresses.** Set `GITLY_PUBLIC_URL` and `GITLY_GIT_HTTP_URL` to the exact `https://` address, and `GITLY_SSH_HOST` to the hostname. Sign-in fails if `GITLY_PUBLIC_URL` does not match the address in the browser.
+- **Prepare the data directory.** `./data` must belong to uid `10001`: `mkdir -p data && sudo chown 10001:10001 data`.
+- **Back up off the machine.** Copy `./data`, the `seaweedfs-data` volume, and `.env`. See [Backup and restore](backend/setup.md#backup-and-restore).
